@@ -23,6 +23,7 @@ import {
 } from "@/lib/playground";
 import { duration } from "@/lib/playground";
 import { cn } from "@/lib/utils";
+import Fold from "@/ui/Fold";
 
 interface Message {
   role: "user" | "assistant";
@@ -140,39 +141,11 @@ export default function ChatPanel({ run }: { run: PlaygroundRun }) {
   };
 
   return (
-    <div className="space-y-4" data-testid="chat-panel">
-      <details className="rounded-md border border-line" data-testid="chat-options">
-        <summary className="cursor-pointer px-3 py-2 text-[13px]">
-          {t("playground.chat.options")}
-          {changed > 0 && <span className="ml-2 text-muted">{t("playground.chat.optionsChanged", { count: changed })}</span>}
-        </summary>
-        <div className="border-t border-line p-3">
-      <div className="grid gap-3 min-[600px]:grid-cols-[2fr_1fr_1fr_1fr]">
-          <Field label={t("playground.chat.system")}>
-            {(p) => <Input {...p} value={system} onChange={(e) => setSystem(e.target.value)} />}
-          </Field>
-          <Field label={t("playground.chat.maxTokens")}>
-            {(p) => <Input {...p} type="number" min={1} max={8192} value={maxTokens} onChange={(e) => setMaxTokens(e.target.value)} />}
-          </Field>
-          <Field label={t("playground.chat.temperature")}>
-            {(p) => (
-              <Input {...p} type="number" min={0} max={2} step={0.1} placeholder={t("playground.chat.modelDefault")} value={temperature} onChange={(e) => setTemperature(e.target.value)} />
-            )}
-          </Field>
-          <Field label={t("playground.chat.thinking")} hint={t("playground.chat.thinkingHint")}>
-            {(p) => (
-              <Select {...p} className="py-0!" value={thinking} onChange={(e) => setThinking(e.target.value)}>
-                <option value="default">{t("playground.chat.modelDefault")}</option>
-                <option value="off">{t("playground.chat.thinkingOff")}</option>
-              </Select>
-            )}
-          </Field>
-        </div>
-
-        </div>
-      </details>
-
-      <ol className="space-y-3" aria-label={t("playground.chat.conversation")} aria-busy={busy} data-testid="chat-log">
+    <div className="overflow-hidden rounded-md border border-line bg-surface" data-testid="chat-panel">
+      {messages.length === 0 && (
+        <p className="px-4 py-10 text-center text-[13px] text-muted">{t("playground.chat.empty")}</p>
+      )}
+      <ol className={cn("space-y-3", messages.length > 0 && "p-4")} aria-label={t("playground.chat.conversation")} aria-busy={busy} data-testid="chat-log">
         {messages.map((m, i) => (
           <li
             key={i}
@@ -197,7 +170,7 @@ export default function ChatPanel({ run }: { run: PlaygroundRun }) {
         ))}
       </ol>
 
-      <div className="space-y-2">
+      <div className="space-y-2 border-t border-line p-4">
         <Textarea
           rows={3}
           value={input}
@@ -234,9 +207,42 @@ export default function ChatPanel({ run }: { run: PlaygroundRun }) {
             data-testid="chat-picture"
             onChange={(e) => setPicture(e.target.files?.[0] ?? null)}
           />
+          <span className="ml-auto text-[12.5px] text-muted max-[600px]:hidden">{t("playground.chat.keys")}</span>
         </div>
         {pictureError && <ErrorLine>{t("playground.fileUnreadable")}</ErrorLine>}
-        <p className="text-[12.5px] text-muted">{t("playground.chat.keys")}</p>
+      </div>
+
+      <div className="border-t border-line px-4" data-testid="chat-options">
+        <div className="py-3"><Fold
+          title={
+            <>
+              {t("playground.chat.options")}
+              {changed > 0 && <span className="ml-2 font-normal text-muted">{t("playground.chat.optionsChanged", { count: changed })}</span>}
+            </>
+          }
+        >
+      <div className="grid gap-3 pb-1 min-[600px]:grid-cols-2 min-[1000px]:grid-cols-[2fr_1fr_1fr_1fr]">
+          <Field label={t("playground.chat.system")}>
+            {(p) => <Input {...p} value={system} onChange={(e) => setSystem(e.target.value)} />}
+          </Field>
+          <Field label={t("playground.chat.maxTokens")}>
+            {(p) => <Input {...p} type="number" min={1} max={8192} value={maxTokens} onChange={(e) => setMaxTokens(e.target.value)} />}
+          </Field>
+          <Field label={t("playground.chat.temperature")}>
+            {(p) => (
+              <Input {...p} type="number" min={0} max={2} step={0.1} placeholder={t("playground.chat.modelDefault")} value={temperature} onChange={(e) => setTemperature(e.target.value)} />
+            )}
+          </Field>
+          <Field label={t("playground.chat.thinking")} hint={t("playground.chat.thinkingHint")}>
+            {(p) => (
+              <Select {...p} value={thinking} onChange={(e) => setThinking(e.target.value)}>
+                <option value="default">{t("playground.chat.modelDefault")}</option>
+                <option value="off">{t("playground.chat.thinkingOff")}</option>
+              </Select>
+            )}
+          </Field>
+        </div>
+        </Fold></div>
       </div>
     </div>
   );

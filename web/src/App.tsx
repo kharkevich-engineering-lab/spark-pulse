@@ -10,6 +10,7 @@ import { Skeleton } from "@/ui";
 
 // One chunk per page: the first screen loads its own code, not every page's.
 const RecipesPage = lazyPage(() => import("@/pages/RecipesPage"));
+const RecipePage = lazyPage(() => import("@/pages/RecipePage"));
 const ModsPage = lazyPage(() => import("@/pages/ModsPage"));
 const OverviewPage = lazyPage(() => import("@/pages/OverviewPage"));
 const RunsPage = lazyPage(() => import("@/pages/RunsPage"));
@@ -61,6 +62,8 @@ const PAGES: { path: string; element: React.ReactNode }[] = [
   // The overview is home; the recipes moved to their own address.
   { path: "/", element: <OverviewPage /> },
   { path: "/recipes", element: <RecipesPage /> },
+  // A recipe's id may hold a slash, so everything after the list is the id.
+  { path: "/recipes/*", element: <RecipePage /> },
   { path: "/mods", element: <ModsPage /> },
   { path: "/jobs", element: <RunsPage /> },
   // A run and a node each have a page: too much to say for a panel beside

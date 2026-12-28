@@ -1,3 +1,4 @@
+import { Select } from "@/ui";
 import { useState, useMemo } from "react";
 import { useI18n } from "@/lib/i18n";
 import {
@@ -192,27 +193,27 @@ export default function EventStreamViewer({
 
       {/* Filters */}
       <div className="flex gap-2">
-        <select
+        <Select
           value={filterSeverity}
           onChange={(e) => setFilterSeverity(e.target.value)}
-          className="px-2 py-1 text-sm rounded-md border border-border bg-surface focus:outline-none focus:ring-2 focus:ring-primary/50"
+          className="!w-auto"
         >
           <option value="all">{t("eventStream.allSeverities")}</option>
           <option value="error">{t("eventStream.errors")}</option>
           <option value="warning">{t("eventStream.warnings")}</option>
           <option value="info">{t("eventStream.info")}</option>
-        </select>
+        </Select>
 
-        <select
+        <Select
           value={filterNode}
           onChange={(e) => setFilterNode(e.target.value)}
-          className="px-2 py-1 text-sm rounded-md border border-border bg-surface focus:outline-none focus:ring-2 focus:ring-primary/50"
+          className="!w-auto"
         >
           <option value="all">{t("eventStream.allNodes")}</option>
           {uniqueNodes.map((node) => (
             <option key={node} value={node}>{node}</option>
           ))}
-        </select>
+        </Select>
       </div>
 
       {/* Event Timeline */}

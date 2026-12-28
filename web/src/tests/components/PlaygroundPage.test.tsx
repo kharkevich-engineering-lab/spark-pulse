@@ -6,7 +6,7 @@
  */
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import PlaygroundPage from "@/pages/PlaygroundPage";
@@ -29,7 +29,21 @@ vi.mock("@/lib/playground", async () => {
   };
 });
 
+vi.mock("@/lib/api", async () => ({
+  ...(await vi.importActual<typeof import("@/lib/api")>("@/lib/api")),
+  fetchNodes: vi.fn(),
+}));
+
 import * as api from "@/lib/playground";
+import { fetchNodes } from "@/lib/api";
+import type { ClusterNode } from "@/lib/types";
+
+/** The chat's options are behind a fold; this opens it. */
+async function openOptions() {
+  const fold = await screen.findByTestId("chat-options");
+  const button = within(fold).getByRole("button", { name: /^Options/ });
+  if (button.getAttribute("aria-expanded") !== "true") await userEvent.click(button);
+}
 
 const run = (over: Partial<PlaygroundRun> = {}): PlaygroundRun => ({
   id: "r1",
@@ -56,8 +70,9 @@ const verdict = (over: Partial<CheckResult> = {}): CheckResult => ({
   ...over,
 });
 
-function show(runs: PlaygroundRun[], at = "/playground") {
+function show(runs: PlaygroundRun[], at = "/playground", registry: Partial<ClusterNode>[] = []) {
   vi.mocked(api.fetchPlaygroundRuns).mockResolvedValue(runs);
+  vi.mocked(fetchNodes).mockResolvedValue(registry as ClusterNode[]);
   return render(
     <MemoryRouter initialEntries={[at]}>
       <Routes>
@@ -70,6 +85,7 @@ function show(runs: PlaygroundRun[], at = "/playground") {
 
 beforeEach(() => {
   vi.resetAllMocks();
+  vi.mocked(fetchNodes).mockResolvedValue([]);
 });
 
 describe("which run", () => {
@@ -78,7 +94,34 @@ describe("which run", () => {
     expect(await screen.findByTestId("image-panel")).toBeInTheDocument();
     const picker = screen.getByTestId("playground-run") as HTMLSelectElement;
     expect(picker.value).toBe("r2");
-    expect(screen.getByRole("option", { name: "org/gemma on spark-01 (Chat)" })).toBeInTheDocument();
+    expect(screen.getByRole("option", { name: "Gemma on spark-01 (Chat)" })).toBeInTheDocument();
+  });
+
+  it("names a run's machine by the registry's name for its address, and the control plane's own when it has none", async () => {
+    const registry = [
+      { id: "a", name: "ark-desktop", address: "10.0.0.5", is_control_plane: true },
+      { id: "b", name: "spark-02", address: "10.0.0.6", is_control_plane: false },
+    ];
+    show(
+      [
+        run({ node: "10.0.0.6" }),
+        run({ id: "r2", name: "Flux", kind: "image", node: "10.0.0.5, 10.0.0.6" }),
+        run({ id: "r3", name: "Qwen", node: "" }),
+        run({ id: "r4", name: "Lost", node: "10.9.9.9" }),
+      ],
+      "/playground",
+      registry,
+    );
+    expect(await screen.findByRole("option", { name: "Gemma on spark-02 (Chat)" })).toBeInTheDocument();
+    expect(screen.getByRole("option", { name: "Flux on ark-desktop + spark-02 (Pictures)" })).toBeInTheDocument();
+    expect(screen.getByRole("option", { name: "Qwen on ark-desktop (Chat)" })).toBeInTheDocument();
+    // An address the registry does not know stays as it is.
+    expect(screen.getByRole("option", { name: "Lost on 10.9.9.9 (Chat)" })).toBeInTheDocument();
+  });
+
+  it("shows the model of the chosen run under the picker", async () => {
+    show([run()]);
+    expect(await screen.findByText("org/gemma")).toBeInTheDocument();
   });
 
   it("with nothing ready points to Recipes", async () => {
@@ -91,7 +134,7 @@ describe("which run", () => {
   it("lists a long-job run with the line that says it comes later, and gives it no panel", async () => {
     show([run({ id: "v", kind: "video", supported: false, later: true, node: "" })]);
     expect(await screen.findByText(/Video and music runs are long jobs/)).toBeInTheDocument();
-    expect(screen.getByRole("option", { name: /org\/gemma \(Video\) - comes in a later release/ })).toBeInTheDocument();
+    expect(screen.getByRole("option", { name: /Gemma \(Video\) - comes in a later release/ })).toBeInTheDocument();
     expect(screen.queryByTestId("chat-panel")).toBeNull();
     expect(screen.getByRole("button", { name: "Check this model" })).toBeDisabled();
   });
@@ -176,6 +219,7 @@ describe("chat", () => {
   it("sends the system prompt, the limits and thinking off", async () => {
     vi.mocked(api.streamChat).mockResolvedValue({ complete: true });
     const box = await chat();
+    await openOptions();
     await userEvent.type(screen.getByLabelText("System prompt"), "Be brief");
     fireEvent.change(screen.getByLabelText("Max tokens"), { target: { value: "99999" } });
     fireEvent.change(screen.getByLabelText("Temperature"), { target: { value: "0.3" } });
@@ -270,9 +314,11 @@ describe("leaving, and what the screen says", () => {
 
   it("keeps the options behind one fold and says how many differ", async () => {
     show([run()]);
-    const fold = (await screen.findByTestId("chat-options")) as HTMLDetailsElement;
-    expect(fold.open).toBe(false);
+    const fold = await screen.findByTestId("chat-options");
+    expect(within(fold).getByRole("button", { name: /^Options/ })).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByLabelText("System prompt")).toBeNull();
     expect(fold).not.toHaveTextContent("changed");
+    await openOptions();
     fireEvent.change(screen.getByLabelText("Temperature"), { target: { value: "0.3" } });
     await userEvent.type(screen.getByLabelText("System prompt"), "x");
     expect(fold).toHaveTextContent("2 changed");
@@ -332,6 +378,7 @@ describe("leaving, and what the screen says", () => {
     await userEvent.type(box, "a{Enter}");
     await screen.findByTestId("chat-figures");
     expect(screen.queryByText("This model thinks even with Thinking off.")).toBeNull();
+    await openOptions();
     await userEvent.selectOptions(screen.getByLabelText("Thinking"), "off");
     await userEvent.type(box, "b{Enter}");
     expect(await screen.findByText("This model thinks even with Thinking off.")).toBeInTheDocument();

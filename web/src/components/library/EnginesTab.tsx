@@ -85,6 +85,13 @@ interface ImageEventFrame {
 }
 
 /** A digest is 71 characters of noise; show enough to compare two by eye. */
+/** A deep repository without its middle: `ghcr.io/…/spark-pulse-engine/vllm`.
+ *  The end is what tells two images apart; the title holds the whole of it. */
+function shortRepository(repository: string): string {
+  const parts = repository.split("/");
+  return parts.length > 3 ? [parts[0], "…", ...parts.slice(-2)].join("/") : repository;
+}
+
 export function shortDigest(digest: string | null | undefined): string {
   if (!digest) return "—";
   const body = digest.startsWith("sha256:") ? digest.slice(7) : digest;
@@ -577,7 +584,7 @@ export default function EnginesTab({ images: imagesQuery, pullOpen = false, onPu
         title={image.ref}
         aria-hidden={isDigestTag(image.tag) || undefined}
       >
-        <span className="min-w-0 truncate">{image.repository}</span>
+        <span className="min-w-0 truncate">{shortRepository(image.repository)}</span>
         <span className="shrink-0 text-muted">:{shortImageTag(image.tag)}</span>
       </div>
       {isDigestTag(image.tag) && <span className="sr-only">{image.ref}</span>}

@@ -781,3 +781,15 @@ def helper_fleet(monkeypatch):
     yield state
     profiles.reset()
     helper_sim.reset()
+
+
+@pytest.fixture
+def runs_take_no_memory(monkeypatch):
+    """Simulated runs leave their node's free memory as it was.
+
+    For a module that puts several large runs on one node and is about
+    something else: the launch gate would wait for memory, rightly.
+    """
+    from spark_pulse.mock.docker import MockDockerService
+
+    monkeypatch.setattr(MockDockerService, "_taken_by_runs", lambda self: 0)

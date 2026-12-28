@@ -103,19 +103,31 @@ const SHOTS = [
     },
   },
   // Where a run goes: the automatic choice with its one-line reason, and each
-  // node with its free memory and what runs there. Opens a recipe's deploy
-  // options on the simulated two-node fleet; the figures are simulated.
+  // node with its free memory and what runs there. The figures are simulated.
   {
     name: "deploy-nodes",
-    path: "/recipes",
-    settle: "[data-testid=recipes-table]",
-    act: async (page) => {
-      await page.getByRole("button", { name: /Qwen2\.5-0\.5B-Instruct/ }).first().click();
-      await page.getByRole("button", { name: "Deploy options" }).click();
-      await page.waitForSelector("[data-testid=deploy-node-auto-line]", { timeout: 20_000 });
-      await page.waitForTimeout(1_500);
-    },
+    path: "/recipes/bundled/qwen2.5-0.5b-instruct",
+    settle: "[data-testid=deploy-node-figures]",
     locator: (page) => page.getByTestId("deploy-node-selector"),
+  },
+  // A recipe's page: the choices, Deploy and its preview.
+  {
+    name: "recipe",
+    path: "/recipes/bundled/qwen3.8-27b",
+    settle: "[data-testid=preflight-verdict]",
+  },
+  // Three nodes for a model whose heads they cannot share evenly. Capture it
+  // from a backend started with `SPARK_PULSE_SIM_FLEET=four-sparks`.
+  {
+    name: "model-split",
+    path: "/recipes/bundled/qwen3.8-27b",
+    settle: "[data-testid=preflight-verdict]",
+    act: async (page) => {
+      for (const name of ["spark-01", "spark-02", "spark-03"]) {
+        await page.getByTestId("deploy-node-row").filter({ hasText: name }).locator("input").click();
+      }
+      await page.waitForSelector("[data-testid=preflight-use-shape]", { timeout: 20_000 });
+    },
   },
   // Tidy memory on a node's page: the button beside Contiguous free, and what
   // one press answers (through which path, the unbroken memory before and

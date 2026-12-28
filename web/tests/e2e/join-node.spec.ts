@@ -25,7 +25,7 @@ async function purge(request: APIRequestContext, name: string): Promise<void> {
 
 async function mint(page: Page, name: string): Promise<void> {
   await gotoPage(page, "/cluster");
-  await page.getByRole("button", { name: "Join a node" }).first().click();
+  await page.getByRole("button", { name: "Join command" }).click();
   const dialog = page.getByRole("dialog");
   await dialog.getByLabel("Name").fill(name);
   await dialog.getByRole("button", { name: "Create command" }).click();

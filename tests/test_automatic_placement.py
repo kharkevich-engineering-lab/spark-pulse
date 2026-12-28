@@ -14,6 +14,8 @@ from spark_pulse.app import create_app
 from spark_pulse.mock import node_registry as mock_registry
 
 RECIPE = "bundled/qwen2.5-0.5b-instruct"
+#: Most of a node, so two such runs do not share one.
+BIG = {"gpu_memory_utilization": 0.8}
 
 
 @pytest.fixture(autouse=True)
@@ -94,6 +96,84 @@ class TestAClusterRun:
         created = response.json()
         assert created.get("placement") is None
         assert created["nodes"] == nodes
+
+
+def _spread(client, shape, spread, **body):
+    return client.post(
+        "/api/deployments/placement",
+        json={"recipe_id": RECIPE, "params": shape, "spread": spread, **body},
+    )
+
+
+class TestSeveralNodesOfFour:
+    @pytest.fixture(autouse=True)
+    def four_sparks(self, monkeypatch):
+        monkeypatch.setenv("SPARK_PULSE_SIM_FLEET", "four-sparks")
+        mock_registry.reset()
+
+    @pytest.mark.parametrize("width", [2, 3, 4])
+    def test_a_free_fleet_gives_as_many_as_asked_the_control_node_first(
+        self, client, width
+    ):
+        placement = _spread(client, {"tensor_parallel": width}, width).json()
+        assert placement["labels"] == [f"spark-0{i}" for i in range(1, width + 1)]
+        assert {c["label"] for c in placement["candidates"]} == {
+            f"spark-0{i}" for i in range(1, 5)
+        }
+        assert all(c["free_bytes"] for c in placement["candidates"])
+
+    def test_a_node_with_no_room_is_left_out(self, client):
+        _create(client, "busy", nodes=[_address("spark-01")], params=BIG)
+        placement = _spread(client, {"tensor_parallel": 2, **BIG}, 2).json()
+        assert placement["labels"] == ["spark-02", "spark-03"]
+
+    def test_too_few_nodes_with_room_is_a_memory_refusal_with_the_figures(self, client):
+        for label in ("spark-01", "spark-02", "spark-03"):
+            _create(client, f"busy-{label}", nodes=[_address(label)], params=BIG)
+        response = _spread(client, {"tensor_parallel": 2, **BIG}, 2)
+        assert response.status_code == 400
+        reason = response.json()["detail"]["memory_fit"]["reason"]
+        assert "spark-01 is" in reason and "short" in reason
+
+    def test_nodes_with_their_ports_recorded_come_first(self, client):
+        mock_registry.update_node(
+            next(n.id for n in mock_registry.list_nodes() if n.label == "spark-02"),
+            infiniband_interfaces=[],
+        )
+        for label in ("spark-03", "spark-04"):
+            mock_registry.update_node(
+                next(n.id for n in mock_registry.list_nodes() if n.label == label),
+                infiniband_interfaces=["rocep1s0f1"],
+            )
+        placement = _spread(client, {"tensor_parallel": 2}, 2).json()
+        assert "spark-02" not in placement["labels"]
+
+    @pytest.mark.parametrize(
+        ("tensor", "pipeline"), [(2, 1), (4, 1), (2, 2), (1, 3), (1, 4)]
+    )
+    def test_the_plan_gives_every_rank_its_node(self, client, tensor, pipeline):
+        size = tensor * pipeline
+        nodes = [n.address for n in mock_registry.list_nodes()][:size]
+        body = _plan(
+            client,
+            nodes=nodes,
+            params={"tensor_parallel": tensor, "pipeline_parallel": pipeline},
+        ).json()
+        commands = [rank["command"] for rank in body["ranks"]]
+        assert len(commands) == size
+        for rank, command in enumerate(commands):
+            assert f"--tensor-parallel-size {tensor} " in command
+            assert f"--pipeline-parallel-size {pipeline} " in command
+            assert f"--nnodes {size} --node-rank {rank} " in command
+            assert ("--headless" in command) is (rank > 0)
+
+
+class TestOnePlatform:
+    def test_a_run_spans_nodes_of_one_platform(self, monkeypatch, client):
+        monkeypatch.setenv("SPARK_PULSE_SIM_FLEET", "every-kind")
+        mock_registry.reset()
+        placement = _spread(client, {"tensor_parallel": 2}, 2).json()
+        assert placement["labels"] == ["spark-01", "spark-02"]
 
 
 class TestTheCreate:
@@ -330,3 +410,19 @@ class TestPlanPreflightAndCreateAgree:
         assert named_report["verdict"] == unnamed_report["verdict"]
         assert named_report["counts"] == unnamed_report["counts"]
         assert named_plan["launch_command"] == unnamed_plan["launch_command"]
+
+
+class TestTheSimulatedNode:
+    def test_what_a_run_holds_is_not_free(self, client):
+        def free():
+            plan = _plan(client, nodes=[_address("spark-02")]).json()
+            return plan["memory_budget"][0]["free_bytes"]
+
+        before = free()
+        created = _create(client, "holder", nodes=[_address("spark-02")])
+        assert created.status_code == 200, created.text
+        for _ in range(100):
+            if free() < before:
+                break
+            time.sleep(0.05)
+        assert free() < before

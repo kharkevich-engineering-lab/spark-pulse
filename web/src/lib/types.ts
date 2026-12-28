@@ -688,7 +688,6 @@ export interface ModFileMap {
 export interface RecipeFormRef {
   save: () => void;
   cancel: () => void;
-  getDeployName: () => string;
 }
 
 /** The editable part of the settings, which is also the shape of their defaults. */
@@ -927,10 +926,19 @@ export interface EnvironmentReport {
   settings_path?: string;
   /** Every value this process's environment fixes, by the variable that does. */
   environment_decides?: Record<string, string>;
+  /** How many machines of each kind. `other` is ARM Linux (perhaps a DGX
+   *  Spark) or a node that never said; absent from an older server. */
+  machines?: MachineCounts;
   /** The control node's own image registry: how a worker node gets an engine
    *  image without every node pulling from the internet. Empty when it could
    *  not be resolved. */
   image_registry?: { available?: boolean; reason?: string; host?: string; host_default?: string; host_warning?: string; mode?: string; address?: string; port?: number; upstream?: string };
+}
+
+export interface MachineCounts {
+  mac: number;
+  pc: number;
+  other: number;
 }
 
 /** Whether a figure is better higher or lower, as the server declares it. */
@@ -1678,6 +1686,9 @@ export interface ModelEntry {
   /** The GGUF files in the snapshot and the quantisation each one's name
    *  declares. A GGUF repo has no config.json; this is its precision. */
   gguf?: GgufFile[];
+  /** What it serves: a recipe that uses it says so, or its own files do. Null
+   *  when neither does. */
+  serves?: string | null;
   referenced_by: string[];
 }
 

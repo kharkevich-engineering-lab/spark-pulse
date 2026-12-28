@@ -12,6 +12,7 @@
 
 import { useState } from "react";
 import { useI18n } from "@/lib/i18n";
+import { cn } from "@/lib/utils";
 import { useSettingsForm } from "./form";
 import {
   clampTo,
@@ -60,6 +61,8 @@ export function NumberField({
   const scale = (n: number) => (row.duration ? fromUnit(n, inUnit) : n);
   const shown = value === null || value === undefined ? "" : String(row.duration ? toUnit(value, inUnit) : value);
 
+  const suffix = !row.duration && row.unit !== "count" ? t(`settingsForm.units.${row.unit}`) : null;
+
   const parse = (raw: string): number | null | undefined => {
     const trimmed = raw.trim();
     if (trimmed === "") return row.nullable ? null : undefined;
@@ -68,11 +71,12 @@ export function NumberField({
   };
 
   return (
-    <div className="flex flex-wrap items-center gap-2">
-      <div className="w-28 shrink-0">
+    <div className="flex min-w-0 flex-1 items-center gap-2">
+      <div className="relative min-w-0 flex-1">
         <Input
           {...wiring}
           mono
+          className={cn("no-spin", suffix && "!pr-20")}
           type="number"
           aria-label={name}
           min={row.duration ? undefined : row.min}
@@ -96,8 +100,11 @@ export function NumberField({
             setText(null);
           }}
         />
+        {suffix && (
+          <span className="pointer-events-none absolute inset-y-0 right-3 flex items-center text-[13px] text-muted">{suffix}</span>
+        )}
       </div>
-      {row.duration ? (
+      {row.duration && (
         <Select
           aria-label={t("settingsForm.unitOf", { name })}
           value={inUnit}
@@ -106,15 +113,11 @@ export function NumberField({
             setText(null);
             setUnit(e.target.value as DurationUnit);
           }}
-          className="!w-auto !py-0"
+          className="!w-32 shrink-0"
         >
           <option value="seconds">{t("settingsForm.units.seconds")}</option>
           <option value="minutes">{t("settingsForm.units.minutes")}</option>
         </Select>
-      ) : (
-        row.unit !== "count" && (
-          <span className="shrink-0 text-[14px] text-muted">{t(`settingsForm.units.${row.unit}`)}</span>
-        )
       )}
     </div>
   );

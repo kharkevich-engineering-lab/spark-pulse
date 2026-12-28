@@ -8,7 +8,7 @@
  */
 
 import { expect, test, type APIRequestContext } from "@playwright/test";
-import { escapeRegExp, expectNoCrash, gotoPage } from "./helpers";
+import { expectNoCrash, openRecipe } from "./helpers";
 
 const RECIPE_ID = "bundled/qwen2.5-0.5b-instruct";
 const RECIPE_NAME = "Qwen2.5-0.5B-Instruct";
@@ -125,11 +125,7 @@ test("the deploy preview shows the pre-flight verdict and its remedies", async (
 }) => {
   const report = await preflight(request);
 
-  await gotoPage(page, "/recipes");
-  await page.getByRole("button", { name: new RegExp(escapeRegExp(RECIPE_NAME)) }).first().click();
-  await expect(page.getByRole("heading", { name: RECIPE_NAME, exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "Deploy options" }).click();
-  await page.getByRole("button", { name: "Preview" }).click();
+  await openRecipe(page, RECIPE_ID, RECIPE_NAME);
 
   const panel = page.getByTestId("preflight");
   await expect(panel).toBeVisible();

@@ -8,18 +8,8 @@
 
 import { Boxes } from "lucide-react";
 import { useT } from "@/lib/i18n";
+import { kindLabel } from "@/lib/serves";
 import { cn, servesChat } from "@/lib/utils";
-
-const LABELS: Record<string, string> = {
-  chat: "serves.chat",
-  embedding: "serves.embedding",
-  image: "serves.image",
-  video: "serves.video",
-  speech: "serves.speech",
-  transcription: "serves.transcription",
-  music: "serves.music",
-  decision: "serves.decision",
-};
 
 export default function ServesChip({
   serves,
@@ -34,7 +24,6 @@ export default function ServesChip({
   const t = useT();
   if (servesChat(serves) && !showChat) return null;
   const kind = servesChat(serves) ? "chat" : (serves as string);
-  const key = LABELS[kind];
   return (
     <span
       data-testid="serves-chip"
@@ -45,7 +34,7 @@ export default function ServesChip({
       )}
     >
       <Boxes size={11} />
-      {key ? t(key) : kind}
+      {kindLabel(kind, t)}
     </span>
   );
 }

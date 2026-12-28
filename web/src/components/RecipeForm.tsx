@@ -1,12 +1,5 @@
-/** Recipe form component — editable fields for recipe customization.
-
-The `isEditing` prop controls whether the form is in edit mode or view mode.
-The form does NOT manage its own editing state — it's controlled by the parent modal.
-
-Props:
-- isEditing: whether the form fields are editable
-- hasCustomization: whether the recipe already has customizations (used for UI hints)
-*/
+/** The editable fields of a recipe: what Customize shows. The page holds Save
+ *  and calls it through the ref. */
 
 import { useState, useEffect, useImperativeHandle, forwardRef, useRef } from "react";
 import { useI18n } from "@/lib/i18n";
@@ -16,26 +9,15 @@ import LazyCodeEditor from "./LazyCodeEditor";
 
 const RecipeForm = forwardRef<RecipeFormRef, {
   recipe: RecipeDetail;
-  customization: RecipeCustomization;
-  onDeploy: (name: string, params: Record<string, unknown>) => Promise<void>;
   onSaveCustomization?: (fields: Partial<RecipeCustomization>) => void;
-  isRunning: boolean;
-  clusterBlocked: boolean;
-  isEditing: boolean;
-  /** The engine to deploy on, shown with the recipe's own fields. Not a
-   *  customization: it is a choice per deploy, so the drawer owns it. */
-  engineField?: React.ReactNode;
 }>(function RecipeForm({
   recipe,
   onSaveCustomization,
-  isEditing,
-  engineField,
 }, ref) {
   const { t } = useI18n();
   const [editAsYaml, setEditAsYaml] = useState(false);
   const [rawYaml, setRawYaml] = useState("");
   const [yamlError, setYamlError] = useState<string | null>(null);
-  const [name, setName] = useState(recipe.name);
   const [model, setModel] = useState(recipe.model || "");
   const [container, setContainer] = useState(recipe.container || "");
   const [command, setCommand] = useState(recipe.command || "");
@@ -53,7 +35,7 @@ const RecipeForm = forwardRef<RecipeFormRef, {
 
   const updateRawYaml = () => {
     const fields: Record<string, unknown> = {
-      name, model, container,
+      name: recipe.name, model, container,
       ...(command && { command }),
       ...(JSON.stringify(editDefaults) !== "{}" && { defaults: editDefaults }),
       ...(envEntries.length > 0 && { env: Object.fromEntries(envEntries) }),
@@ -80,7 +62,7 @@ const RecipeForm = forwardRef<RecipeFormRef, {
 
   // Sync form state -> rawYaml whenever a form field changes (but not during render)
   // eslint-disable-next-line react-hooks/exhaustive-deps -- updateRawYaml is rebuilt every render and reads exactly the fields listed
-  useEffect(() => { updateRawYaml(); }, [name, model, container, command, editDefaults, envEntries, buildArgs, modsList]);
+  useEffect(() => { updateRawYaml(); }, [recipe.name, model, container, command, editDefaults, envEntries, buildArgs, modsList]);
 
   const watchFormChanges = () => {
     if (formChangeTimer.current) clearTimeout(formChangeTimer.current);
@@ -157,13 +139,12 @@ const RecipeForm = forwardRef<RecipeFormRef, {
       }
     },
     cancel: () => {
-      setName(recipe.name); setModel(recipe.model || ""); setContainer(recipe.container || "");
+      setModel(recipe.model || ""); setContainer(recipe.container || "");
       setCommand(recipe.command || ""); setEditDefaults({ ...recipe.defaults });
       setEnvEntries(Object.entries(recipe.env || {}) as [string, string][]);
       setBuildArgs(recipe.build_args || []); setModsList(recipe.mods || []);
       setNewEnvKey(""); setNewEnvValue(""); setNewBuildArg(""); setEditAsYaml(false);
     },
-    getDeployName: () => name.trim() || recipe.name,
   }));
 
   const addEnv = () => {
@@ -179,36 +160,23 @@ const RecipeForm = forwardRef<RecipeFormRef, {
   const renderFormFields = () => (
     <div className="space-y-5">
       <div>
-        <label className="block text-sm font-medium mb-1">{t("recipeForm.name")}</label>
-        <input type="text" value={name} onChange={(e) => { setName(e.target.value); watchFormChanges(); }}
-          disabled={!isEditing}
-          className="w-full px-3 py-2 rounded-sm bg-bg border border-border focus:border-primary focus:outline-none font-mono text-sm disabled:opacity-60" />
-      </div>
-      <div>
         <label className="block text-sm font-medium mb-1">{t("recipeForm.model")}</label>
         <input type="text" value={model} onChange={(e) => { setModel(e.target.value); watchFormChanges(); }}
-          disabled={!isEditing} placeholder={t("recipeForm.modelPlaceholder")}
+          placeholder={t("recipeForm.modelPlaceholder")}
           className="w-full px-3 py-2 rounded-sm bg-bg border border-border focus:border-primary focus:outline-none font-mono text-sm text-text-muted disabled:opacity-60" />
       </div>
       <div>
         <label className="block text-sm font-medium mb-1">{t("recipeForm.container")}</label>
         <input type="text" value={container} onChange={(e) => { setContainer(e.target.value); watchFormChanges(); }}
-          disabled={!isEditing}
           className="w-full px-3 py-2 rounded-sm bg-bg border border-border focus:border-primary focus:outline-none font-mono text-sm disabled:opacity-60" />
       </div>
-      {engineField && (
-        <div>
-          <span className="block text-sm font-medium mb-1">{t("deployOptions.engine")}</span>
-          {engineField}
-        </div>
-      )}
       {command && (
         <div>
-          <label className="block text-sm font-medium mb-1">Command Template
-            {isEditing && <span className="text-xs text-text-muted ml-2 font-normal">{t("recipeForm.useTokens")}</span>}
+          <label className="block text-sm font-medium mb-1">{t("recipeForm.command")}
+            <span className="text-xs text-text-muted ml-2 font-normal">{t("recipeForm.useTokens")}</span>
           </label>
           <textarea value={command} onChange={(e) => { setCommand(e.target.value); watchFormChanges(); }}
-            disabled={!isEditing} rows={3}
+            rows={3}
             className="w-full px-3 py-2 rounded-sm bg-bg border border-border focus:border-primary focus:outline-none font-mono text-xs disabled:opacity-60 resize-y" />
         </div>
       )}
@@ -216,18 +184,16 @@ const RecipeForm = forwardRef<RecipeFormRef, {
         <div>
           <div className="flex items-center justify-between mb-2">
             <p className="text-sm font-medium">{t("recipeForm.defaults")}</p>
-            {isEditing && <span className="text-xs text-text-muted">{t("recipeForm.editValues")}</span>}
+            <span className="text-xs text-text-muted">{t("recipeForm.editValues")}</span>
           </div>
           <div className="space-y-1">
             {Object.entries(editDefaults).map(([k, v]) => (
               <div key={k} className="flex items-center justify-between text-sm px-3 py-1.5 rounded bg-bg gap-3">
                 <span className="font-mono text-text-muted shrink-0">{k}</span>
-                {isEditing ? (
-                  <input type={typeof v === "number" ? "number" : "text"} value={String(v)}
+                                  <input type={typeof v === "number" ? "number" : "text"} value={String(v)}
                     onChange={(e) => { const val = typeof v === "number" ? parseFloat(e.target.value) : e.target.value;
                       setEditDefaults(prev => ({ ...prev, [k]: val })); watchFormChanges(); }}
                     className="w-32 px-2 py-0.5 rounded border border-border focus:border-primary focus:outline-none font-mono text-sm" />
-                ) : (<span className="font-mono shrink-0">{String(v)}</span>)}
               </div>
             ))}
           </div>
@@ -236,15 +202,13 @@ const RecipeForm = forwardRef<RecipeFormRef, {
       <div>
         <div className="flex items-center justify-between mb-2">
           <p className="text-sm font-medium">{t("recipeForm.env")}</p>
-          {isEditing && (
-            <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-2">
               <input type="text" placeholder={t("recipeForm.envKey")} value={newEnvKey} onChange={(e) => setNewEnvKey(e.target.value)}
                 className="w-24 px-2 py-0.5 rounded border border-border focus:border-primary focus:outline-none font-mono text-xs" />
               <input type="text" placeholder={t("recipeForm.envValue")} value={newEnvValue} onChange={(e) => setNewEnvValue(e.target.value)}
                 className="w-24 px-2 py-0.5 rounded border border-border focus:border-primary focus:outline-none font-mono text-xs" />
               <button onClick={addEnv} className="text-xs px-2 py-0.5 rounded bg-primary/20 text-blue2 hover:bg-primary/30">{t("recipeForm.add")}</button>
             </div>
-          )}
         </div>
         {envEntries.length > 0 ? (
           <div className="space-y-1">
@@ -252,52 +216,48 @@ const RecipeForm = forwardRef<RecipeFormRef, {
               <div key={i} className="flex items-center justify-between text-sm px-3 py-1.5 rounded bg-bg gap-3">
                 <span className="font-mono text-text-muted shrink-0">{e[0] || "—"}</span>
                 <span className="font-mono text-text-muted shrink-0 truncate max-w-[200px]">{e[1] || "—"}</span>
-                {isEditing && <button onClick={() => removeEnv(i)} className="text-danger hover:text-danger-hover shrink-0">✕</button>}
+                <button onClick={() => removeEnv(i)} className="text-danger hover:text-danger-hover shrink-0">✕</button>
               </div>
             ))}
           </div>
-        ) : !isEditing && (<p className="text-xs text-text-muted italic">{t("recipeForm.noEnv")}</p>)}
+        ) : (<p className="text-xs text-text-muted italic">{t("recipeForm.noEnv")}</p>)}
       </div>
       <div>
         <div className="flex items-center justify-between mb-2">
           <p className="text-sm font-medium">{t("recipeForm.buildArgs")}</p>
-          {isEditing && (
-            <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-2">
               <input type="text" placeholder={t("recipeForm.buildArgPlaceholder")} value={newBuildArg} onChange={(e) => setNewBuildArg(e.target.value)}
                 className="w-48 px-2 py-0.5 rounded border border-border focus:border-primary focus:outline-none font-mono text-xs" />
               <button onClick={addBuildArg} className="text-xs px-2 py-0.5 rounded bg-primary/20 text-blue2 hover:bg-primary/30">{t("recipeForm.add")}</button>
             </div>
-          )}
         </div>
         {buildArgs.length > 0 ? (
           <div className="flex flex-wrap gap-2">
             {buildArgs.map((arg, i) => (
               <span key={i} className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs bg-tag-bg font-mono">
                 {arg}
-                {isEditing && <button onClick={() => removeBuildArg(i)} className="text-danger hover:text-danger-hover ml-1">✕</button>}
+                <button onClick={() => removeBuildArg(i)} className="text-danger hover:text-danger-hover ml-1">✕</button>
               </span>
             ))}
           </div>
-        ) : !isEditing && (<p className="text-xs text-text-muted italic">{t("recipeForm.noBuildArgs")}</p>)}
+        ) : (<p className="text-xs text-text-muted italic">{t("recipeForm.noBuildArgs")}</p>)}
       </div>
       <div>
         <div className="flex items-center justify-between mb-2">
           <p className="text-sm font-medium">{t("recipeForm.mods")}</p>
-          {isEditing && (
-            <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-2">
               <input type="text" placeholder={t("recipeForm.modPlaceholder")} value={newMod} onChange={(e) => setNewMod(e.target.value)}
                 onKeyDown={(e) => e.key === "Enter" && (e.preventDefault(), addMod())}
                 className="w-40 px-2 py-0.5 rounded border border-border focus:border-primary focus:outline-none font-mono text-xs" />
               <button onClick={addMod} className="text-xs px-2 py-0.5 rounded bg-primary/20 text-blue2 hover:bg-primary/30">{t("recipeForm.add")}</button>
             </div>
-          )}
         </div>
         {modsList.length > 0 ? (
           <div className="flex flex-wrap gap-2">
             {modsList.map(m => (
               <span key={m} className="inline-flex items-center gap-1 px-2.5 py-1 rounded text-xs bg-tag-bg font-mono">
                 {m}
-                {isEditing && <button onClick={() => removeMod(m)} className="text-danger hover:text-danger-hover ml-1"><X size={10} /></button>}
+                <button onClick={() => removeMod(m)} className="text-danger hover:text-danger-hover ml-1"><X size={10} /></button>
               </span>
             ))}
           </div>
@@ -317,7 +277,6 @@ const RecipeForm = forwardRef<RecipeFormRef, {
         value={rawYaml}
         language="yaml"
         onChange={(evn: React.ChangeEvent<HTMLTextAreaElement>) => { setRawYaml(evn.target.value); }}
-        disabled={!isEditing}
         padding={16}
         className="flex-1 min-h-[300px] font-mono text-sm"
         spellCheck={false}
@@ -327,9 +286,8 @@ const RecipeForm = forwardRef<RecipeFormRef, {
   );
 
   return (
-    <div className={`px-6 py-5 flex flex-col min-h-0 ${editAsYaml ? "flex-1" : ""}`}>
-      {isEditing && (
-        <div className="flex items-center gap-2 mb-4">
+    <div className={"flex min-h-0 flex-col"}>
+              <div className="flex items-center gap-2 mb-4">
           <button onClick={() => setEditAsYaml(false)}
             className={`px-3 py-1.5 text-sm font-medium rounded transition-colors ${!editAsYaml ? "bg-primary/10 text-blue2" : "text-text-muted hover:text-text"}`}>
             {t("recipeForm.form")}
@@ -340,7 +298,6 @@ const RecipeForm = forwardRef<RecipeFormRef, {
             {t("recipeForm.editAsYaml")}
           </button>
         </div>
-      )}
       {editAsYaml ? renderYamlEditor() : renderFormFields()}
     </div>
   );

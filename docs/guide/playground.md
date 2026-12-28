@@ -7,7 +7,7 @@ The Playground sends a request to a run you pick and shows the answer. Use it to
 
 ## Turn it off
 
-The Playground is on by default. To turn it off, open **Settings**, then **General**, switch off **Playground page** and save. It applies at once, with no restart. With it off, the page, its API and the **Try it** buttons do not exist.
+The Playground is on by default. To turn it off, open **Settings**, then **General**, switch off **Playground** and save. It applies at once, with no restart. With it off, the page, its API and the **Try it** buttons do not exist.
 
 If the control plane is started with `SPARK_PULSE_PLAYGROUND_ENABLED=false` in its environment, that decides instead and the switch is locked.
 

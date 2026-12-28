@@ -38,6 +38,8 @@ vi.mock("@/lib/api", () => ({
   fetchScheduledDeploys: vi.fn(() => Promise.resolve([])),
   fetchModelDownloads: vi.fn(() => Promise.resolve([])),
   cancelScheduledDeploy: vi.fn(() => Promise.resolve({})),
+  // The registry names a run's machines; empty unless a test says so.
+  fetchNodes: vi.fn(() => Promise.resolve([])),
 }));
 
 /** The feature flag, readable by the tests that turn it off. */
@@ -60,6 +62,7 @@ import {
   fetchDeploymentEvents,
   fetchDeployments,
   fetchEngineMetrics,
+  fetchNodes,
   runBenchmark,
   removeDeployment,
   stopDeployment,
@@ -1226,5 +1229,104 @@ describe("RunDetailPage header and tabs", () => {
     show("/jobs/done");
     const page = await screen.findByTestId("run-detail-done");
     expect(within(page).queryByRole("button", { name: /Benchmark/ })).toBeNull();
+  });
+});
+
+// ── What the header and the figures say, and where the run is ──────────────
+
+describe("RunDetailPage header and figures", () => {
+  const LIVE = deployment({
+    id: "live1",
+    name: "live job",
+    status: "running",
+    port: 9100,
+    engine: "vllm",
+    model: "Qwen/Qwen3-8B",
+    serves: "chat",
+    node_count: 1,
+    nodes: ["10.0.0.5"],
+  });
+  const ENDED = deployment({ id: "ended1", name: "ended job", status: "stopped", engine: "vllm", model: "Qwen/Qwen3-8B" });
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(connectLogStream).mockReturnValue(() => {});
+    vi.mocked(fetchEngineMetrics).mockResolvedValue(undefined as never);
+    vi.mocked(fetchNodes).mockResolvedValue([]);
+    vi.mocked(fetchDeployments).mockResolvedValue([LIVE, ENDED]);
+  });
+
+  it("names the machines in the details by the registry's name for their address", async () => {
+    vi.mocked(fetchNodes).mockResolvedValue([
+      { id: "a", name: "ark-desktop", address: "10.0.0.5", is_control_plane: false },
+    ] as never);
+    show("/jobs/live1");
+    const page = await screen.findByTestId("run-detail-live1");
+
+    await waitFor(() => expect(within(page).getByText("ark-desktop")).toBeInTheDocument());
+    expect(within(page).getByText("Nodes").nextElementSibling).toHaveTextContent("ark-desktop");
+  });
+
+  it("keeps the address when the registry could not be read or does not know it", async () => {
+    vi.mocked(fetchNodes).mockRejectedValue(new Error("registry down"));
+    show("/jobs/live1");
+    const page = await screen.findByTestId("run-detail-live1");
+
+    expect(within(page).getByText("Nodes").nextElementSibling).toHaveTextContent("10.0.0.5");
+    // A failed registry read is not the run's problem: no error on its page.
+    expect(within(page).queryByText(/registry down/)).toBeNull();
+  });
+
+  it("puts the endpoint under the title of a live run, and no engine, model or node chips", async () => {
+    show("/jobs/live1");
+    const page = await screen.findByTestId("run-detail-live1");
+
+    expect(within(page).getByTestId("run-endpoint")).toBeInTheDocument();
+    expect(within(page).queryByTestId("serves-chip")).toBeNull();
+    // The engine and the model are in the details, once.
+    expect(within(page).getAllByText("Qwen/Qwen3-8B")).toHaveLength(1);
+  });
+
+  it("says what a run serves in the header when it is not chat", async () => {
+    vi.mocked(fetchDeployments).mockResolvedValue([deployment({ id: "emb", name: "emb job", serves: "embedding" })]);
+    show("/jobs/emb");
+    const page = await screen.findByTestId("run-detail-emb");
+
+    expect(within(page).getByTestId("serves-chip")).toHaveTextContent("Embeddings");
+  });
+
+  it("has no header line at all for a finished chat run", async () => {
+    show("/jobs/ended1");
+    const page = await screen.findByTestId("run-detail-ended1");
+
+    expect(within(page).queryByTestId("run-endpoint")).toBeNull();
+    expect(within(page).queryByTestId("serves-chip")).toBeNull();
+  });
+
+  it("reads the engine's metrics only while the run is live", async () => {
+    vi.mocked(fetchEngineMetrics).mockRejectedValue(new Error("gone"));
+    show("/jobs/ended1");
+    const page = await screen.findByTestId("run-detail-ended1");
+
+    expect(within(page).queryByTestId("engine-metrics")).toBeNull();
+    expect(within(page).queryByText(/Could not read the engine's metrics/)).toBeNull();
+  });
+
+  it("says a run was not measured instead of showing a dash, and leaves the first-token figure out", async () => {
+    show("/jobs/live1");
+    const figures = within(await screen.findByTestId("run-figures"));
+
+    expect(figures.getByText("Not measured yet")).toBeInTheDocument();
+    expect(figures.queryByText("First word")).toBeNull();
+  });
+
+  it("shows the throughput and the first-token figure once a benchmark has measured them", async () => {
+    vi.mocked(fetchBenchmarks).mockResolvedValue([benchmark({ deployment_id: "live1" })] as never);
+    show("/jobs/live1");
+    const figures = within(await screen.findByTestId("run-figures"));
+
+    await waitFor(() => expect(figures.queryByText("Not measured yet")).toBeNull());
+    expect(figures.getByText("First word")).toBeInTheDocument();
+    expect(figures.getByText("45.2 tok/s", { exact: false })).toBeInTheDocument();
   });
 });

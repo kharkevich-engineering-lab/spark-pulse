@@ -1,12 +1,16 @@
 /** The pre-flight panel: three verdicts shown as three verdicts, and every
  * row naming its node and its remedy. */
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import PreflightPanel, {
   checksToShow,
   describeCost,
+  groupFits,
   memoryLine,
+  splitShape,
+  vramFits,
 } from "@/components/PreflightPanel";
 import type { PreflightCheck, PreflightReport } from "@/lib/types";
 import { translatorFor } from "@/tests/translator";
@@ -217,5 +221,159 @@ describe("memoryLine", () => {
     const tight = check({ ...fits, status: "warn", detail: { total_bytes: 9e10 } });
 
     expect(memoryLine(report({ checks: [tight], advisories: [tight] }))).toBe("");
+  });
+});
+
+const vram = (node: string, detail: Record<string, unknown>): PreflightCheck =>
+  check({ id: "vram", status: "pass", node, node_id: `id-${node}`, costs_time: false, delay_bytes: 0, detail });
+
+const TWO_NODES = [
+  { id: "id-spark-01", label: "spark-01", address: "", is_control_plane: true, ranks: [0] },
+  { id: "id-spark-02", label: "spark-02", address: "10.0.0.11", is_control_plane: false, ranks: [1] },
+];
+
+describe("vramFits", () => {
+  const fit = { fraction: 0.5, min_fraction: 0.3333, max_fraction: 0.7, max_model_len_fit: 131072 };
+
+  it("rounds the smallest fraction up and the largest down", () => {
+    const [one] = vramFits(report({ checks: [vram("spark-01", fit)] }));
+    expect(one).toMatchObject({ min: "0.34", max: "0.70", context: 131072, current: 0.5 });
+  });
+
+  /** More than the node has left holds nothing, so there is no range to name. */
+  it("names no range when the smallest fraction is above the largest", () => {
+    const [one] = vramFits(
+      report({ checks: [vram("spark-01", { ...fit, min_fraction: 0.8, max_fraction: 0.6 })] }),
+    );
+    expect(one.min).toBeNull();
+    expect(one.max).toBe("0.60");
+    expect(one.context).toBe(131072);
+  });
+
+  it("names a range that is a single value", () => {
+    const [one] = vramFits(report({ checks: [vram("spark-01", { ...fit, min_fraction: 0.6, max_fraction: 0.6 })] }));
+    expect(one).toMatchObject({ min: "0.60", max: "0.60" });
+  });
+
+  it("reads nothing from a check with neither a fraction nor a context", () => {
+    expect(vramFits(report({ checks: [vram("spark-01", {})] }))).toEqual([]);
+  });
+});
+
+describe("groupFits", () => {
+  const entry = (node: string, min: string | null) => ({
+    key: node,
+    node,
+    min,
+    max: "0.70",
+    context: 4096,
+    current: 0.5,
+  });
+
+  it("puts nodes with the same answer on one line", () => {
+    const groups = groupFits([entry("spark-01", "0.34"), entry("spark-02", "0.34"), entry("spark-03", "0.50")]);
+    expect(groups.map((g) => g.nodes)).toEqual([["spark-01", "spark-02"], ["spark-03"]]);
+  });
+});
+
+describe("splitShape", () => {
+  it("reads the shape a refused split offers", () => {
+    expect(
+      splitShape(check({ id: "split", detail: { suggest_tensor_parallel: 2, suggest_pipeline_parallel: 1 } })),
+    ).toEqual({ tensor_parallel: 2, pipeline_parallel: 1 });
+  });
+
+  it("offers none when the check is another one, or names only half a shape", () => {
+    expect(splitShape(check({ id: "gpu", detail: { suggest_tensor_parallel: 2, suggest_pipeline_parallel: 1 } }))).toBeNull();
+    expect(splitShape(check({ id: "split", detail: { suggest_tensor_parallel: 2 } }))).toBeNull();
+    expect(splitShape(check({ id: "split", detail: {} }))).toBeNull();
+  });
+});
+
+describe("PreflightPanel fits and shapes", () => {
+  const fit = { fraction: 0.5, min_fraction: 0.3333, max_fraction: 0.7, max_model_len_fit: 131072 };
+
+  it("names the nodes of a line only when the run spans several", () => {
+    const { unmount } = render(<PreflightPanel report={report({ checks: [vram("spark-01", fit)] })} />);
+    expect(screen.getByTestId("preflight-vram-fit")).toHaveTextContent("GPU memory fits from 0.34 to 0.70.");
+    expect(screen.getByTestId("preflight-vram-fit")).not.toHaveTextContent("spark-01");
+    unmount();
+
+    render(
+      <PreflightPanel
+        report={report({ nodes: TWO_NODES, checks: [vram("spark-01", fit), vram("spark-02", { ...fit, max_fraction: 0.5 })] })}
+      />,
+    );
+    const lines = screen.getAllByTestId("preflight-vram-fit");
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toHaveTextContent("spark-01");
+    expect(lines[1]).toHaveTextContent("spark-02");
+  });
+
+  it("gives nodes with the same answer one line, naming them all", () => {
+    render(
+      <PreflightPanel
+        report={report({ nodes: TWO_NODES, checks: [vram("spark-01", fit), vram("spark-02", fit)] })}
+      />,
+    );
+    const line = screen.getByTestId("preflight-vram-fit");
+    expect(line).toHaveTextContent("spark-01, spark-02");
+  });
+
+  it("says no range and offers no fraction when none holds the model, only the shorter context", async () => {
+    const onUseFraction = vi.fn();
+    render(
+      <PreflightPanel
+        onUseFraction={onUseFraction}
+        report={report({ checks: [vram("spark-01", { ...fit, min_fraction: 0.8, max_fraction: 0.6 })] })}
+      />,
+    );
+    const line = screen.getByTestId("preflight-vram-fit");
+    expect(line).not.toHaveTextContent("GPU memory fits from");
+    expect(line).toHaveTextContent("Longest context that fits: 131,072 tokens.");
+    expect(screen.queryByTestId("preflight-use-min")).not.toBeInTheDocument();
+  });
+
+  it("hands the fraction to the field when it is chosen", async () => {
+    const onUseFraction = vi.fn();
+    render(<PreflightPanel onUseFraction={onUseFraction} report={report({ checks: [vram("spark-01", fit)] })} />);
+    await userEvent.setup().click(screen.getByTestId("preflight-use-min"));
+    expect(onUseFraction).toHaveBeenCalledWith("0.34");
+  });
+
+  const refusedSplit = check({
+    id: "split",
+    title: "Model split",
+    status: "fail",
+    costs_time: false,
+    delay_bytes: 0,
+    observed: "tp*pp is 4 and 2 nodes are selected",
+    remedy: "",
+    detail: { suggest_tensor_parallel: 2, suggest_pipeline_parallel: 1 },
+  });
+
+  it("offers the shape a refused split names, and hands it over when chosen", async () => {
+    const onUseShape = vi.fn();
+    render(<PreflightPanel onUseShape={onUseShape} report={report({ verdict: "blocked", can_proceed: false, blocking: [refusedSplit] })} />);
+
+    const button = screen.getByTestId("preflight-use-shape");
+    expect(button).toHaveTextContent("Use tensor 2, pipeline 1");
+    await userEvent.setup().click(button);
+    expect(onUseShape).toHaveBeenCalledWith({ tensor_parallel: 2, pipeline_parallel: 1 });
+  });
+
+  it("offers no shape when the page cannot take one, or the check names none", () => {
+    const blocked = { verdict: "blocked" as const, can_proceed: false };
+    const { unmount } = render(<PreflightPanel report={report({ ...blocked, blocking: [refusedSplit] })} />);
+    expect(screen.queryByTestId("preflight-use-shape")).not.toBeInTheDocument();
+    unmount();
+
+    render(
+      <PreflightPanel
+        onUseShape={vi.fn()}
+        report={report({ ...blocked, blocking: [{ ...refusedSplit, detail: {} }] })}
+      />,
+    );
+    expect(screen.queryByTestId("preflight-use-shape")).not.toBeInTheDocument();
   });
 });

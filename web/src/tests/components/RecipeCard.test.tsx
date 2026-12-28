@@ -10,6 +10,7 @@
 
 import { describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import RecipeCard from "@/components/RecipeCard";
 import type { RecipeSummary } from "@/lib/types";
 
@@ -36,12 +37,12 @@ const recipe = (over: Partial<RecipeSummary> = {}): RecipeSummary => ({
 describe("RecipeCard", () => {
   it("names the recipe and its description, and no image tag", () => {
     render(
-      <RecipeCard r={recipe()} isRunning={false} clusterBlocked={false} onSelect={vi.fn()} />,
+      <RecipeCard onDeploy={vi.fn()} r={recipe()} isRunning={false} clusterBlocked={false} onSelect={vi.fn()} />,
     );
 
     expect(screen.getByText("Qwen3-8B")).toBeInTheDocument();
     expect(screen.getByText("A small instruct model.")).toBeInTheDocument();
-    // The image is the drawer's detail; the card says the engine.
+    // The image is the recipe page's detail; the card says the engine.
     expect(screen.queryByText("vllm-node")).toBeNull();
   });
 
@@ -49,10 +50,11 @@ describe("RecipeCard", () => {
    *  llama.cpp recipe read "vllm-node" with no engine at all. */
   it("puts the source and the engines on line one, how it runs on line two", () => {
     render(
-      <RecipeCard
+      <RecipeCard onDeploy={vi.fn()}
         r={recipe({
           id: "oci-gguf",
           source: "oci",
+          solo_only: true,
           engine_support: [{ engine: "llama-cpp", supported: true, reason: "", enabled: true }],
         })}
         isRunning={false}
@@ -72,7 +74,7 @@ describe("RecipeCard", () => {
    *  numbers on hover; it is not dimmed (#173). */
   it("says a tight fit, with why on hover", () => {
     render(
-      <RecipeCard
+      <RecipeCard onDeploy={vi.fn()}
         r={recipe()}
         isRunning={false}
         clusterBlocked={false}
@@ -87,7 +89,7 @@ describe("RecipeCard", () => {
 
   it("falls back to the model when a recipe carries no description", () => {
     render(
-      <RecipeCard
+      <RecipeCard onDeploy={vi.fn()}
         r={recipe({ description: "" })}
         isRunning={false}
         clusterBlocked={false}
@@ -100,15 +102,15 @@ describe("RecipeCard", () => {
   it("opens the recipe when clicked", () => {
     const onSelect = vi.fn();
     render(
-      <RecipeCard r={recipe()} isRunning={false} clusterBlocked={false} onSelect={onSelect} />,
+      <RecipeCard onDeploy={vi.fn()} r={recipe()} isRunning={false} clusterBlocked={false} onSelect={onSelect} />,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: /Qwen3-8B/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^(?!Deploy |Quick deploy ).*Qwen3-8B/ }));
     expect(onSelect).toHaveBeenCalledTimes(1);
   });
 
   it("marks a recipe that is already running", () => {
-    render(<RecipeCard r={recipe()} isRunning clusterBlocked={false} onSelect={vi.fn()} />);
+    render(<RecipeCard onDeploy={vi.fn()} r={recipe()} isRunning clusterBlocked={false} onSelect={vi.fn()} />);
     expect(screen.getByText("Running")).toBeInTheDocument();
   });
 
@@ -117,7 +119,7 @@ describe("RecipeCard", () => {
   it("says 'Cluster only' and refuses to open when this install cannot run it", () => {
     const onSelect = vi.fn();
     render(
-      <RecipeCard
+      <RecipeCard onDeploy={vi.fn()}
         r={recipe({ cluster_only: true })}
         isRunning={false}
         clusterBlocked
@@ -126,21 +128,37 @@ describe("RecipeCard", () => {
     );
 
     expect(screen.getByText("Cluster only")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /Qwen3-8B/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^(?!Deploy |Quick deploy ).*Qwen3-8B/ })).not.toBeInTheDocument();
     expect(onSelect).not.toHaveBeenCalled();
   });
 
-  it("shows a recipe with no restriction as running both solo and clustered", () => {
+  /** One or more nodes is the ordinary case, and a badge for it on every card
+   *  would be noise: only a restriction is said. */
+  it("says nothing of nodes for a recipe with no restriction", () => {
     render(
-      <RecipeCard r={recipe()} isRunning={false} clusterBlocked={false} onSelect={vi.fn()} />,
+      <RecipeCard onDeploy={vi.fn()} r={recipe()} isRunning={false} clusterBlocked={false} onSelect={vi.fn()} />,
     );
-    expect(screen.getByText("Single node")).toBeInTheDocument();
+    expect(screen.queryByText("Single node")).not.toBeInTheDocument();
+    expect(screen.queryByText("Cluster")).not.toBeInTheDocument();
+    expect(screen.getByTestId("recipe-line2-bundled/qwen3-8b")).not.toHaveTextContent(/node|cluster/i);
+  });
+
+  it("says Cluster for a recipe that needs several nodes", () => {
+    render(
+      <RecipeCard onDeploy={vi.fn()}
+        r={recipe({ cluster_only: true })}
+        isRunning={false}
+        clusterBlocked={false}
+        onSelect={vi.fn()}
+      />,
+    );
     expect(screen.getByText("Cluster")).toBeInTheDocument();
+    expect(screen.queryByText("Single node")).not.toBeInTheDocument();
   });
 
   it("shows only Solo for a solo-only recipe", () => {
     render(
-      <RecipeCard
+      <RecipeCard onDeploy={vi.fn()}
         r={recipe({ solo_only: true })}
         isRunning={false}
         clusterBlocked={false}
@@ -155,7 +173,7 @@ describe("RecipeCard", () => {
    *  recipe, or that is switched off, must not appear on the card. */
   it("lists only the engines the backend says can run it", () => {
     render(
-      <RecipeCard
+      <RecipeCard onDeploy={vi.fn()}
         r={recipe({
           engine_support: [
             { engine: "vllm", supported: true, reason: "", enabled: true },
@@ -177,7 +195,7 @@ describe("RecipeCard", () => {
 
   it("names the alternatives when more than one engine can run it", () => {
     render(
-      <RecipeCard
+      <RecipeCard onDeploy={vi.fn()}
         r={recipe({
           engine_support: [
             { engine: "vllm", supported: true, reason: "", enabled: true },
@@ -196,14 +214,14 @@ describe("RecipeCard", () => {
    *  only thing available and must still be shown. */
   it("falls back to the declared engines when the backend reports no verdict", () => {
     render(
-      <RecipeCard r={recipe()} isRunning={false} clusterBlocked={false} onSelect={vi.fn()} />,
+      <RecipeCard onDeploy={vi.fn()} r={recipe()} isRunning={false} clusterBlocked={false} onSelect={vi.fn()} />,
     );
     expect(screen.getByText("vllm · sglang")).toBeInTheDocument();
   });
 
   it("names the source it knows, and stays quiet about an unknown one", () => {
     const { unmount } = render(
-      <RecipeCard
+      <RecipeCard onDeploy={vi.fn()}
         r={recipe({ source: "oci" })}
         isRunning={false}
         clusterBlocked={false}
@@ -214,7 +232,7 @@ describe("RecipeCard", () => {
     unmount();
 
     render(
-      <RecipeCard
+      <RecipeCard onDeploy={vi.fn()}
         r={recipe({ source: "unknown" })}
         isRunning={false}
         clusterBlocked={false}
@@ -230,7 +248,7 @@ describe("RecipeCard", () => {
     const onSelect = vi.fn();
     const onReset = vi.fn();
     render(
-      <RecipeCard
+      <RecipeCard onDeploy={vi.fn()}
         r={recipe({ is_customized: true })}
         isRunning={false}
         clusterBlocked={false}
@@ -247,7 +265,7 @@ describe("RecipeCard", () => {
 
   it("offers no reset for a recipe that was never customised", () => {
     render(
-      <RecipeCard
+      <RecipeCard onDeploy={vi.fn()}
         r={recipe()}
         isRunning={false}
         clusterBlocked={false}
@@ -265,7 +283,7 @@ describe("RecipeCard", () => {
    *  only a way in. */
   it("offers no uninstall on the card, even for an OCI-installed recipe", () => {
     render(
-      <RecipeCard r={recipe({ source: "oci", name: "Qwen3-32B" })} isRunning={false} clusterBlocked={false} onSelect={vi.fn()} />,
+      <RecipeCard onDeploy={vi.fn()} r={recipe({ source: "oci", name: "Qwen3-32B" })} isRunning={false} clusterBlocked={false} onSelect={vi.fn()} />,
     );
     expect(screen.queryByRole("button", { name: /Uninstall/ })).toBeNull();
   });
@@ -275,7 +293,7 @@ describe("RecipeCard", () => {
    *  bug. */
   it("hints that a bundled recipe is managed rather than offering a delete", () => {
     render(
-      <RecipeCard
+      <RecipeCard onDeploy={vi.fn()}
         r={recipe({ source: "bundled" })}
         isRunning={false}
         clusterBlocked={false}
@@ -292,7 +310,7 @@ describe("RecipeCard", () => {
    *  otherwise. */
   it("neither manages nor labels a recipe whose source is unknown", () => {
     render(
-      <RecipeCard
+      <RecipeCard onDeploy={vi.fn()}
         r={recipe({ source: "unknown" })}
         isRunning={false}
         clusterBlocked={false}
@@ -305,7 +323,7 @@ describe("RecipeCard", () => {
 
   it("offers neither an uninstall nor the managed hint for a custom recipe", () => {
     render(
-      <RecipeCard
+      <RecipeCard onDeploy={vi.fn()}
         r={recipe({ source: "custom" })}
         isRunning={false}
         clusterBlocked={false}
@@ -315,5 +333,24 @@ describe("RecipeCard", () => {
 
     expect(screen.queryByRole("button", { name: /Uninstall/ })).not.toBeInTheDocument();
     expect(screen.queryByTitle("Managed recipe — cannot be deleted")).not.toBeInTheDocument();
+  });
+
+  it("deploys without opening, and not where it cannot run or is only offered", async () => {
+    const onDeploy = vi.fn();
+    const onSelect = vi.fn();
+    const r = { id: "x", name: "X", model: "m", description: "" } as unknown as RecipeSummary;
+    const props = { r, isRunning: false, clusterBlocked: false, onSelect, onDeploy };
+    const { rerender } = render(<RecipeCard {...props} />);
+    await userEvent.click(screen.getByRole("button", { name: "Quick deploy X" }));
+    expect(onDeploy).toHaveBeenCalledTimes(1);
+    expect(onSelect).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: "Deploy X" }));
+    expect(onSelect).toHaveBeenCalledTimes(1);
+    expect(onDeploy).toHaveBeenCalledTimes(1);
+
+    rerender(<RecipeCard {...props} notHere="no image" />);
+    expect(screen.getByRole("button", { name: "Quick deploy X" })).toBeDisabled();
+    rerender(<RecipeCard {...props} library={{ state: "available", offered: true, action: "install" }} />);
+    expect(screen.queryByRole("button", { name: "Quick deploy X" })).toBeNull();
   });
 });

@@ -1137,3 +1137,26 @@ class TestAnExplicitNullIsNoLimit:
             "/api/deployments/plan", json={"recipe_id": recipe, "params": {}}
         ).json()
         assert plan["container"]["memory_limit_gb"] == 110
+
+
+@pytest.mark.parametrize(
+    ("fleet", "counts"),
+    [
+        ("", {"mac": 0, "pc": 0, "other": 2}),
+        ("every-kind", {"mac": 1, "pc": 1, "other": 2}),
+        ("pc-only", {"mac": 0, "pc": 1, "other": 0}),
+        ("mac-only", {"mac": 1, "pc": 0, "other": 0}),
+    ],
+)
+def test_the_settings_say_which_kinds_of_machine_there_are(
+    client, monkeypatch, fleet, counts
+):
+    from spark_pulse.mock import node_registry
+
+    monkeypatch.setenv("SPARK_PULSE_SIM_FLEET", fleet)
+    node_registry.reset()
+    try:
+        assert client.get("/api/settings").json()["environment"]["machines"] == counts
+    finally:
+        monkeypatch.undo()
+        node_registry.reset()

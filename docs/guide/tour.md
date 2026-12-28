@@ -9,7 +9,7 @@ The pictures here come from simulation mode, captured by `web/scripts/capture-sc
 
 A sidebar on the left in three sections: **Operate** (Overview, Runs, Benchmarks, Playground, Nodes), **Library** (Recipes, Models, Engines, Mods) and **System** (Settings). Benchmarks appears only when it is turned on, and the Playground when it has not been turned off. A page keeps its sidebar entry marked for every address it covers.
 
-The page header is the top bar: the title, a short description, the search box and the page's own actions. The search box is the command palette (⌘K on a Mac, Ctrl K elsewhere). It deploys a recipe, finds a run, a node or a model, and jumps to a page. Theme and language are in **Settings → General**.
+The page header is the top bar: the title, a short description, the search box and the page's own actions. The search box is the command palette (⌘K on a Mac, Ctrl K elsewhere). It opens a recipe, finds a run, a node or a model, and jumps to a page. Theme and language are in **Settings → General**.
 
 From 900 to 1199 px the sidebar is a rail of icons, each with its name as a tooltip. Under 900 px it folds into a menu button that opens beneath the bar.
 
@@ -25,7 +25,7 @@ From 900 to 1199 px the sidebar is a rail of icons, each with its name as a tool
 
 ![Recipes](../assets/screenshots/recipes.png)
 
-The catalogue of recipes, with filters, a panel to deploy or customize one, and **New recipe**. [Recipes](recipes.md) has finding, installing from a collection, editing and mods.
+The catalogue of recipes, with filters and **New recipe**. **Quick deploy** on a row starts a recipe with its defaults. **Deploy**, or the row itself, opens the recipe's page, where you choose the nodes, read the preview, deploy or customize it. [Recipes](recipes.md) has finding, installing from a collection, editing and mods.
 
 ## Runs
 
@@ -53,7 +53,7 @@ One row per benchmark, said in words, with how it moved from the previous one. A
 
 ![Nodes: the registry](../assets/screenshots/fleet.png)
 
-`/cluster` is every node in one table: name and state, address, **Role**, memory cut by run, GPU and temperature, and the agent's version. A dot marks a node the health sweep found something on. **Add node** takes an address. **Join a node** prints a command to run on a node the control plane cannot log into, and a node that joined that way waits under **Awaiting approval** until you **Admit** or **Deny** it. **Find nodes on the network** at the foot of the page looks for machines announcing themselves. The **ConnectX fabric** section is there too. [Nodes and the cluster](nodes.md) and [Joining a node](joining.md).
+`/cluster` is every node in one table: name and state, address, **Role**, memory cut by run, GPU and temperature, and the agent's version. A dot marks a node the health sweep found something on. **Add node** takes an address. **Join command** prints a command to run on a node the control plane cannot log into, and a node that joined that way waits under **Awaiting approval** until you **Admit** or **Deny** it. **Find nodes on the network** at the foot of the page looks for machines announcing themselves. The **ConnectX fabric** section is there too. [Nodes and the cluster](nodes.md) and [Joining a node](joining.md).
 
 ### A node's page
 
@@ -69,7 +69,7 @@ Recipes, models, engines and mods are the same kind of thing: sources offer them
 
 ![Library: models](../assets/screenshots/library.png)
 
-What is downloaded, how big, at which revision, and **Where**: which nodes hold a verified copy. Downloads, copying between nodes, delete and the per-node caches are here. [Models](models.md).
+What is downloaded, what each model serves, how big, at which revision, and **Where**: which nodes hold a verified copy. Downloads, copying between nodes, delete and the per-node caches are here. [Models](models.md).
 
 ### Engines
 

@@ -30,6 +30,7 @@ import {
   fetchDeployment,
   fetchDeploymentEvents,
   fetchEngineMetrics,
+  fetchNodes,
   removeDeployment,
   stopDeployment,
 } from "@/lib/api";
@@ -61,7 +62,7 @@ import RankList, { hasRanksToShow } from "@/components/RankList";
 import EngineMetricsPanel from "@/components/EngineMetrics";
 import ServesChip from "@/components/ServesChip";
 import BenchmarkLauncher from "@/components/BenchmarkLauncher";
-import { Chip, CurlExample, Endpoint, endpointUrl, firstWordReading, placement } from "@/components/RunRow";
+import { CurlExample, Endpoint, endpointUrl, firstWordReading, placement } from "@/components/RunRow";
 import { runTiming, teardownIcon, teardownKind, teardownLabel, throughputOf } from "@/components/RunsTable";
 import type { BenchmarkResult, Deployment, EngineMetricsWindow } from "@/lib/types";
 
@@ -328,6 +329,7 @@ export default function RunDetailPage() {
   };
 
   // ── Actions ───────────────────────────────────────────────────────────────
+  const { data: nodes } = useQuery(fetchNodes); // silent-read: a run is then placed by its node's address
   const [confirming, setConfirming] = useState(false);
   const [benchmarkOpen, setBenchmarkOpen] = useState(false);
   const [alert, setAlert] = useState<{ title: string; message: string } | null>(null);
@@ -396,16 +398,8 @@ export default function RunDetailPage() {
           />
         }
         subtitle={
-          <div className="flex flex-wrap items-center gap-1.5">
-            {run.engine && (
-              <Chip title={run.image_ref || undefined}>
-                {run.engine}
-                {run.variant ? `/${run.variant}` : ""}
-              </Chip>
-            )}
-            {run.model && <Chip title={run.model}>{run.model}</Chip>}
+          ((url && live) || (run.serves && run.serves !== "chat")) && <div className="flex flex-wrap items-center gap-1.5">
             <ServesChip serves={run.serves} />
-            <Chip>{placement(run, t("runs.thisNode"))}</Chip>
             {url && live && (
               <span className="flex min-w-0 flex-wrap items-center gap-1.5">
                 <Endpoint url={url} />
@@ -497,16 +491,22 @@ export default function RunDetailPage() {
               <p className={READING}>{runTiming(run, t)}</p>
             </Stat>
             <Stat label={t("runs.throughput")}>
-              <p className={cn(READING, measuring && "animate-pulse text-blue2")}>{throughputOf(benchmark, t)}</p>
+              {benchmark ? (
+                <p className={cn(READING, measuring && "animate-pulse text-blue2")}>{throughputOf(benchmark, t)}</p>
+              ) : (
+                <p className="text-[13px] leading-[25px] text-muted">{t("runs.notMeasured")}</p>
+              )}
             </Stat>
-            <Stat label={t("runs.firstToken")}>
-              <p className={READING}>{firstWord ?? "—"}</p>
-            </Stat>
+            {firstWord && (
+              <Stat label={t("runs.firstToken")}>
+                <p className={READING}>{firstWord}</p>
+              </Stat>
+            )}
           </StatStrip>
           {/* A failed read is not "no metrics yet"; the last window stays. */}
           <ReadError what={t("readErrors.benchmarks")} error={benchmarksError} onRetry={refetchBenchmarks} />
-          {metricsError && <ErrorLine>{t("readErrors.failed", { what: t("readErrors.metrics"), error: metricsError })}</ErrorLine>}
-          {(!metricsError || metrics) && <EngineMetricsPanel window={metrics} loading={metricsLoading} />}
+          {live && metricsError && <ErrorLine>{t("readErrors.failed", { what: t("readErrors.metrics"), error: metricsError })}</ErrorLine>}
+          {live && (!metricsError || metrics) && <EngineMetricsPanel window={metrics} loading={metricsLoading} />}
           <div className="grid grid-cols-1 items-start gap-3 min-[1100px]:grid-cols-2">
             <div className="min-w-0 space-y-3">
           <Section title={t("runs.details")}>
@@ -532,6 +532,8 @@ export default function RunDetailPage() {
               )}
               <dt className="text-muted">{t("runs.model")}</dt>
               <dd className="truncate font-mono">{run.model || t("runs.modelFromCommand")}</dd>
+              <dt className="text-muted">{t("overview.colNodes")}</dt>
+              <dd className="truncate font-mono">{placement(run, t("runs.thisNode"), nodes)}</dd>
               {run.container_name && (
                 <>
                   <dt className="text-muted">{t("runs.container")}</dt>

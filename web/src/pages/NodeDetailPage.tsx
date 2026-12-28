@@ -356,11 +356,9 @@ export default function NodeDetailPage() {
         title={node.name}
         badge={<NodeStateBadge state={STATE_CONDITION[node.state] ?? "unknown"} />}
         subtitle={
-          // Only the address is a machine string; the role and the agent are words.
+          // The agent and its version are in the strip below.
           <span>
-            <span className="font-mono">{node.address || "—"}</span> ·{" "}
-            {node.is_control_plane ? t("nodes.controlPlane") : t("nodes.peer")}
-            {node.agent?.version && ` · ${t("nodes.agentVersion", { version: node.agent.version })}`}{" "}
+            <span className="mr-2 font-mono">{node.address || "—"}</span>
             <NodeRole node={node} />
           </span>
         }
@@ -448,22 +446,6 @@ export default function NodeDetailPage() {
               </Section>
             )}
 
-            <NodeReach key={node.id} node={node} />
-            <NodeScheduling node={node} onChanged={reload} />
-          </div>
-
-          <div className="min-w-0 space-y-3">
-            {/* Not before the sweep has answered: "nothing found" would be a guess. */}
-            {problems === 0 && !healthLoading && findingsSection}
-            {live && hasStorage && <NodeStorage stats={live} />}
-            {live && (
-              <NodeGpu
-                stats={live}
-                limit={(mb) => (
-                  <GpuWiredLimit nodeId={node.id} limitMb={mb} canSet={canSetWiredLimit} onChanged={stats.refresh} />
-                )}
-              />
-            )}
             {/* The limit rests on a GB10's own measurements: no other GPU is offered it. */}
             {live && !isMac && isGb10(live.gpu) && (
               <GpuClockLimit
@@ -474,6 +456,22 @@ export default function NodeDetailPage() {
                   .map((n) => ({ id: n.id, name: n.name }))}
                 stats={live}
                 onChanged={stats.refresh}
+              />
+            )}
+            <NodeReach key={node.id} node={node} />
+          </div>
+
+          <div className="min-w-0 space-y-3">
+            <NodeScheduling node={node} onChanged={reload} />
+            {/* Not before the sweep has answered: "nothing found" would be a guess. */}
+            {problems === 0 && !healthLoading && findingsSection}
+            {live && hasStorage && <NodeStorage stats={live} />}
+            {live && (
+              <NodeGpu
+                stats={live}
+                limit={(mb) => (
+                  <GpuWiredLimit nodeId={node.id} limitMb={mb} canSet={canSetWiredLimit} onChanged={stats.refresh} />
+                )}
               />
             )}
             <Section

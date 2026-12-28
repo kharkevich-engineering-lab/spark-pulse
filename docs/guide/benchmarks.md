@@ -7,7 +7,7 @@ A benchmark sends real requests to a live run and times them. Use it to answer h
 
 ## Turn it on
 
-The Benchmarks page is off by default. Open **Settings**, then **General**, switch on **Benchmarks page** and save. It applies at once. (`SPARK_PULSE_BENCHMARKING_ENABLED=true` does the same from the environment, and then the switch is fixed.) With it off, `/benchmarking` goes to Overview.
+The Benchmarks page is off by default. Open **Settings**, then **General**, switch on **Benchmarks** and save. It applies at once. (`SPARK_PULSE_BENCHMARKING_ENABLED=true` does the same from the environment, and then the switch is fixed.) With it off, `/benchmarking` goes to Overview.
 
 A chat benchmark is driven by the `llama-benchy` tool, which is an optional extra. If it is missing, the launcher shows the command to install it into the control plane's own environment, and you restart the control plane afterwards:
 

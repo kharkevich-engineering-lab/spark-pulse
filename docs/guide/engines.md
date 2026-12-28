@@ -59,4 +59,4 @@ To add your own engine, publish an index with it and add that index here. An eng
 
 ## Distributing images across nodes
 
-The control node runs an image registry, and every other node pulls from it, so a cluster does not pull 26 GB from the internet once per node. **Settings → Nodes → Image registry** chooses where it runs: the control plane (the default), a named node, or off, in which case every node pulls from upstream. Registry credentials stay on the control node, and workers pull anonymously from it.
+The control node runs an image registry, and every other node pulls from it, so a cluster does not pull 26 GB from the internet once per node. **Engines → Sources → Image registry** chooses where it runs: the control plane (the default), a named node, or off, in which case every node pulls from upstream. Registry credentials stay on the control node, and workers pull anonymously from it.

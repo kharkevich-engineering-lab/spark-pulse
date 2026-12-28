@@ -29,7 +29,7 @@ export function Toggle({ on, onChange, label, disabled, className, id }: ToggleP
       disabled={disabled}
       onClick={() => onChange(!on)}
       className={cn(
-        "relative w-11 h-6 shrink-0 rounded-full border border-line transition-colors duration-200",
+        "relative w-11 h-6 shrink-0 align-middle rounded-full border border-line transition-colors duration-200",
         "disabled:opacity-[0.55] disabled:cursor-not-allowed",
         on ? "bg-blue-cta border-transparent" : "bg-bg2",
         className,

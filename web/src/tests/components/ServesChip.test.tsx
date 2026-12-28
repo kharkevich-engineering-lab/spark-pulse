@@ -113,6 +113,14 @@ describe("ServesChip", () => {
     render(<ServesChip serves="hologram" />);
     expect(screen.getByTestId("serves-chip")).toHaveTextContent("hologram");
   });
+
+  it("says chat too where a column asks for it, so its cells read alike", () => {
+    const { unmount } = render(<ServesChip serves="chat" showChat />);
+    expect(screen.getByTestId("serves-chip")).toHaveTextContent("Chat");
+    unmount();
+    render(<ServesChip showChat />);
+    expect(screen.getByTestId("serves-chip")).toHaveTextContent("Chat");
+  });
 });
 
 describe("RunRow", () => {
@@ -144,11 +152,11 @@ describe("RunRow", () => {
 describe("RecipeCard", () => {
   it("chips an embeddings recipe and not a chat one", () => {
     const { rerender } = render(
-      <RecipeCard r={recipe({ serves: "embedding" })} isRunning={false} clusterBlocked={false} onSelect={vi.fn()} />,
+      <RecipeCard onDeploy={vi.fn()} r={recipe({ serves: "embedding" })} isRunning={false} clusterBlocked={false} onSelect={vi.fn()} />,
     );
     expect(screen.getByTestId("serves-chip")).toHaveTextContent("Embeddings");
     rerender(
-      <RecipeCard r={recipe({ serves: "chat" })} isRunning={false} clusterBlocked={false} onSelect={vi.fn()} />,
+      <RecipeCard onDeploy={vi.fn()} r={recipe({ serves: "chat" })} isRunning={false} clusterBlocked={false} onSelect={vi.fn()} />,
     );
     expect(screen.queryByTestId("serves-chip")).toBeNull();
   });

@@ -10,11 +10,12 @@
 import { expect, test } from "@playwright/test";
 import {
   backToRuns,
-  escapeRegExp,
+  deployFromRecipe,
   expectNoCrash,
   gotoPage,
   listDeployments,
   openNav,
+  openRecipe,
   openRun,
   purgeDeployments,
 } from "./helpers";
@@ -35,14 +36,9 @@ test.afterEach(async ({ request }) => {
 });
 
 test("deploys a recipe, shows it on the Runs page and stops it", async ({ page, request }) => {
-  await gotoPage(page, "/recipes");
-  await page.getByRole("button", { name: new RegExp(escapeRegExp(RECIPE_NAME)) }).first().click();
-
-  const drawerHeading = page.getByRole("heading", { name: RECIPE_NAME, exact: true });
-  await expect(drawerHeading).toBeVisible();
-  await page.getByRole("button", { name: "Deploy", exact: true }).click();
-  // The drawer closes itself once the deployment has been created.
-  await expect(drawerHeading).toHaveCount(0);
+  await openRecipe(page, RECIPE_ID, RECIPE_NAME);
+  // A deploy goes to the run's own page.
+  await deployFromRecipe(page);
 
   const created = (await listDeployments(request)).filter((d) => d.recipe_id === RECIPE_ID);
   expect(created, "the deploy should have created exactly one deployment").toHaveLength(1);

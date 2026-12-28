@@ -6,7 +6,7 @@
  */
 
 import { expect, test, type APIRequestContext } from "@playwright/test";
-import { gotoPage } from "./helpers";
+import { gotoPage, openRecipe } from "./helpers";
 
 test.describe.configure({ mode: "serial" });
 
@@ -32,14 +32,14 @@ test("the switch on a node's page changes its role in the list", async ({ page, 
     await gotoPage(page, `/cluster/${peer.id}`);
     const toggle = page.getByRole("switch", { name: "Schedulable" });
     await expect(toggle).toHaveAttribute("aria-checked", "true");
-    await expect(page.getByTestId(`node-role-${peer.id}`)).toHaveText("gpu");
+    await expect(page.getByTestId(`node-role-${peer.id}`)).toHaveText("Worker");
 
     await toggle.click();
     await expect(toggle).toHaveAttribute("aria-checked", "false");
-    await expect(page.getByTestId(`node-role-${peer.id}`)).toHaveText("not schedulable");
+    await expect(page.getByTestId(`node-role-${peer.id}`)).toHaveText("Not schedulable");
 
     await gotoPage(page, "/cluster");
-    await expect(page.getByTestId(`node-role-${peer.id}`)).toHaveText("not schedulable");
+    await expect(page.getByTestId(`node-role-${peer.id}`)).toHaveText("Not schedulable");
   } finally {
     await request.patch(`/api/nodes/${peer.id}`, { data: { schedulable: true } });
   }
@@ -51,9 +51,7 @@ test("a node switched off is not offered when deploying", async ({ page, request
     const patched = await request.patch(`/api/nodes/${peer.id}`, { data: { schedulable: false } });
     expect(patched.ok()).toBeTruthy();
 
-    await gotoPage(page, "/recipes");
-    await page.getByRole("button", { name: /Qwen2\.5-0\.5B-Instruct/ }).first().click();
-    await page.getByRole("button", { name: "Deploy options" }).click();
+    await openRecipe(page, "bundled/qwen2.5-0.5b-instruct", "Qwen2.5-0.5B-Instruct");
     // Only the control node is left, so there is nothing to choose between.
     await expect(page.getByTestId("deploy-nodes")).toHaveCount(0);
     await expect(page.getByLabel(new RegExp(peer.name))).toHaveCount(0);

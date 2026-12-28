@@ -74,6 +74,18 @@ function timeOf(iso: string): string {
     : "";
 }
 
+/** A pull reports itself every few seconds: only its last word is kept, so one
+ *  download does not push everything else out of the column. Newest first. */
+function withoutRepeats(events: DeploymentEvent[]): DeploymentEvent[] {
+  const pulls = new Set<string>();
+  return events.filter((e) => {
+    if ((e.event_type as string) !== "image.pull.progress") return true;
+    if (pulls.has(e.resource)) return false;
+    pulls.add(e.resource);
+    return true;
+  });
+}
+
 /** A finding about several nodes is one line, naming them. */
 function FleetFindings({ findings }: { findings: NodeFinding[] }) {
   const t = useT();
@@ -98,12 +110,12 @@ function FleetFindings({ findings }: { findings: NodeFinding[] }) {
   );
 }
 
-function LiveRuns({ runs, now, colors, t }: { runs: Deployment[]; now: number; colors: Map<string, string>; t: T }) {
+function LiveRuns({ runs, nodes, now, colors, t }: { runs: Deployment[]; nodes: ClusterNode[] | null; now: number; colors: Map<string, string>; t: T }) {
   const { sorted, sortable } = useSort(runs, {
     run: (run) => run.name,
     phase: (run) => run.status,
     engine: (run) => run.engine || null,
-    nodes: (run) => placement(run, t("runs.thisNode")),
+    nodes: (run) => placement(run, t("runs.thisNode"), nodes),
     port: (run) => run.port ?? null,
     // Up is how long: the earliest start is the longest up.
     up: (run) => {
@@ -127,7 +139,7 @@ function LiveRuns({ runs, now, colors, t }: { runs: Deployment[]; now: number; c
         <tbody>
           {sorted.map((run) => (
             <tr key={run.id} className="border-t border-line">
-              <td className="max-w-[280px] truncate px-3 py-2">
+              <td className="max-w-[280px] truncate py-2 pl-4 pr-3">
                 <span
                   aria-hidden="true"
                   className="mr-2 inline-block h-2.5 w-2.5 rounded-sm align-[-1px]"
@@ -148,7 +160,7 @@ function LiveRuns({ runs, now, colors, t }: { runs: Deployment[]; now: number; c
                 />
               </td>
               <td className="whitespace-nowrap px-3 py-2 text-muted">{run.engine || "—"}</td>
-              <td className="whitespace-nowrap px-3 py-2 text-muted">{placement(run, t("runs.thisNode"))}</td>
+              <td className="whitespace-nowrap px-3 py-2 text-muted">{placement(run, t("runs.thisNode"), nodes)}</td>
               <td className="whitespace-nowrap px-3 py-2 font-mono tabular-nums">{run.port ? `:${run.port}` : "—"}</td>
               <td className="whitespace-nowrap px-3 py-2 font-mono tabular-nums text-muted">
                 {run.status === "running" ? uptime(run, now) : "—"}
@@ -192,7 +204,7 @@ function RecentRuns({ runs, t }: { runs: Deployment[]; t: T }) {
             const { at, lasted } = ending(run);
             return (
               <tr key={run.id} className="border-t border-line">
-                <td className="max-w-[280px] truncate px-3 py-2">
+                <td className="max-w-[280px] truncate py-2 pl-4 pr-3">
                   <Link to={`/jobs/${encodeURIComponent(run.id)}`} className="text-text hover:text-blue2">
                     {run.name}
                   </Link>
@@ -220,24 +232,29 @@ function RecentRuns({ runs, t }: { runs: Deployment[]; t: T }) {
 }
 
 function Activity({ events, names, t }: { events: DeploymentEvent[]; names: Map<string, string>; t: T }) {
-  if (events.length === 0) return <p className="px-3 py-3 text-[13px] text-muted">{t("overview.noActivity")}</p>;
+  if (events.length === 0) return <p className="px-4 py-3 text-[13px] text-muted">{t("overview.noActivity")}</p>;
   return (
     <ol className="divide-y divide-line" data-testid="overview-activity">
-      {events.map((e) => (
-        <li key={e.event_id} className="flex gap-3 px-3 py-1.5 text-[12.5px]">
+      {events.map((e) => {
+        const name = names.get(e.resource) ?? e.resource.slice(0, 12);
+        // Some messages open with the run's name, which is already there.
+        const said = e.message.startsWith(`${name} `) ? e.message.slice(name.length + 1) : e.message;
+        return (
+        <li key={e.event_id} className="flex gap-3 px-4 py-2 text-[12.5px]">
           <span className="w-11 shrink-0 font-mono tabular-nums text-muted">{timeOf(e.timestamp)}</span>
           <span
             title={e.message}
             className={cn(
-              "min-w-0 truncate",
+              "line-clamp-2 min-w-0 break-words",
               e.severity === "error" ? "text-bad" : e.severity === "warning" ? "text-warn" : undefined,
             )}
           >
-            <span className="font-medium">{names.get(e.resource) ?? e.resource.slice(0, 12)}</span>{" "}
-            <span className="text-muted">{e.message}</span>
+            <span className="font-medium">{name}</span>{" "}
+            <span className="text-muted">{said}</span>
           </span>
         </li>
-      ))}
+        );
+      })}
     </ol>
   );
 }
@@ -245,7 +262,7 @@ function Activity({ events, names, t }: { events: DeploymentEvent[]; names: Map<
 function Panel({ title, meta, children }: { title: string; meta?: React.ReactNode; children: React.ReactNode }) {
   return (
     <section className="min-w-0 overflow-hidden rounded-md border border-line bg-surface">
-      <header className="flex items-center justify-between gap-3 border-b border-line px-3 py-2">
+      <header className="flex items-center justify-between gap-3 border-b border-line px-4 py-2.5">
         <h2 className="text-[13px] font-semibold tracking-normal">{title}</h2>
         {meta && <span className="text-[12px] text-muted">{meta}</span>}
       </header>
@@ -334,7 +351,7 @@ export default function OverviewPage() {
   }, [recentIds]);
 
   const activity = useMemo(
-    () => mergeEvents(liveEvents, stored).filter((e) => (e.event_type as string) !== "deployment_log").slice(0, ACTIVITY_LIMIT),
+    () => withoutRepeats(mergeEvents(liveEvents, stored).filter((e) => (e.event_type as string) !== "deployment_log")).slice(0, ACTIVITY_LIMIT),
     [liveEvents, stored],
   );
 
@@ -414,7 +431,7 @@ export default function OverviewPage() {
               {t("overview.noRuns")}
             </EmptyState>
           ) : (
-            <LiveRuns runs={live} now={now} colors={colors} t={t} />
+            <LiveRuns runs={live} nodes={registry} now={now} colors={colors} t={t} />
           )}
         </Panel>
         {recent.length > 0 && (

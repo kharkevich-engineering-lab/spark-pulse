@@ -1,7 +1,7 @@
 /** Recipes page: the catalogue renders and a recipe opens. */
 
 import { expect, test, type APIRequestContext } from "@playwright/test";
-import { escapeRegExp, expectNoCrash, gotoPage } from "./helpers";
+import { escapeRegExp, expectNoCrash, gotoPage, purgeDeployments } from "./helpers";
 
 interface RecipeSummary {
   id: string;
@@ -61,24 +61,57 @@ test("shows both engines on the bundled v2 recipes", async ({ page, request }) =
   }
 });
 
-test("opens a recipe drawer and closes it again", async ({ page, request }) => {
+test("opens a recipe's page, customizes it, and goes back to the list", async ({ page, request }) => {
   const recipes = await recipesFromApi(request);
   const recipe = recipes.find((r) => r.id === "bundled/qwen2.5-0.5b-instruct") ?? recipes[0];
 
   await gotoPage(page, "/recipes");
   await page.getByRole("button", { name: new RegExp(escapeRegExp(recipe.name)) }).first().click();
 
+  // A recipe has a page of its own, in the address.
+  await expect(page).toHaveURL(new RegExp(`/recipes/${escapeRegExp(recipe.id)}$`));
   const heading = page.getByRole("heading", { name: recipe.name, exact: true });
   await expect(heading).toBeVisible();
-  // Drawer body: the recipe form, read-only until "Customize" is pressed.
-  await expect(page.getByText("Recipe name", { exact: true })).toBeVisible();
-  await expect(page.getByText("Container", { exact: true })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Deploy", exact: true })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Customize", exact: true })).toBeVisible();
+  // Where it runs and Deploy are there from the start; the recipe's own form
+  // opens with "Customize".
+  await expect(page.getByTestId("deploy-node-selector")).toBeVisible();
+  await expect(page.getByTestId("deploy-start")).toBeVisible();
+  const form = page.getByRole("heading", { level: 2, name: "Customize", exact: true });
+  await expect(form).toHaveCount(0);
+  await page.getByRole("button", { name: "Customize", exact: true }).click();
+  await expect(form).toBeVisible();
+  await expect(page.getByRole("button", { name: "Edit as YAML" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Save", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(page.getByTestId("deploy-start")).toBeVisible();
   await expectNoCrash(page);
 
-  await page.keyboard.press("Escape");
+  await page.getByRole("main").getByRole("link", { name: "Recipes", exact: true }).click();
+  await expect(page).toHaveURL(/\/recipes$/);
   await expect(heading).toHaveCount(0);
+});
+
+test("quick-deploys a recipe from the list with its defaults", async ({ page, request }) => {
+  const id = "bundled/qwen2.5-0.5b-instruct";
+  const recipe = (await recipesFromApi(request)).find((r) => r.id === id);
+  expect(recipe, `${id} ships with the package`).toBeTruthy();
+  await purgeDeployments(request, id);
+
+  await gotoPage(page, "/recipes");
+  await page.getByRole("button", { name: `Quick deploy ${recipe!.name}`, exact: true }).click();
+  await expect(page).toHaveURL(/\/jobs\/[^/]+$/);
+  await expect(page.getByRole("heading", { name: recipe!.name, exact: true })).toBeVisible();
+
+  // A second copy is asked about first.
+  await gotoPage(page, "/recipes");
+  await expect(page.getByText("Running", { exact: true }).first()).toBeVisible();
+  await page.getByRole("button", { name: `Quick deploy ${recipe!.name}`, exact: true }).click();
+  const ask = page.getByRole("dialog");
+  await expect(ask).toContainText("starts another copy");
+  await ask.getByRole("button", { name: "Cancel", exact: true }).click();
+
+  await purgeDeployments(request, id);
+  await expectNoCrash(page);
 });
 
 test("lists the mods the API serves", async ({ page, request }) => {

@@ -12,7 +12,7 @@ import { expectNoCrash, gotoPage } from "./helpers";
 interface Settings {
   default_port_range_start: number;
   default_port_range_end: number;
-  docker: { shm_size_gb: number; pids_limit: number };
+  docker: { shm_size_gb: number; pids_limit: number; nofile_limit: number };
   defaults: { default_port_range_start: number; job_retention_days: number };
   environment: { version: string };
 }
@@ -49,22 +49,30 @@ test("shows the configuration the backend is running with", async ({ page, reque
   expect(settings.defaults.job_retention_days).toBeGreaterThan(0);
 
   // The container limits are behind Advanced, and come from the API.
-  await expect(page.getByText("Shared memory", { exact: true })).toHaveCount(0);
+  await expect(page.getByText("Process limit", { exact: true })).toHaveCount(0);
   await page.getByRole("button", { name: /^Advanced/ }).click();
-  await expect(page.getByText("Shared memory", { exact: true })).toBeVisible();
+  await expect(page.getByText("Process limit", { exact: true })).toBeVisible();
+  await expect(page.getByText("Open file limit", { exact: true })).toBeVisible();
   const advanced = await valuesOnScreen();
-  expect(advanced).toContain(String(settings.docker.shm_size_gb));
   expect(advanced).toContain(String(settings.docker.pids_limit));
+  expect(advanced).toContain(String(settings.docker.nofile_limit));
 
   // A search finds a setting in another section, Advanced included.
   await page.getByRole("searchbox", { name: "Search settings" }).fill("curl");
-  await expect(page.getByText("Mods that fetch from the network", { exact: true })).toBeVisible();
+  await expect(page.getByText("Mods that download files", { exact: true })).toBeVisible();
   await page.getByRole("searchbox", { name: "Search settings" }).fill("");
 
   // The memory guard is on, warning, until it is turned off; each node's
   // agent keeps the mode, so the setting is what the page reads back.
   await page.getByRole("tab", { name: "Nodes", exact: true }).click();
-  await expect(page.getByLabel("Memory guard")).toHaveValue("warn");
+  await expect(page.getByRole("radiogroup", { name: "Memory guard" }).getByRole("radio", { name: "Warn" })).toBeChecked();
+
+  // What differs from machine to machine is named here and kept on each
+  // node's page: the Sparks of the simulated fleet each link to their GPU clock.
+  const perMachine = page.getByRole("heading", { name: "Set on each machine" });
+  await expect(perMachine).toBeVisible();
+  const clockLinks = page.getByRole("link", { name: "GPU clock limit" });
+  await expect(clockLinks.first()).toHaveAttribute("href", /^\/cluster\/.+/);
 
   // Where engines, models, recipes and mods come from is each page's own
   // Sources section, and the old Library address lands on the engines'.

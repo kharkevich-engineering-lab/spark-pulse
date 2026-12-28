@@ -183,7 +183,7 @@ function NodeCaches({
   return (
     <tbody data-testid={`cache-node-${id}`}>
       <tr className="border-b border-line bg-bg2">
-        <td colSpan={5} className="px-3 py-1.5">
+        <td colSpan={5} className="px-4 py-1.5">
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
             <h3 className="text-[13px]">{label}</h3>
             {node.reachable ? (
@@ -215,7 +215,7 @@ function NodeCaches({
         // Unknown, not empty: the node did not answer, and four zeroes would
         // say this machine is holding nothing.
         <tr className="border-b border-line">
-          <td colSpan={5} className="px-3 py-2 text-[12.5px] text-muted">{node.reason}</td>
+          <td colSpan={5} className="px-4 py-2 text-[12.5px] text-muted">{node.reason}</td>
         </tr>
       ) : (
         node.dirs.map((entry) => (

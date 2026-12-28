@@ -161,7 +161,9 @@ describe("NodeDetailPage", () => {
 
     const page = await screen.findByTestId("node-detail-peer");
     expect(within(page).getByRole("heading", { level: 1 })).toHaveTextContent("spark-02");
-    expect(page).toHaveTextContent("10.0.0.11 · Peer · agent 1.2.3");
+    // The header holds the address and the role; the agent's version is in the strip.
+    expect(page).toHaveTextContent("10.0.0.11Worker");
+    expect(page).toHaveTextContent("Agent1.2.3update available");
     expect(screen.getByRole("link", { name: "Nodes" })).toHaveAttribute("href", "/cluster");
     // Derived, not guessed: the management link and both fabric links.
     expect(page).toHaveTextContent("enp1s0, ib0, ib1");
@@ -621,7 +623,7 @@ describe("NodeDetailPage", () => {
     it("shows the role and a switch that is on for a schedulable node", async () => {
       renderAt("/cluster/peer");
       await screen.findByTestId("node-detail-peer");
-      expect(screen.getByTestId("node-role-peer")).toHaveTextContent("gpu");
+      expect(screen.getByTestId("node-role-peer")).toHaveTextContent("Worker");
       const toggle = screen.getByRole("switch", { name: "Schedulable" });
       expect(toggle).toHaveAttribute("aria-checked", "true");
     });
@@ -630,7 +632,7 @@ describe("NodeDetailPage", () => {
       vi.mocked(fetchNodes).mockResolvedValue([{ ...CONTROL, schedulable: false }, PEER]);
       renderAt("/cluster/control");
       await screen.findByTestId("node-detail-control");
-      expect(screen.getByTestId("node-role-control")).toHaveTextContent("control-only");
+      expect(screen.getByTestId("node-role-control")).toHaveTextContent("Control plane only");
       expect(screen.getByRole("switch", { name: "Schedulable" })).toHaveAttribute("aria-checked", "false");
     });
 
@@ -657,7 +659,7 @@ describe("NodeDetailPage", () => {
       vi.mocked(updateNode).mockRejectedValue("boom");
       renderAt("/cluster/peer");
       await screen.findByTestId("node-detail-peer");
-      expect(screen.getByTestId("node-role-peer")).toHaveTextContent("not schedulable");
+      expect(screen.getByTestId("node-role-peer")).toHaveTextContent("Not schedulable");
       await userEvent.click(screen.getByRole("switch", { name: "Schedulable" }));
       expect(await screen.findByText(/boom/)).toBeInTheDocument();
     });

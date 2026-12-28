@@ -40,6 +40,21 @@ function detailMessage(payload: unknown): string | null {
   return null;
 }
 
+/** A failure in words for a person: the server's own sentence without the
+ *  status code, and a memory refusal without the API's field name. */
+export function failureText(error: unknown): string | null {
+  if (!(error instanceof ApiError)) return error instanceof Error ? error.message : null;
+  return memoryRefusal(error) ?? detailMessage(error.payload) ?? error.message;
+}
+
+/** Why no node has room for a run, or null for any other failure. */
+export function memoryRefusal(error: unknown): string | null {
+  if (!(error instanceof ApiError) || error.status !== 400) return null;
+  const detail = (error.payload as { detail?: { memory_fit?: { reason?: unknown } } } | null)?.detail;
+  const reason = typeof detail === "object" ? detail?.memory_fit?.reason : null;
+  return typeof reason === "string" && reason ? reason : null;
+}
+
 /** One id as a single path segment. `.` and `..` name no resource and would be
  *  resolved away by the browser, so they are refused. */
 function seg(id: string | number): string {

@@ -6,7 +6,7 @@
  */
 
 import { expect, test } from "@playwright/test";
-import { expectNoCrash, gotoPage, listDeployments, purgeDeployments } from "./helpers";
+import { deployFromRecipe, expectNoCrash, gotoPage, listDeployments, purgeDeployments } from "./helpers";
 
 const RECIPE_ID = "bundled/qwen2.5-0.5b-instruct";
 const RECIPE_NAME = "Qwen2.5-0.5B-Instruct";
@@ -32,7 +32,7 @@ test("home is the overview, with a card per node", async ({ page, request }) => 
   await expectNoCrash(page);
 });
 
-test("the palette opens a recipe's drawer, and the run shows on the overview", async ({ page, request }) => {
+test("the palette opens a recipe's page, and the run shows on the overview", async ({ page, request }) => {
   await gotoPage(page, "/");
 
   await page.getByRole("button", { name: "Open the command palette" }).click();
@@ -42,11 +42,10 @@ test("the palette opens a recipe's drawer, and the run shows on the overview", a
   await expect(page.getByRole("option").first()).toContainText(RECIPE_NAME);
   await input.press("Enter");
 
-  await expect(page).toHaveURL(/\/recipes$/);
-  const drawerHeading = page.getByRole("heading", { name: RECIPE_NAME, exact: true });
-  await expect(drawerHeading).toBeVisible();
-  await page.getByRole("button", { name: "Deploy", exact: true }).click();
-  await expect(drawerHeading).toHaveCount(0);
+  await expect(page).toHaveURL(new RegExp(`/recipes/${RECIPE_ID}$`));
+  await expect(page.getByRole("heading", { name: RECIPE_NAME, exact: true })).toBeVisible();
+  // Deploy goes to the run's page.
+  await deployFromRecipe(page);
 
   const created = (await listDeployments(request)).filter((d) => d.recipe_id === RECIPE_ID);
   expect(created).toHaveLength(1);

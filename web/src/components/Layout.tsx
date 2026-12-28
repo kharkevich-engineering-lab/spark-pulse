@@ -355,7 +355,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
             )}
           >
             {renderNav("mobile-nav")}
-            <div className="flex items-center justify-between gap-2 border-t border-line pt-3">
+            <div className="flex items-center justify-between gap-2 border-t border-line pt-3 empty:hidden">
               <UserChip />
             </div>
             <BrandFooter compact />

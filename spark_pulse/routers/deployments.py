@@ -90,6 +90,14 @@ def list_deployments():
     return tools.deploy_dispatch.list_deployments()
 
 
+def _memory_refusal(exc: MemoryFitError) -> HTTPException:
+    """A run no node has room for: the figures as a value, beside the message."""
+    return HTTPException(
+        status_code=400,
+        detail={"message": str(exc), "memory_fit": {"reason": exc.reason}},
+    )
+
+
 @router.post("/plan")
 def plan_deployment(req: PlanRequest):
     """Resolve a deployment without starting it: the UI's Deploy preview.
@@ -110,6 +118,8 @@ def plan_deployment(req: PlanRequest):
             skip_memory_fit=req.skip_memory_fit,
             cached=True,
         )
+    except MemoryFitError as exc:
+        raise _memory_refusal(exc) from exc
     except NativeRuntimeError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -137,6 +147,8 @@ def placement_for(req: PlanRequest):
             spread=req.spread,
             cached=True,
         )
+    except MemoryFitError as exc:
+        raise _memory_refusal(exc) from exc
     except NativeRuntimeError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return placement or {"automatic": False}

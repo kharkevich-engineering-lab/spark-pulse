@@ -18,7 +18,6 @@
     "ok": "OK",
     "reset": "Reset",
     "save": "Save",
-    "saved": "Saved!",
     "saving": "Saving…",
     "seconds": "seconds",
     "uninstall": "Uninstall",
@@ -192,13 +191,21 @@
     "index": "Index",
     "digestDriftTitle": "A newer digest is published for this tag. Pull to update.",
     "presentTitle": "The image is on this node.",
-    "notPulledTitle": "The image is not on this node yet."
+    "notPulledTitle": "The image is not on this node yet.",
+    "registry": {
+      "title": "Image registry",
+      "help": "Keeps engine images on your network, so nodes do not each download them from the internet.",
+      "host": "Where it runs",
+      "now": "Now: {where}",
+      "none": "no registry is running"
+    }
   },
   "preflight": {
     "label": "Pre-flight",
     "fitRange": "GPU memory fits from {min} to {max}.",
     "fitContext": "Longest context that fits: {n} tokens.",
     "useMin": "Use {min}",
+    "useShape": "Use tensor {tp}, pipeline {pp}",
     "nothingToFix": "Nothing to fix and nothing to download first.",
     "ready": "Ready",
     "slow": "Ready, but slow",
@@ -288,7 +295,7 @@
     "downloadStartedBody": "{model} is downloading. \"{name}\" will deploy on its own when it finishes — follow the progress on the Models page, where you can also call it off.",
     "managedRecipe": "Managed recipe — cannot be deleted",
     "missingModelTitle": "This model is not downloaded yet",
-    "memoryFitTitle": "This model is larger than the node's memory",
+    "memoryFitTitle": "Not enough memory for this run",
     "memoryFitBody": "{name} will not fit: {reason}. To start it anyway, choose Deploy anyway.",
     "memoryFitRisk": "The engine may fail while loading the model.",
     "newMod": "New mod",
@@ -311,7 +318,6 @@
     "emptyScript": "(empty)",
     "loadCustomFailed": "Failed to load custom data",
     "loadModFailed": "Failed to load mod",
-    "loadRecipeFailed": "Failed to load recipe",
     "saveCustomizationFailed": "Failed to save customization",
     "resetCustomizationFailed": "Failed to reset customization",
     "modExplainer": "A mod is a run.sh that runs inside the container before the engine starts.",
@@ -333,13 +339,18 @@
     "kindLabel": "Kind",
     "kindAll": "All kinds",
     "sourceLabel": "Source",
-    "sourceAll": "All",
+    "sourceAll": "All sources",
     "sourceBundled": "Bundled",
     "sourceCollections": "Collections",
     "sourceCustom": "Custom",
     "noMatch": "Nothing matches.",
     "customFiles": "Your recipe files",
-    "editRecipe": "Edit {name}"
+    "editRecipe": "Edit {name}",
+    "details": "What the recipe sets",
+    "alreadyRunning": "Already running. Deploying again starts a second copy.",
+    "deployAgainTitle": "Deploy again?",
+    "deployAgainBody": "{name} is already running or waiting to start. This starts another copy.",
+    "openRun": "Open the run"
   },
   "recipeCard": {
     "running": "Running",
@@ -351,7 +362,6 @@
     "custom": "Custom",
     "editCustom": "Edit custom",
     "notHere": "Won't run here: {reason}",
-    "notHereBanner": "This recipe won't run on this fleet: {reason}. It can be read, not deployed.",
     "queued": "Queued",
     "tight": "Tight fit",
     "joinNode": "Join a node"
@@ -563,7 +573,6 @@
     "scan": "Scan",
     "mdnsUnavailable": "mDNS is unavailable here, so nothing can be discovered. Type the address above instead — that always works.",
     "noResponders": "No responders answered. Type the address above instead.",
-    "peer": "Peer",
     "forget": "Forget this node",
     "forgetTitle": "Forget node",
     "forgetConfirm": "Forget",
@@ -619,7 +628,6 @@
       "update": "Update agent",
       "updateHint": "This node runs agent {version}; this control plane ships {current}. Reinstalling keeps the node's identity and only replaces the binary. The control plane's key is already on the node, so no password is needed."
     },
-    "agentVersion": "agent {version}",
     "runtime": "{name} {version}",
     "rootless": "rootless",
     "agentStale": "update available",
@@ -733,7 +741,7 @@
     "forgetFailed": "Could not forget the node",
     "discoveryFailed": "Discovery failed",
     "join": {
-      "action": "Join a node",
+      "action": "Join command",
       "title": "Join a node",
       "intro": "Run the command on the new node. No SSH login needed.",
       "name": "Name",
@@ -784,7 +792,6 @@
     }
   },
   "recipeForm": {
-    "name": "Recipe name",
     "model": "Model",
     "modelPlaceholder": "e.g. Intel/Qwen3.5-397B-INT4",
     "container": "Container",
@@ -806,7 +813,8 @@
     "yamlNote": "Edit the YAML directly. Changes are saved when you click Save.",
     "editAsYaml": "Edit as YAML",
     "form": "Form",
-    "parseFailed": "Failed to parse YAML"
+    "parseFailed": "Failed to parse YAML",
+    "command": "Command template"
   },
   "deployOptions": {
     "extraArgsPlaceholder": "--enable-prefix-caching --max-num-seqs 16",
@@ -822,9 +830,9 @@
     "mods": "Mods",
     "command": "Command",
     "container": "Container",
-    "heading": "Deploy options",
+    "heading": "More options",
     "modelOverride": "Model override",
-    "nodes": "Nodes",
+    "nodes": "Where it runs",
     "extraArgs": "Extra args",
     "tensorParallel": "Tensor parallel",
     "pipelineParallel": "Pipeline parallel",
@@ -848,9 +856,9 @@
       "one": "{count} node",
       "other": "{count} nodes"
     },
-    "occupancyFits": "{flags} occupies {nodes} — the nodes selected.",
-    "occupancyTooMany": "{flags} does not fit {nodes}: it needs {needed}. This hardware has one GPU per node, so either lower the parallelism or deploy across {needs}.",
-    "occupancyTooFew": "{flags} only occupies {needed} of the {nodes} selected. One GPU per node means the world size is the node count, so the extra {spare} would join the rendezvous with nothing to hold, and vLLM refuses a --nnodes that does not divide it exactly, so this would fail on every rank rather than serve on a subset. Deploy on {needs}, or raise the parallelism until tp*pp is {count}.",
+    "occupancyFits": "{flags} uses {nodes}, one GPU each.",
+    "occupancyTooMany": "{flags} needs {needs}, and this is {nodes}. Choose more nodes or lower the parallelism.",
+    "occupancyTooFew": "{flags} uses {needs}, and {nodes} are chosen. Choose fewer nodes or raise the parallelism.",
     "worldSize": {
       "one": "{count} node",
       "other": "{count} nodes, ranks 0-{last}"
@@ -884,7 +892,13 @@
     "nodeLeader": "· leader",
     "autoBroken": "its free memory is in pieces too small for the GPU driver",
     "autoSkipped": "{nodes} skipped: its free memory is in pieces too small for the GPU driver",
-    "nodeBroken": "free memory in small pieces"
+    "nodeBroken": "free memory in small pieces",
+    "updating": "Updating…",
+    "checkAgain": "Check again",
+    "previewEmpty": "Checking what this would do…",
+    "commandFold": "Command and container",
+    "deployOn": "Deploy on {nodes}",
+    "autoNoRoom": "No node has room for this run."
   },
   "newRecipe": {
     "validationFailed": "Validation failed",
@@ -934,7 +948,6 @@
     "theUpstream": "the upstream",
     "title": "Settings",
     "tokenClearFailed": "Failed to clear token",
-    "tokenSaveFailed": "Failed to save token",
     "unsaved": "Unsaved changes on this page.",
     "heading": "Settings",
     "discard": "Discard",
@@ -1015,9 +1028,7 @@
     "replicateViaPull": "Agents only",
     "replicateViaRsync": "SSH (rsync)",
     "narrowAfterStart": "Delete files a run no longer reads",
-    "narrowAfterStartHint": "A recipe may list the files of its model a run still reads after its first start (keep_after_start). When allowed, the rest are deleted from the run's nodes and the control node once the run is ready. Forbidden, the default, deletes nothing, whatever a recipe says.",
-    "narrowAfterStartOn": "Allowed",
-    "narrowAfterStartOff": "Forbidden"
+    "narrowAfterStartHint": "A recipe may list the files a run still reads after its first start (keep_after_start). On, the rest are deleted from the run's nodes and the control node once the run is ready. Off deletes nothing, whatever a recipe says."
   },
   "mcp": {
     "active": "Active",
@@ -1647,7 +1658,8 @@
     "copyCurlDecisionTitle": "Copy a ready-to-run curl: a choice and a yes/no question about one support message, answered with probabilities",
     "copyCurlSongJobTitle": "Copy a ready-to-run snippet: a 30 s song job released, polled until it is done and saved as song.wav (needs jq; the first song loads the models and takes longer)",
     "details": "Details",
-    "tryIt": "Try it"
+    "tryIt": "Try it",
+    "notMeasured": "Not measured yet"
   },
   "library": {
     "cacheUnreachable": "Could not ask",
@@ -1711,7 +1723,7 @@
       "partial": "Partial",
       "getting": "Getting",
       "available": "Available",
-      "update": "Update",
+      "update": "Update available",
       "local": "Local",
       "removed": "Removed upstream",
       "unknown": "Unknown",
@@ -1732,7 +1744,6 @@
       "one": "{count} node",
       "other": "{count} nodes"
     },
-    "runsPrefix": "what runs on them is under",
     "fabricPorts": "Fabric ports",
     "fabricNone": "No agent has reported this node's ports.",
     "doctorSection": "Doctor",
@@ -1764,8 +1775,8 @@
     "toolsFailed": "Could not read the tool list from {endpoint}.",
     "indexesFromEnv": "Set by SPARK_PULSE_ENGINE_INDEXES in this process's environment; change it there.",
     "useDefaultIndex": "Use the default index",
-    "indexFetched": "· {count} engines, fetched {time}",
-    "indexNeverFetched": "· not fetched yet",
+    "indexFetched": "{count} engines, fetched {time}",
+    "indexNeverFetched": "Not fetched yet",
     "addServerLabel": "add the server"
   },
   "deployPort": {
@@ -1804,7 +1815,8 @@
     "music": "Music",
     "decision": "Decisions",
     "hint": "What this serves.",
-    "benchmarkChatOnly": "No benchmark exists yet for what this run serves, so it cannot be benchmarked."
+    "benchmarkChatOnly": "No benchmark exists yet for what this run serves, so it cannot be benchmarked.",
+    "unknown": "Unknown"
   },
   "collection": {
     "updateAll": "Update all ({count})",
@@ -1897,6 +1909,9 @@
     "colServes": "Serves",
     "colFile": "File",
     "deployFor": "Deploy {name}",
+    "quickDeploy": "Quick deploy",
+    "quickDeployFor": "Quick deploy {name}",
+    "quickDeployHint": "Deploy with the recipe's defaults",
     "installFor": "Install {name}",
     "updateFor": "Update {name}",
     "colDisk": "Disk size",
@@ -1972,7 +1987,7 @@
     "healthDot": "The health sweep found something on this node.",
     "runChecks": "Run checks",
     "runChecksAgain": "Run again",
-    "checksIdle": "Checks log into the node. Run them when needed.",
+    "checksIdle": "Looks for problems on this node.",
     "noGpu": "No GPU reported.",
     "cpu": "CPU",
     "cpuBusiestCore": "busiest core {percent}%",
@@ -2080,10 +2095,10 @@
     }
   },
   "nodeRole": {
-    "gpu": "gpu",
-    "controlOnly": "control-only",
-    "controlGpu": "control + gpu",
-    "unschedulable": "not schedulable"
+    "gpu": "Worker",
+    "controlOnly": "Control plane only",
+    "controlGpu": "Control plane + worker",
+    "unschedulable": "Not schedulable"
   },
   "helper": {
     "title": "Helper",
@@ -2330,7 +2345,8 @@
     "clockLimit": "the clock limit",
     "controlPlane": "the control plane's health",
     "nodesHeld": "Deploy is off until they load.",
-    "retry": "Retry"
+    "retry": "Retry",
+    "recipe": "the recipe"
   },
   "helperUpdate": {
     "pending": "A helper update is waiting.",
@@ -2359,60 +2375,52 @@
         "help": "Lets runs download gated or private models. It is kept on this machine in secrets.json and only its last four characters are ever shown."
       },
       "benchmarking": {
-        "name": "Benchmarks page",
-        "help": "Turns the Benchmarks page and its API on or off."
+        "name": "Benchmarks",
+        "help": "The Benchmarks page and its API."
       },
       "playground": {
-        "name": "Playground page",
-        "help": "Turns the Playground page and its API on or off. It lets you try a run from the app."
+        "name": "Playground",
+        "help": "The Playground page and its API, for trying a run from the app."
       },
       "port_range": {
         "name": "Port range",
         "help": "A run that does not name a port gets a free one from this range."
       },
       "ready_timeout": {
-        "name": "Time to become ready",
-        "help": "How long a run may take to answer its readiness check before it is called failed. A large model loading from a cold disk is slow."
+        "name": "Start timeout",
+        "help": "How long a run may take to answer before it counts as failed. A large model on a slow disk takes a while."
       },
       "retention": {
-        "name": "Keep finished runs",
-        "help": "Stopped and failed runs, finished downloads and finished scheduled deploys older than this are removed. 0 keeps them for ever."
+        "name": "Keep history for",
+        "help": "Stopped and failed runs, finished downloads and past scheduled deploys are removed after this. 0 keeps them for ever."
       },
       "memory_check": {
         "name": "Check memory before a start",
-        "help": "Waits for free memory, dropping caches if needed, before a run starts."
+        "help": "A run starts only once its node has enough free memory."
       },
       "launch_wait": {
         "name": "Longest wait for memory",
         "help": "How long a start waits for memory before it fails. 0 checks once."
       },
       "compact_beside": {
-        "name": "Tidy a busy node whose memory has no unbroken block",
-        "help": "Before a run's first rank starts, tidies a node another run is on when its memory has no unbroken block; the running model may pause."
+        "name": "Also tidy when another model is running",
+        "help": "Only when a node has no large free block left, since a new model may not start there. The running model may pause for a moment."
       },
       "compact": {
-        "name": "Compact memory before a start",
-        "help": "Drops caches and compacts memory on each idle node first. The helper does it when it is installed on the node; otherwise it needs the agent's sudo rule."
+        "name": "Tidy memory before a start",
+        "help": "Drops the file cache and joins free memory into larger blocks, on nodes with nothing running."
       },
       "mod_policy": {
-        "name": "Mods that fetch from the network",
-        "help": "A mod is a script run in the container before the engine. This looks for curl, wget and pip in its run.sh and reports or refuses it; it does not stop a mod that reaches out another way."
+        "name": "Mods that download files",
+        "help": "A mod is a script run before the engine starts. This looks for curl, wget and pip in it: Warn says so and still runs it, Refuse does not. It does not stop a mod that downloads another way."
       },
       "privileged": {
         "name": "Privileged containers",
-        "help": "Gives each run's containers every host device, which the GPU needs. Turn it off only for engines that work without it."
+        "help": "Gives a run's containers every device of the machine. Most engines work without it; vLLM and ACE-Step ask for it."
       },
       "memory_limit": {
         "name": "Memory limit",
-        "help": "The most memory one container may use. Empty means no limit, which is not the same as 0."
-      },
-      "swap_limit": {
-        "name": "Memory and swap limit",
-        "help": "Set equal to the memory limit to forbid swapping. Empty means no limit."
-      },
-      "shm": {
-        "name": "Shared memory",
-        "help": "/dev/shm. Tensor-parallel workers pass tensors through it; too small shows up as a hang, not an error."
+        "help": "The most memory one container may use. On a DGX Spark, what the model holds on the GPU does not count towards it. Empty means no limit."
       },
       "pids": {
         "name": "Process limit",
@@ -2444,19 +2452,15 @@
       },
       "memory_guard": {
         "name": "Memory guard",
-        "help": "Each node's agent watches its memory and says so when the node is about to run out, before it freezes. Warn only says so. Stop (new) also stops one of this product's runs on that node, but only a run that is its own, that this node can tell was started by this install, and whose own growth over the last half minute accounts for the shortage. If it cannot tell whose memory it is, it stops nothing and says why on the node. That run goes to error and is not restarted. Runs started before you chose Stop are not covered until they are redeployed, and only runs created while Stop is set are made the kernel's first choice if memory does run out. It helps against memory that runs out over seconds, not memory taken all at once; the check before a run starts is what prevents that."
-      },
-      "registry_host": {
-        "name": "Image registry",
-        "help": "Where engine images are kept so nodes do not each pull from the internet. Off means every node pulls from upstream."
+        "help": "Watches each node's memory and acts before the node freezes. Stop the run ends a run of this install only when that run is using up the memory, and does not start it again."
       },
       "node_cleanup": {
-        "name": "Node clean-up",
-        "help": "Services each node's doctor checks and can free. Nothing is changed from here; a repair is something you choose on a node."
+        "name": "Clean-up checks",
+        "help": "What the health check looks for on each node. Turning one on changes nothing on a node; you apply it from the node's page."
       },
       "stall_event": {
         "name": "Stall event threshold",
-        "help": "A single reclaim or compaction stall at least this long is recorded as a node event. Shorter ones only count in the totals."
+        "help": "When a node stops this long to free memory, it is recorded as an event. Needs the helper on the node."
       },
       "sign_in": {
         "name": "Sign-in",
@@ -2491,8 +2495,8 @@
         "help": "Where this control plane listens."
       },
       "control_agent": {
-        "name": "Control agent",
-        "help": "Whether this machine is a node of its own."
+        "name": "Runs models on this machine",
+        "help": "Whether the control plane's own machine is also a node."
       },
       "environment": {
         "name": "Fixed by the environment",
@@ -2501,14 +2505,14 @@
     },
     "options": {
       "memory_guard": {
+        "off": "Off",
         "warn": "Warn",
-        "stop": "Stop (new)",
-        "off": "Off"
+        "stop": "Stop the run"
       },
       "mod_policy": {
         "allow": "Allow",
-        "warn": "Warn, and still run it",
-        "deny": "Refuse it"
+        "warn": "Warn",
+        "deny": "Refuse"
       }
     },
     "units": {
@@ -2522,8 +2526,7 @@
       "nextRun": "Applies from the next run.",
       "nextPull": "Applies from the next image pull.",
       "nextCheck": "Applies at the next health check.",
-      "nextCleanup": "Applies at the next clean-up of old runs.",
-      "now": "Applies as soon as it is saved."
+      "nextCleanup": "Applies at the next clean-up of old runs."
     },
     "noLimit": "no limit",
     "default": "Default: {value}",
@@ -2535,9 +2538,6 @@
       "one": "{count} changed",
       "other": "{count} changed"
     },
-    "registryDefault": "Default ({host})",
-    "registryNow": "Now: {where}",
-    "registryNone": "no registry is running",
     "portStart": "Port range start",
     "portEnd": "Port range end",
     "thisBrowser": "This browser",
@@ -2546,21 +2546,16 @@
     "theme": {
       "system": "System",
       "light": "Light",
-      "dark": "Dark",
-      "systemHint": "Follow the operating system",
-      "lightHint": "Always light",
-      "darkHint": "Always dark"
+      "dark": "Dark"
     },
     "languageFailed": "The language could not be loaded, so nothing changed.",
     "hfNotSet": "Not set.",
     "turnAllOff": "Turn all off",
-    "runsHint": "Changes apply from the next run unless a row says otherwise.",
     "nodesHint": "How the machines are kept.",
     "reach": "Who can reach this",
     "signInOn": "Sign-in is on: the interface and the API need a session from your identity provider.",
     "signInOff": "Sign-in is off: anyone who can reach this address can use it. A browser on another site is still refused by the origin check.",
     "signInDocs": "How sign-in works",
-    "nothingFixed": "Nothing is fixed by the environment.",
     "search": "Search settings",
     "noMatch": "No setting matches \"{query}\".",
     "unsaved": {
@@ -2569,8 +2564,6 @@
     },
     "refused": "Not saved: a setting was refused.",
     "leaveTitle": "Leave without saving?",
-    "controlAgentAuto": "This machine also runs models.",
-    "controlAgentOff": "Control only: no models run on this machine.",
     "leaveBody": {
       "one": "{count} change on this page is not saved and will be lost.",
       "other": "{count} changes on this page are not saved and will be lost."
@@ -2588,16 +2581,37 @@
       "otherClients": "Other clients"
     },
     "cards": {
-      "runs": "Starting a run",
       "nodes": "Upkeep",
-      "about": "This installation"
-    }
+      "about": "This installation",
+      "starting": "Starting",
+      "memory": "Memory",
+      "containers": "Containers",
+      "pages": "Optional pages",
+      "perMachine": "Set on each machine"
+    },
+    "cardHints": {
+      "starting": "Changes apply from the next run.",
+      "memory": "What happens to memory before a run starts.",
+      "containers": "Limits for every container a run starts."
+    },
+    "pagesHint": "Off removes the page from the menu.",
+    "reachHint": "Shown here, changed elsewhere: in {path} or the environment, then restart.",
+    "machines": {
+      "linux": "Linux",
+      "spark": "DGX Spark"
+    },
+    "perMachine": {
+      "hint": "These differ from machine to machine, so they are on the node's page.",
+      "gpuClock": "GPU clock limit",
+      "gpuMemory": "GPU memory limit"
+    },
+    "reset": "Reset"
   },
   "playground": {
     "title": "Playground",
     "description": "Try a running model, and check that it works.",
     "run": "Run",
-    "runLabel": "{model} on {node} ({kind})",
+    "runLabel": "{name} on {node} ({kind})",
     "later": "comes in a later release",
     "laterNote": "Video and music runs are long jobs. The Playground does not talk to them yet.",
     "kept": "Nothing here is stored: a conversation stays in this page and is gone when you leave it.",
@@ -2669,7 +2683,8 @@
       "options": "Options",
       "optionsChanged": "{count} changed",
       "cutShort": "Cut short: the stream ended before the model finished.",
-      "thinksAnyway": "This model thinks even with Thinking off."
+      "thinksAnyway": "This model thinks even with Thinking off.",
+      "empty": "Send a message to try this model."
     },
     "embedding": {
       "first": "Text",
@@ -2744,7 +2759,7 @@
       "nothingHeard": "Nothing was heard.",
       "took": "took {value}"
     },
-    "runLabelNoNode": "{model} ({kind})",
+    "runLabelNoNode": "{name} ({kind})",
     "fileUnreadable": "That file could not be read."
   },
   "tidy": {

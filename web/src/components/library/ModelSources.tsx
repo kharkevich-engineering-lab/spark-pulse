@@ -12,7 +12,7 @@ import { fetchModelSources, fetchNodes, fetchSettings, saveModelSources, updateS
 import { useQuery } from "@/hooks/useQuery";
 import ReadError from "@/components/ReadError";
 import type { ModelSource } from "@/lib/types";
-import { IconButton, Input, Select, Spinner } from "@/ui";
+import { IconButton, Input, Select, Spinner, Toggle } from "@/ui";
 import SettingsSection, { SettingRow } from "@/components/SettingsSection";
 import SourcesSaveBar from "./SourcesSaveBar";
 
@@ -174,11 +174,9 @@ export default function ModelSources({ addTick = 0 }: ModelSourcesProps) {
                 />
               )}
               <IconButton
-                size="sm"
                 icon={X}
                 label={t("settingsPage.removeSource", { n: String(i + 1) })}
                 onClick={() => setDraft(sources.filter((_, idx) => idx !== i))}
-                className="border-transparent text-muted hover:border-line hover:text-bad"
               />
             </div>
           ))}
@@ -212,15 +210,8 @@ export default function ModelSources({ addTick = 0 }: ModelSourcesProps) {
             <option value="rsync">{t("models.replicateViaRsync")}</option>
           </Select>
         </SettingRow>
-        <SettingRow label={t("models.narrowAfterStart")} hint={t("models.narrowAfterStartHint")}>
-          <Select
-            aria-label={t("models.narrowAfterStart")}
-            value={narrow ? "on" : "off"}
-            onChange={(e) => setNarrowDraft(e.target.value === "on")}
-          >
-            <option value="on">{t("models.narrowAfterStartOn")}</option>
-            <option value="off">{t("models.narrowAfterStartOff")}</option>
-          </Select>
+        <SettingRow label={t("models.narrowAfterStart")} hint={t("models.narrowAfterStartHint")} end>
+          {({ id }) => <Toggle id={id} label={t("models.narrowAfterStart")} on={narrow} onChange={setNarrowDraft} />}
         </SettingRow>
       </SettingsSection>
 

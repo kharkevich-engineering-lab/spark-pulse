@@ -261,6 +261,21 @@ def _candidate_for(
         candidate.why_not = str(exc)[:200] or type(exc).__name__
         return candidate
     entry = next(iter(plan.get("memory_budget") or []), None) or {}
+    _read_into(candidate, entry, report.get("checks") or [])
+    if not report.get("can_proceed", True) and candidate.fits:
+        candidate.fits = False
+    if not candidate.fits and not candidate.why_not:
+        candidate.why_not = str(report.get("summary") or "")
+    candidate.ready = report.get("verdict") == tools.preflight.VERDICT_READY
+    return candidate
+
+
+def _read_into(
+    candidate: node_choice.Candidate,
+    entry: dict[str, Any],
+    checks: list[dict[str, Any]],
+) -> None:
+    """Fill ``candidate`` from its node's memory budget and its checks."""
     left = entry.get("left_bytes")
     claim = entry.get("claim_bytes")
     candidate.free_bytes = entry.get("free_bytes")
@@ -272,9 +287,8 @@ def _candidate_for(
     candidate.total_bytes = entry.get("total_bytes")
     if left is not None:
         candidate.room_bytes = int(left)
-    if left is not None:
         candidate.left_bytes = int(left) - int(claim or 0)
-    for check in report.get("checks") or []:
+    for check in checks:
         if check.get("id") == tools.preflight.CHECK_REACHABILITY and (
             check.get("status") == tools.preflight.STATUS_FAIL
         ):
@@ -286,17 +300,121 @@ def _candidate_for(
         candidate.why_not = str(entry.get("reason") or "it reported no memory")
     if entry.get("fits") is False:
         candidate.memory_ok = False
-    if not report.get("can_proceed", True) or entry.get("fits") is False:
         candidate.fits = False
-        if not candidate.why_not:
-            candidate.why_not = str(report.get("summary") or "")
     candidate.broken_memory = any(
         check.get("id") == tools.preflight.CHECK_MEMORY_SHAPE
         and (check.get("detail") or {}).get("no_unbroken_block")
-        for check in report.get("checks") or []
+        for check in checks
     )
-    candidate.ready = report.get("verdict") == tools.preflight.VERDICT_READY
-    return candidate
+
+
+def _candidates_together(
+    records: list[Any], ask: dict[str, Any], deadline: float
+) -> list[node_choice.Candidate]:
+    """``records`` as the pre-flight sees this run spread over all of them."""
+    out = [
+        node_choice.Candidate(
+            id=r.id, label=r.label, address=r.address, is_control=r.is_control_plane
+        )
+        for r in records
+    ]
+    try:
+        plan = _plan_named(nodes=[r.address for r in records], **ask)
+        report = tools.preflight.run(plan=plan, deadline=deadline)
+    except Exception as exc:  # noqa: BLE001 - what these nodes say is unknown
+        for candidate in out:
+            candidate.readable = False
+            candidate.why_not = str(exc)[:200] or type(exc).__name__
+        return out
+    entries = {str(e.get("key") or ""): e for e in plan.get("memory_budget") or []}
+    for candidate in out:
+        key = "" if candidate.is_control else candidate.address
+        checks = [
+            c
+            for c in report.get("checks") or []
+            if c.get("node_id") == candidate.id
+            # Said of the whole run, on whichever node comes first.
+            and c.get("id") != tools.preflight.CHECK_SPLIT
+        ]
+        _read_into(candidate, entries.get(key) or {}, checks)
+        failed = [c for c in checks if c.get("status") == tools.preflight.STATUS_FAIL]
+        if failed:
+            candidate.fits = False
+            candidate.why_not = candidate.why_not or str(failed[0].get("observed"))
+        candidate.ready = not any(c.get("costs_time") for c in checks)
+    return out
+
+
+def _same_platform(pool: list[Any], spread: int) -> list[Any]:
+    """The nodes one run can span: one engine image runs on every rank, so
+    they are of one platform. The control node's when it has enough nodes,
+    else the largest; every node when the platforms are not known."""
+    groups: dict[str, list[Any]] = {}
+    for node in pool:
+        groups.setdefault(tools.node_facts.platform_of(node.id), []).append(node)
+    enough = [g for g in groups.values() if len(g) >= spread]
+    if not enough:
+        return pool
+    return min(enough, key=lambda g: (not any(n.is_control_plane for n in g), -len(g)))
+
+
+def _spread_over(
+    recipe_id: str,
+    pool: list[Any],
+    ask: dict[str, Any],
+    spread: int,
+    skip_memory_fit: bool,
+    started: float,
+) -> dict[str, Any] | None:
+    """The ``spread`` nodes with room for this run, the control node leading
+    when it is one of them. Nodes with their fabric ports recorded come before
+    those without: the ranks talk to each other over them."""
+    pool = _same_platform(
+        sorted(pool, key=lambda n: (not n.is_control_plane, n.id)), spread
+    )
+    if len(pool) < spread:
+        return None
+    # The run is planned as it would be, over groups that cover every node.
+    groups = [pool[i : i + spread] for i in range(0, len(pool) - spread + 1, spread)]
+    if len(pool) % spread:
+        groups.append(pool[-spread:])
+    deadline = time.monotonic() + float(CANDIDATE_DEADLINE_SECONDS)
+    found: dict[str, node_choice.Candidate] = {}
+    with ThreadPoolExecutor(max_workers=len(groups)) as workers:
+        for answers in workers.map(
+            lambda group: _candidates_together(group, ask, deadline), groups
+        ):
+            for candidate in answers:
+                known = found.get(candidate.id)
+                if known is None or not known.readable:
+                    found[candidate.id] = candidate
+    candidates = list(found.values())
+    wired = {n.id for n in pool if n.infiniband_interfaces}
+    good = [c for c in candidates if c.readable and c.fits and c.id in wired]
+    warnings: list[str] = []
+    try:
+        picked, warnings = node_choice.choose(
+            good if len(good) >= spread else candidates, spread
+        )
+    except ValueError as exc:
+        if not skip_memory_fit:
+            raise runtime_errors.MemoryFitError(recipe_id, str(exc)) from exc
+        picked = node_choice.rank(candidates)[:spread]
+        picked.sort(key=lambda c: (not c.is_control, c.id))
+        warnings = ["not every node has room; the memory fit was skipped"]
+    by_id = {n.id: n for n in pool}
+    chosen = [by_id[c.id] for c in picked]
+    return {
+        "automatic": True,
+        "spread": True,
+        "nodes": [n.address for n in chosen],
+        "labels": [n.label for n in chosen],
+        "reason": f"{', '.join(n.label for n in chosen)}: the shape spans "
+        f"{spread} nodes",
+        "warnings": warnings,
+        "candidates": [c.to_dict() for c in node_choice.rank(candidates)],
+        "resolved_at": started,
+    }
 
 
 def resolve_placement(
@@ -327,9 +445,9 @@ def resolve_placement(
     ``automatic`` says the nodes in ``nodes`` are only what a form showed: the
     choice is made again, and a node that differs from the one shown goes in
     the reason. ``spread`` above one is the form asking, explicitly, for that
-    many nodes (the control node first, then the lowest ids) because the shape
-    it shows needs them. ``cached`` shares one read among identical asks a few
-    seconds apart; a create never sets it.
+    many nodes, because the shape it shows needs them (:func:`_spread_over`).
+    ``cached`` shares one read among identical asks a few seconds apart; a
+    create never sets it.
     """
     if nodes and not automatic:
         return None
@@ -444,33 +562,7 @@ def _resolve(
     if len(pool) < 2:
         return None
     warnings: list[str] = []
-    if spread > 1:
-        chosen_nodes = sorted(pool, key=lambda n: (not n.is_control_plane, n.id))[
-            :spread
-        ]
-        if len(chosen_nodes) < spread:
-            return None
-        candidates = [
-            node_choice.Candidate(
-                id=n.id, label=n.label, address=n.address, is_control=n.is_control_plane
-            )
-            for n in pool
-        ]
-        reason = (
-            f"{', '.join(n.label for n in chosen_nodes)}: the shape spans "
-            f"{spread} nodes"
-        )
-        return {
-            "automatic": True,
-            "spread": True,
-            "nodes": [n.address for n in chosen_nodes],
-            "labels": [n.label for n in chosen_nodes],
-            "reason": reason,
-            "warnings": warnings,
-            "candidates": [c.to_dict() for c in node_choice.rank(candidates)],
-            "resolved_at": started,
-        }
-    if recipe_fit.nodes_needed(recipe) > 1:
+    if spread <= 1 and recipe_fit.nodes_needed(recipe) > 1:
         return None
     ask: dict[str, Any] = {
         "recipe_id": recipe_id,
@@ -482,6 +574,8 @@ def _resolve(
         "allow_missing_model": True,
         "skip_memory_fit": skip_memory_fit,
     }
+    if spread > 1:
+        return _spread_over(recipe_id, pool, ask, spread, skip_memory_fit, started)
     limit = float(CANDIDATE_DEADLINE_SECONDS)
     deadline = time.monotonic() + limit
     workers = ThreadPoolExecutor(max_workers=len(pool))

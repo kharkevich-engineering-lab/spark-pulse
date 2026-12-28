@@ -343,7 +343,7 @@ describe("Library — engines", () => {
     // A republished image reads as an update, not as pulled.
     const table = within(await screen.findByTestId("engines-table"));
     await waitFor(() => expect(table.getAllByText("On nodes").length).toBe(1));
-    expect(table.getAllByText("Update").length).toBe(1);
+    expect(table.getAllByText("Update available").length).toBe(1);
     // Once, not twice: the chip beside the status is for what the status word
     // cannot say, and "not pulled  not pulled" is one fact in two colours.
     expect(table.getAllByText("Available").length).toBe(1);
@@ -357,7 +357,7 @@ describe("Library — engines", () => {
 
     // One dot and a word; why is on the hover.
     const status = await screen.findByTitle("A newer digest is published for this tag. Pull to update.");
-    expect(status).toHaveTextContent("Update");
+    expect(status).toHaveTextContent("Update available");
     // The digests are in the open row's detail, not a column.
     await user.click(screen.getByRole("button", { name: `Details for ${DRIFTED}` }));
     expect(await screen.findByText("cccccccccccc")).toBeTruthy();
@@ -618,7 +618,8 @@ describe("Library — digest-pinned image refs", () => {
     vi.mocked(fetchImages).mockResolvedValue([entry({})]);
     renderPage();
 
-    await screen.findByText("ghcr.io/acme/engine/vllm");
+    // A deep repository loses its middle; the end tells two images apart.
+    await screen.findByText("ghcr.io/…/engine/vllm");
     expect(screen.getByText(":0.1.0")).toBeInTheDocument();
     expect(screen.getByTitle(PRESENT)).toBeInTheDocument();
   });

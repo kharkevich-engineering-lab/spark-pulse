@@ -78,7 +78,13 @@ test("lists every engine image the backend knows about", async ({ page, request 
   for (const image of images) {
     const row = page.getByTestId(`engine-${image.ref}`);
     await expect(row).toBeVisible();
-    await expect(row).toContainText(image.repository);
+    // A deep repository shows its end (`ghcr.io/…/spark-pulse-engine/vllm`);
+    // the whole reference is the title of the cell.
+    const parts = image.repository.split("/");
+    await expect(row).toContainText(
+      parts.length > 3 ? [parts[0], "…", ...parts.slice(-2)].join("/") : image.repository,
+    );
+    await expect(row.getByTitle(image.ref, { exact: true }).first()).toBeAttached();
     await expect(row).toContainText(`:${image.tag}`);
     await expect(row).toContainText(image.engine);
     // "default" is the absence of a variant, so the badge leaves it unsaid —
@@ -111,7 +117,7 @@ test("distinguishes a missing image from a republished digest", async ({ page, r
   for (const image of drifted) {
     const row = page.getByTestId(`engine-${image.ref}`);
     // One dot and a word; why is on the hover, and Pull is in the same row.
-    const status = row.getByText("Update", { exact: true });
+    const status = row.getByText("Update available", { exact: true });
     await expect(status).toBeVisible();
     await expect(row.getByTitle(/newer digest is published/)).toBeVisible();
     await expect(row.getByRole("button", { name: `Pull ${image.ref}` })).toBeVisible();

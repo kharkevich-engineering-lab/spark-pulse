@@ -18,7 +18,6 @@
     "ok": "OK",
     "reset": "Réinitialiser",
     "save": "Enregistrer",
-    "saved": "Enregistré !",
     "saving": "Enregistrement…",
     "seconds": "secondes",
     "uninstall": "Désinstaller",
@@ -192,13 +191,21 @@
     "index": "Index (moteurs)",
     "digestDriftTitle": "Une empreinte plus récente est publiée pour ce tag. Téléchargez pour mettre à jour.",
     "presentTitle": "L'image est sur ce nœud.",
-    "notPulledTitle": "L'image n'est pas encore sur ce nœud."
+    "notPulledTitle": "L'image n'est pas encore sur ce nœud.",
+    "registry": {
+      "title": "Registre d'images",
+      "help": "Garde les images des moteurs sur votre réseau, pour que les nœuds ne les téléchargent pas chacun depuis Internet.",
+      "host": "Où il tourne",
+      "now": "Actuellement : {where}",
+      "none": "aucun registre ne tourne"
+    }
   },
   "preflight": {
     "label": "Pré-vol",
     "fitRange": "La mémoire GPU convient de {min} à {max}.",
     "fitContext": "Contexte le plus long qui tient : {n} jetons.",
     "useMin": "Prendre {min}",
+    "useShape": "Utiliser tenseur {tp}, pipeline {pp}",
     "nothingToFix": "Rien à corriger et rien à télécharger au préalable.",
     "ready": "Prêt",
     "slow": "Prêt, mais lent",
@@ -288,7 +295,7 @@
     "downloadStartedBody": "{model} est en cours de téléchargement. « {name} » se déploiera tout seul une fois terminé — suivez la progression sur la page Modèles, où vous pouvez aussi l'annuler.",
     "managedRecipe": "Recette gérée — suppression impossible",
     "missingModelTitle": "Ce modèle n'est pas encore téléchargé",
-    "memoryFitTitle": "Ce modèle dépasse la mémoire du nœud",
+    "memoryFitTitle": "Pas assez de mémoire pour cette exécution",
     "memoryFitBody": "{name} ne tiendra pas : {reason}. Pour le démarrer quand même, choisissez Déployer quand même.",
     "memoryFitRisk": "Le moteur peut échouer pendant le chargement du modèle.",
     "newMod": "Nouveau mod",
@@ -311,7 +318,6 @@
     "emptyScript": "(vide)",
     "loadCustomFailed": "Échec du chargement des données personnalisées",
     "loadModFailed": "Échec du chargement du mod",
-    "loadRecipeFailed": "Échec du chargement de la recette",
     "saveCustomizationFailed": "Échec de l'enregistrement de la personnalisation",
     "resetCustomizationFailed": "Échec de la réinitialisation de la personnalisation",
     "modExplainer": "Un mod est un run.sh qui s'exécute dans le conteneur avant le démarrage du moteur.",
@@ -333,13 +339,18 @@
     "kindLabel": "Type",
     "kindAll": "Tous les types",
     "sourceLabel": "Origine",
-    "sourceAll": "Toutes",
+    "sourceAll": "Toutes les sources",
     "sourceBundled": "Fournies",
     "sourceCollections": "Collections OCI",
     "sourceCustom": "Personnelles",
     "noMatch": "Aucun résultat.",
     "customFiles": "Vos fichiers de recettes",
-    "editRecipe": "Modifier {name}"
+    "editRecipe": "Modifier {name}",
+    "details": "Ce que fixe la recette",
+    "alreadyRunning": "Déjà en cours. Déployer à nouveau démarre une deuxième copie.",
+    "deployAgainTitle": "Déployer à nouveau ?",
+    "deployAgainBody": "{name} est déjà en cours ou en attente. Une autre copie sera démarrée.",
+    "openRun": "Ouvrir l'exécution"
   },
   "recipeCard": {
     "running": "En cours",
@@ -351,7 +362,6 @@
     "custom": "Personnalisée",
     "editCustom": "Modifier la personnalisation",
     "notHere": "Ne tourne pas ici : {reason}",
-    "notHereBanner": "Cette recette ne tourne pas sur cette flotte : {reason}. Elle peut être lue, pas déployée.",
     "queued": "En file",
     "tight": "Juste",
     "joinNode": "Rattacher un nœud"
@@ -563,7 +573,6 @@
     "scan": "Analyser",
     "mdnsUnavailable": "mDNS n'est pas disponible ici, rien ne peut être découvert. Saisissez plutôt l'adresse ci-dessus — cela fonctionne toujours.",
     "noResponders": "Aucune réponse. Saisissez plutôt l'adresse ci-dessus.",
-    "peer": "Pair",
     "forget": "Oublier ce nœud",
     "forgetTitle": "Oublier le nœud",
     "forgetConfirm": "Oublier",
@@ -619,7 +628,6 @@
       "update": "Mettre à jour l'agent",
       "updateHint": "Ce nœud exécute l'agent {version} ; ce plan de contrôle livre {current}. Réinstaller garde l'identité du nœud et ne remplace que le binaire. La clé du plan de contrôle est déjà sur le nœud, aucun mot de passe n'est nécessaire."
     },
-    "agentVersion": "agent {version}",
     "runtime": "{name} {version}",
     "rootless": "sans root",
     "agentStale": "mise à jour disponible",
@@ -733,7 +741,7 @@
     "forgetFailed": "Impossible d'oublier le nœud",
     "discoveryFailed": "La découverte a échoué",
     "join": {
-      "action": "Joindre un nœud",
+      "action": "Commande d'ajout",
       "title": "Joindre un nœud",
       "intro": "Lancez la commande sur le nouveau nœud. Aucune connexion SSH requise.",
       "name": "Nom",
@@ -784,7 +792,6 @@
     }
   },
   "recipeForm": {
-    "name": "Nom de la recette",
     "model": "Modèle",
     "modelPlaceholder": "ex. Intel/Qwen3.5-397B-INT4",
     "container": "Conteneur",
@@ -806,7 +813,8 @@
     "yamlNote": "Modifiez le YAML directement. Les changements sont enregistrés avec Enregistrer.",
     "editAsYaml": "Modifier en YAML",
     "form": "Formulaire",
-    "parseFailed": "Échec de l'analyse du YAML"
+    "parseFailed": "Échec de l'analyse du YAML",
+    "command": "Modèle de commande"
   },
   "deployOptions": {
     "extraArgsPlaceholder": "--enable-prefix-caching --max-num-seqs 16",
@@ -822,9 +830,9 @@
     "mods": "Mods",
     "command": "Commande",
     "container": "Conteneur",
-    "heading": "Options de déploiement",
+    "heading": "Plus d'options",
     "modelOverride": "Modèle de remplacement",
-    "nodes": "Nœuds",
+    "nodes": "Où il tourne",
     "extraArgs": "Arguments supplémentaires",
     "tensorParallel": "Parallélisme de tenseurs",
     "pipelineParallel": "Parallélisme de pipeline",
@@ -848,9 +856,9 @@
       "one": "{count} nœud",
       "other": "{count} nœuds"
     },
-    "occupancyFits": "{flags} occupe {nodes} — les nœuds sélectionnés.",
-    "occupancyTooMany": "{flags} ne tient pas sur {nodes} : il en faut {needed}. Ce matériel a un GPU par nœud, donc baissez le parallélisme ou déployez sur {needs}.",
-    "occupancyTooFew": "{flags} n'occupe que {needed} des {nodes} sélectionnés. Un GPU par nœud signifie que la taille du monde est le nombre de nœuds : les {spare} en trop rejoindraient le rendez-vous sans rien à porter, et vLLM refuse un --nnodes qui ne le divise pas exactement, donc tout échouerait sur chaque rang au lieu de servir sur une partie. Déployez sur {needs}, ou montez le parallélisme jusqu'à ce que tp*pp vaille {count}.",
+    "occupancyFits": "{flags} utilise {nodes}, un GPU chacun.",
+    "occupancyTooMany": "{flags} demande {needs}, et il y a {nodes}. Choisissez plus de nœuds ou baissez le parallélisme.",
+    "occupancyTooFew": "{flags} utilise {needs}, et {nodes} sont choisis. Choisissez moins de nœuds ou augmentez le parallélisme.",
     "worldSize": {
       "one": "{count} nœud",
       "other": "{count} nœuds, rangs 0-{last}"
@@ -884,7 +892,13 @@
     "nodeLeader": "· chef",
     "autoBroken": "sa mémoire libre est en morceaux trop petits pour le pilote GPU",
     "autoSkipped": "{nodes} écarté : sa mémoire libre est en morceaux trop petits pour le pilote GPU",
-    "nodeBroken": "mémoire libre en petits morceaux"
+    "nodeBroken": "mémoire libre en petits morceaux",
+    "updating": "Mise à jour…",
+    "checkAgain": "Vérifier à nouveau",
+    "previewEmpty": "Vérification de ce que cela ferait…",
+    "commandFold": "Commande et conteneur",
+    "deployOn": "Déployer sur {nodes}",
+    "autoNoRoom": "Aucun nœud n'a de place pour cette exécution."
   },
   "newRecipe": {
     "validationFailed": "Échec de la validation",
@@ -934,7 +948,6 @@
     "theUpstream": "la source amont",
     "title": "Paramètres",
     "tokenClearFailed": "Échec de l'effacement du jeton",
-    "tokenSaveFailed": "Échec de l'enregistrement du jeton",
     "unsaved": "Modifications non enregistrées sur cette page.",
     "heading": "Paramètres",
     "discard": "Annuler les modifications",
@@ -1015,9 +1028,7 @@
     "replicateViaPull": "Agents seulement",
     "replicateViaRsync": "Par SSH (rsync)",
     "narrowAfterStart": "Supprimer les fichiers qu'une exécution ne lit plus",
-    "narrowAfterStartHint": "Une recette peut lister les fichiers de son modèle qu'une exécution lit encore après son premier démarrage (keep_after_start). Si c'est autorisé, les autres sont supprimés des nœuds de l'exécution et du nœud de contrôle une fois l'exécution prête. Interdit, le réglage par défaut, ne supprime rien, quoi que dise une recette.",
-    "narrowAfterStartOn": "Autorisé",
-    "narrowAfterStartOff": "Interdit"
+    "narrowAfterStartHint": "Une recette peut lister les fichiers qu'une exécution lit encore après son premier démarrage (keep_after_start). Activé, le reste est supprimé des nœuds de l'exécution et du nœud de contrôle une fois l'exécution prête. Désactivé, rien n'est supprimé, quoi que dise la recette."
   },
   "mcp": {
     "active": "Actif",
@@ -1647,7 +1658,8 @@
     "copyCurlDecisionTitle": "Copier un curl prêt à lancer : un choix et une question oui/non sur un message au support, avec des probabilités en réponse",
     "copyCurlSongJobTitle": "Copier un extrait prêt à lancer : une tâche de chanson de 30 s lancée, suivie jusqu'à la fin et enregistrée dans song.wav (nécessite jq ; la première chanson charge les modèles et prend plus de temps)",
     "details": "Détails",
-    "tryIt": "Essayer"
+    "tryIt": "Essayer",
+    "notMeasured": "Pas encore mesuré"
   },
   "library": {
     "cacheUnreachable": "Injoignable",
@@ -1711,7 +1723,7 @@
       "partial": "Partiel",
       "getting": "En cours",
       "available": "Disponible",
-      "update": "Mise à jour",
+      "update": "Mise à jour disponible",
       "local": "Local",
       "removed": "Retiré de la source",
       "unknown": "Inconnu",
@@ -1732,7 +1744,6 @@
       "one": "{count} nœud",
       "other": "{count} nœuds"
     },
-    "runsPrefix": "ce qui y tourne se trouve sous",
     "fabricPorts": "Ports du fabric",
     "fabricNone": "Aucun agent n'a signalé les ports de ce nœud.",
     "doctorSection": "Diagnostic",
@@ -1764,8 +1775,8 @@
     "toolsFailed": "Impossible de lire la liste des outils depuis {endpoint}.",
     "indexesFromEnv": "Défini par SPARK_PULSE_ENGINE_INDEXES dans l'environnement du processus ; modifiez-le là.",
     "useDefaultIndex": "Utiliser l'index par défaut",
-    "indexFetched": "· {count} moteurs, récupéré le {time}",
-    "indexNeverFetched": "· pas encore récupéré",
+    "indexFetched": "{count} moteurs, récupéré le {time}",
+    "indexNeverFetched": "Pas encore récupéré",
     "addServerLabel": "ajouter le serveur"
   },
   "deployPort": {
@@ -1804,7 +1815,8 @@
     "music": "Musique",
     "decision": "Décisions",
     "hint": "Ce qu'elle sert.",
-    "benchmarkChatOnly": "Aucun banc d'essai n'existe encore pour ce que sert cette exécution : elle ne peut pas être analysée."
+    "benchmarkChatOnly": "Aucun banc d'essai n'existe encore pour ce que sert cette exécution : elle ne peut pas être analysée.",
+    "unknown": "Inconnu"
   },
   "collection": {
     "updateAll": "Tout mettre à jour ({count})",
@@ -1897,6 +1909,9 @@
     "colServes": "Sert",
     "colFile": "Fichier",
     "deployFor": "Déployer {name}",
+    "quickDeploy": "Déploiement rapide",
+    "quickDeployFor": "Déploiement rapide de {name}",
+    "quickDeployHint": "Déployer avec les valeurs de la recette",
     "installFor": "Installer {name}",
     "updateFor": "Mettre à jour {name}",
     "colDisk": "Taille sur disque",
@@ -1972,7 +1987,7 @@
     "healthDot": "Le balayage de santé a trouvé quelque chose sur ce nœud.",
     "runChecks": "Lancer les vérifications",
     "runChecksAgain": "Relancer",
-    "checksIdle": "Les vérifications se connectent au nœud. Lancez-les au besoin.",
+    "checksIdle": "Cherche les problèmes de ce nœud.",
     "noGpu": "Aucun GPU signalé.",
     "cpu": "CPU",
     "cpuBusiestCore": "cœur le plus chargé {percent} %",
@@ -2080,10 +2095,10 @@
     }
   },
   "nodeRole": {
-    "gpu": "gpu",
-    "controlOnly": "plan de contrôle seul",
-    "controlGpu": "plan de contrôle + gpu",
-    "unschedulable": "non planifiable"
+    "gpu": "Exécution",
+    "controlOnly": "Plan de contrôle seul",
+    "controlGpu": "Plan de contrôle + exécution",
+    "unschedulable": "Non planifiable"
   },
   "helper": {
     "title": "Assistant privilégié",
@@ -2330,7 +2345,8 @@
     "clockLimit": "la limite d'horloge",
     "controlPlane": "l'état du plan de contrôle",
     "nodesHeld": "Le déploiement est suspendu tant qu'ils ne sont pas chargés.",
-    "retry": "Réessayer"
+    "retry": "Réessayer",
+    "recipe": "la recette"
   },
   "helperUpdate": {
     "pending": "Une mise à jour du helper est en attente.",
@@ -2359,60 +2375,52 @@
         "help": "Permet aux exécutions de télécharger des modèles à accès restreint ou privés. Il est gardé sur cette machine dans secrets.json et seuls ses quatre derniers caractères sont affichés."
       },
       "benchmarking": {
-        "name": "Page des benchmarks",
-        "help": "Active ou désactive la page des benchmarks et son API."
+        "name": "Benchmarks",
+        "help": "La page des benchmarks et son API."
       },
       "playground": {
-        "name": "Page du terrain d'essai",
-        "help": "Active ou désactive la page du terrain d'essai et son API. Elle permet d'essayer une exécution depuis l'application."
+        "name": "Terrain d'essai",
+        "help": "La page du terrain d'essai et son API, pour essayer une exécution depuis l'application."
       },
       "port_range": {
         "name": "Plage de ports",
         "help": "Une exécution qui ne demande pas de port en reçoit un libre dans cette plage."
       },
       "ready_timeout": {
-        "name": "Délai pour être prête",
-        "help": "Le temps dont une exécution dispose pour répondre à son contrôle de disponibilité avant d'être déclarée en échec. Un gros modèle chargé depuis un disque froid est lent."
+        "name": "Délai de démarrage",
+        "help": "Le temps dont une exécution dispose pour répondre avant de compter comme un échec. Un gros modèle sur un disque lent prend du temps."
       },
       "retention": {
-        "name": "Conserver les exécutions terminées",
-        "help": "Les exécutions arrêtées ou en échec, les téléchargements terminés et les déploiements planifiés terminés plus anciens que cela sont supprimés. 0 les garde toujours."
+        "name": "Garder l'historique pendant",
+        "help": "Les exécutions arrêtées ou en échec, les téléchargements terminés et les déploiements planifiés passés sont ensuite supprimés. 0 les garde toujours."
       },
       "memory_check": {
         "name": "Vérifier la mémoire avant un démarrage",
-        "help": "Attend de la mémoire libre, en vidant les caches au besoin, avant qu'une exécution démarre."
+        "help": "Une exécution ne démarre que quand son nœud a assez de mémoire libre."
       },
       "launch_wait": {
         "name": "Attente maximale de mémoire",
         "help": "Combien de temps un démarrage attend de la mémoire avant d'échouer. 0 vérifie une seule fois."
       },
       "compact_beside": {
-        "name": "Ranger un nœud occupé dont la mémoire n'a aucun bloc entier",
-        "help": "Avant le premier rang d'une exécution, range un nœud occupé dont la mémoire n'a aucun bloc entier ; le modèle en cours peut s'interrompre."
+        "name": "Ranger aussi quand un autre modèle tourne",
+        "help": "Seulement quand un nœud n'a plus de grand bloc libre, car un nouveau modèle risque de ne pas y démarrer. Le modèle en cours peut s'interrompre un instant."
       },
       "compact": {
-        "name": "Compacter la mémoire avant un démarrage",
-        "help": "Vide les caches et compacte la mémoire de chaque nœud inactif d'abord. Le helper s'en charge quand il est installé sur le nœud ; sinon il faut la règle sudo de l'agent."
+        "name": "Ranger la mémoire avant un démarrage",
+        "help": "Vide le cache de fichiers et réunit la mémoire libre en blocs plus grands, sur les nœuds où rien ne tourne."
       },
       "mod_policy": {
-        "name": "Mods qui téléchargent depuis le réseau",
-        "help": "Un mod est un script exécuté dans le conteneur avant le moteur. Ce réglage cherche curl, wget et pip dans son run.sh pour le signaler ou le refuser ; il n'arrête pas un mod qui sort du réseau autrement."
+        "name": "Mods qui téléchargent des fichiers",
+        "help": "Un mod est un script exécuté avant le démarrage du moteur. Ce réglage y cherche curl, wget et pip : Signaler le dit et l'exécute quand même, Refuser ne l'exécute pas. Il n'arrête pas un mod qui télécharge autrement."
       },
       "privileged": {
         "name": "Conteneurs privilégiés",
-        "help": "Donne aux conteneurs de chaque exécution tous les périphériques de l'hôte, dont le GPU a besoin. Ne le désactivez que pour des moteurs qui fonctionnent sans."
+        "help": "Donne aux conteneurs d'une exécution tous les périphériques de la machine. La plupart des moteurs s'en passent ; vLLM et ACE-Step le demandent."
       },
       "memory_limit": {
         "name": "Limite de mémoire",
-        "help": "La mémoire maximale d'un conteneur. Vide signifie aucune limite, ce qui n'est pas la même chose que 0."
-      },
-      "swap_limit": {
-        "name": "Limite de mémoire et de swap",
-        "help": "Égale à la limite de mémoire, elle interdit le swap. Vide signifie aucune limite."
-      },
-      "shm": {
-        "name": "Mémoire partagée",
-        "help": "/dev/shm. Les workers en parallélisme tensoriel y font passer les tenseurs ; trop petite, elle se voit comme un blocage, pas comme une erreur."
+        "help": "La mémoire maximale d'un conteneur. Sur un DGX Spark, ce que le modèle garde sur le GPU n'y compte pas. Vide signifie aucune limite."
       },
       "pids": {
         "name": "Limite de processus",
@@ -2444,19 +2452,15 @@
       },
       "memory_guard": {
         "name": "Garde mémoire",
-        "help": "L'agent de chaque nœud surveille sa mémoire et le signale quand le nœud va en manquer, avant qu'il se fige. Signaler ne fait que le dire. Arrêter (nouveau) arrête aussi un des runs de ce produit sur ce nœud, mais seulement un run qui est le sien, que ce nœud sait avoir été démarré par cette installation et dont la propre croissance sur la dernière demi-minute explique le manque. S'il ne peut pas dire à qui est la mémoire, il n'arrête rien et le dit sur le nœud. Ce run passe en erreur et n'est pas relancé. Les runs démarrés avant que vous choisissiez Arrêter ne sont pas couverts tant qu'ils ne sont pas redéployés, et seuls les runs créés quand Arrêter est actif deviennent le premier choix du noyau si la mémoire manque vraiment. Cela aide quand la mémoire s'épuise en quelques secondes, pas quand elle est prise d'un coup ; c'est la vérification avant le démarrage d'un run qui l'empêche."
-      },
-      "registry_host": {
-        "name": "Registre d'images",
-        "help": "Où les images de moteurs sont gardées pour que les nœuds ne les téléchargent pas chacun depuis Internet. Désactivé : chaque nœud télécharge depuis la source."
+        "help": "Surveille la mémoire de chaque nœud et agit avant qu'il se fige. Arrêter ne met fin à une exécution de cette installation que si c'est elle qui épuise la mémoire, et ne la relance pas."
       },
       "node_cleanup": {
-        "name": "Nettoyage des nœuds",
-        "help": "Des services que le médecin de chaque nœud vérifie et peut libérer. Rien n'est modifié d'ici ; une réparation se choisit sur un nœud."
+        "name": "Contrôles de nettoyage",
+        "help": "Ce que le contrôle de santé cherche sur chaque nœud. En activer un ne change rien sur un nœud ; il s'applique depuis la page du nœud."
       },
       "stall_event": {
         "name": "Seuil d'événement de blocage",
-        "help": "Un blocage isolé de récupération ou de compactage d'au moins cette durée est enregistré comme événement du nœud. Les plus courts ne comptent que dans les totaux."
+        "help": "Quand un nœud s'arrête aussi longtemps pour libérer de la mémoire, c'est enregistré comme un événement. Demande le helper sur le nœud."
       },
       "sign_in": {
         "name": "Connexion",
@@ -2491,8 +2495,8 @@
         "help": "Où ce plan de contrôle écoute."
       },
       "control_agent": {
-        "name": "Agent de contrôle",
-        "help": "Si cette machine est un nœud à part entière."
+        "name": "Exécute des modèles sur cette machine",
+        "help": "Si la machine du plan de contrôle est aussi un nœud."
       },
       "environment": {
         "name": "Fixé par l'environnement",
@@ -2501,14 +2505,14 @@
     },
     "options": {
       "memory_guard": {
+        "off": "Désactivée",
         "warn": "Signaler",
-        "stop": "Arrêter (nouveau)",
-        "off": "Désactivée"
+        "stop": "Arrêter"
       },
       "mod_policy": {
         "allow": "Autoriser",
-        "warn": "Signaler, et l'exécuter quand même",
-        "deny": "Le refuser"
+        "warn": "Signaler",
+        "deny": "Refuser"
       }
     },
     "units": {
@@ -2522,8 +2526,7 @@
       "nextRun": "S'applique dès la prochaine exécution.",
       "nextPull": "S'applique dès le prochain téléchargement d'image.",
       "nextCheck": "S'applique au prochain contrôle de santé.",
-      "nextCleanup": "S'applique au prochain nettoyage des anciennes exécutions.",
-      "now": "S'applique dès l'enregistrement."
+      "nextCleanup": "S'applique au prochain nettoyage des anciennes exécutions."
     },
     "noLimit": "aucune limite",
     "default": "Par défaut : {value}",
@@ -2535,9 +2538,6 @@
       "one": "{count} modifié",
       "other": "{count} modifiés"
     },
-    "registryDefault": "Par défaut ({host})",
-    "registryNow": "Actuellement : {where}",
-    "registryNone": "aucun registre ne tourne",
     "portStart": "Début de la plage de ports",
     "portEnd": "Fin de la plage de ports",
     "thisBrowser": "Ce navigateur",
@@ -2546,21 +2546,16 @@
     "theme": {
       "system": "Système",
       "light": "Clair",
-      "dark": "Sombre",
-      "systemHint": "Suivre le système d'exploitation",
-      "lightHint": "Toujours clair",
-      "darkHint": "Toujours sombre"
+      "dark": "Sombre"
     },
     "languageFailed": "La langue n'a pas pu être chargée, rien n'a changé.",
     "hfNotSet": "Non défini.",
     "turnAllOff": "Tout désactiver",
-    "runsHint": "Un changement s'applique dès la prochaine exécution, sauf mention contraire sur la ligne.",
     "nodesHint": "Comment les machines sont entretenues.",
     "reach": "Qui peut y accéder",
     "signInOn": "La connexion est activée : l'interface et l'API demandent une session de votre fournisseur d'identité.",
     "signInOff": "La connexion est désactivée : quiconque atteint cette adresse peut l'utiliser. Un navigateur sur un autre site reste refusé par le contrôle d'origine.",
     "signInDocs": "Comment fonctionne la connexion",
-    "nothingFixed": "Rien n'est fixé par l'environnement.",
     "search": "Rechercher un réglage",
     "noMatch": "Aucun réglage ne correspond à « {query} ».",
     "unsaved": {
@@ -2569,8 +2564,6 @@
     },
     "refused": "Non enregistré : un réglage a été refusé.",
     "leaveTitle": "Quitter sans enregistrer ?",
-    "controlAgentAuto": "Cette machine fait aussi tourner des modèles.",
-    "controlAgentOff": "Contrôle seul : aucun modèle ne tourne sur cette machine.",
     "leaveBody": {
       "one": "{count} modification de cette page n'est pas enregistrée et sera perdue.",
       "other": "{count} modifications de cette page ne sont pas enregistrées et seront perdues."
@@ -2588,16 +2581,37 @@
       "otherClients": "Autres clients"
     },
     "cards": {
-      "runs": "Démarrer une exécution",
       "nodes": "Entretien",
-      "about": "Cette installation"
-    }
+      "about": "Cette installation",
+      "starting": "Démarrage",
+      "memory": "Mémoire",
+      "containers": "Conteneurs",
+      "pages": "Pages facultatives",
+      "perMachine": "Réglé sur chaque machine"
+    },
+    "cardHints": {
+      "starting": "Un changement s'applique dès la prochaine exécution.",
+      "memory": "Ce qui arrive à la mémoire avant qu'une exécution démarre.",
+      "containers": "Les limites de chaque conteneur qu'une exécution démarre."
+    },
+    "pagesHint": "Désactivée, la page disparaît du menu.",
+    "reachHint": "Affiché ici, modifié ailleurs : dans {path} ou l'environnement, puis redémarrez.",
+    "machines": {
+      "linux": "Linux",
+      "spark": "DGX Spark"
+    },
+    "perMachine": {
+      "hint": "Ces réglages varient d'une machine à l'autre, ils sont donc sur la page du nœud.",
+      "gpuClock": "Limite d'horloge du GPU",
+      "gpuMemory": "Limite de mémoire du GPU"
+    },
+    "reset": "Réinitialiser"
   },
   "playground": {
     "title": "Terrain d'essai",
     "description": "Essayez un modèle en cours d'exécution, et vérifiez qu'il fonctionne.",
     "run": "Exécution",
-    "runLabel": "{model} sur {node} ({kind})",
+    "runLabel": "{name} sur {node} ({kind})",
     "later": "viendra dans une prochaine version",
     "laterNote": "Les exécutions vidéo et musique sont de longs travaux. Le terrain d'essai ne les prend pas encore en charge.",
     "kept": "Rien n'est conservé ici : une conversation reste dans cette page et disparaît quand vous la quittez.",
@@ -2669,7 +2683,8 @@
       "options": "Options",
       "optionsChanged": "{count} modifiée(s)",
       "cutShort": "Interrompue : le flux s'est arrêté avant la fin de la réponse.",
-      "thinksAnyway": "Ce modèle réfléchit même avec la réflexion désactivée."
+      "thinksAnyway": "Ce modèle réfléchit même avec la réflexion désactivée.",
+      "empty": "Envoyez un message pour essayer ce modèle."
     },
     "embedding": {
       "first": "Texte",
@@ -2744,7 +2759,7 @@
       "nothingHeard": "Rien n'a été entendu.",
       "took": "durée {value}"
     },
-    "runLabelNoNode": "{model} ({kind})",
+    "runLabelNoNode": "{name} ({kind})",
     "fileUnreadable": "Ce fichier n'a pas pu être lu."
   },
   "tidy": {

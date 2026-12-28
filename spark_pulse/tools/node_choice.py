@@ -212,6 +212,9 @@ def refusal_for(ranked: list[Candidate]) -> str:
     """Why it fits nowhere, with each node's figure."""
     lines = []
     for c in ranked:
+        if c.readable and c.left_bytes is not None and c.left_bytes < 0:
+            lines.append(f"{c.label} is {_gb(-c.left_bytes)} short")
+            continue
         figure = (
             "could not be read"
             if not c.readable
