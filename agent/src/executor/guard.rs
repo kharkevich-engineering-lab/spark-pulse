@@ -380,6 +380,10 @@ pub struct Scope {
     pub meminfo: PathBuf,
     pub pressure: PathBuf,
     pub vmstat: PathBuf,
+    /// A cgroup (v2) whose memory is the node, for a container test: its
+    /// `memory.max`, `memory.current`, `memory.stat` and `memory.pressure`
+    /// stand in for the three files, and there is no swap-in counter.
+    pub cgroup: Option<PathBuf>,
 }
 
 impl Scope {
@@ -391,8 +395,32 @@ impl Scope {
             meminfo: root.join("meminfo"),
             pressure: root.join("pressure/memory"),
             vmstat: root.join("vmstat"),
+            cgroup: None,
         }
     }
+
+    /// The memory of one cgroup, as the node's.
+    pub fn cgroup(dir: &Path) -> Self {
+        Self {
+            meminfo: dir.join("memory.current"),
+            pressure: dir.join("memory.pressure"),
+            vmstat: PathBuf::new(),
+            cgroup: Some(dir.to_path_buf()),
+        }
+    }
+}
+
+/// `(available, total)` of a cgroup: what its limit leaves, counting the file
+/// cache and reclaimable slab it could give back, as `MemAvailable` does.
+pub fn cgroup_available(max: u64, current: u64, stat: &str) -> Option<(u64, u64)> {
+    let field = |key: &str| -> u64 {
+        stat.lines()
+            .find_map(|l| l.strip_prefix(key)?.trim().parse().ok())
+            .unwrap_or(0)
+    };
+    let reclaimable = field("inactive_file ") + field("active_file ") + field("slab_reclaimable ");
+    let used = current.saturating_sub(reclaimable);
+    (max > 0).then(|| (max.saturating_sub(used), max))
 }
 
 /// The three files, by index into the miss counters.
@@ -404,6 +432,8 @@ const FILE_NAMES: [&str; 3] = ["/proc/meminfo", "/proc/pressure/memory", "/proc/
 /// Open files and the buffers they are read into, allocated once.
 struct Reader {
     files: [File; 3],
+    /// `memory.max` and `memory.stat`, for a cgroup scope.
+    cgroup: Option<[File; 2]>,
     mem_buf: Box<[u8; 8192]>,
     psi_buf: Box<[u8; 512]>,
     vm_buf: Box<[u8; 16384]>,
@@ -429,10 +459,28 @@ impl Reader {
              the guard does not watch on available memory alone"
                 .to_string()
         })?;
-        let vmstat = File::open(&scope.vmstat)
-            .map_err(|e| format!("{} cannot be opened: {e}", scope.vmstat.display()))?;
+        let (vmstat, cgroup) = match &scope.cgroup {
+            Some(dir) => {
+                let open = |name: &str| {
+                    File::open(dir.join(name))
+                        .map_err(|e| format!("{}/{name} cannot be opened: {e}", dir.display()))
+                };
+                // No swap-in counter in a cgroup: the file is a stand-in that
+                // is never read.
+                (
+                    File::open("/dev/null").map_err(|e| e.to_string())?,
+                    Some([open("memory.max")?, open("memory.stat")?]),
+                )
+            }
+            None => (
+                File::open(&scope.vmstat)
+                    .map_err(|e| format!("{} cannot be opened: {e}", scope.vmstat.display()))?,
+                None,
+            ),
+        };
         Ok(Self {
             files: [meminfo, pressure, vmstat],
+            cgroup,
             mem_buf: Box::new([0; 8192]),
             psi_buf: Box::new([0; 512]),
             vm_buf: Box::new([0; 16384]),
@@ -449,13 +497,29 @@ impl Reader {
     /// meminfo; a file that did not answer leaves its field `None`.
     fn sample(&mut self, t_ms: u64) -> (Option<Sample>, [bool; 3]) {
         let mut missed = [false; 3];
-        let mem = read_into(&self.files[MEMINFO], &mut *self.mem_buf).and_then(parse_meminfo);
+        let mem = match &self.cgroup {
+            Some([max, stat]) => {
+                let max = read_into(max, &mut *self.psi_buf).and_then(|t| t.trim().parse().ok());
+                let current = read_into(&self.files[MEMINFO], &mut *self.psi_buf)
+                    .and_then(|t| t.trim().parse().ok());
+                let stat = read_into(stat, &mut *self.mem_buf);
+                match (max, current, stat) {
+                    (Some(max), Some(current), Some(stat)) => cgroup_available(max, current, stat),
+                    _ => None,
+                }
+            }
+            None => read_into(&self.files[MEMINFO], &mut *self.mem_buf).and_then(parse_meminfo),
+        };
         missed[MEMINFO] = mem.is_none();
         let psi =
             read_into(&self.files[PRESSURE], &mut *self.psi_buf).and_then(parse_psi_full_avg10);
         missed[PRESSURE] = psi.is_none();
-        let swap = read_into(&self.files[VMSTAT], &mut *self.vm_buf).and_then(parse_pswpin);
-        missed[VMSTAT] = swap.is_none();
+        let swap = if self.cgroup.is_some() {
+            None
+        } else {
+            read_into(&self.files[VMSTAT], &mut *self.vm_buf).and_then(parse_pswpin)
+        };
+        missed[VMSTAT] = swap.is_none() && self.cgroup.is_none();
         let sample = mem.map(|(avail, total)| Sample {
             t_ms,
             avail,
@@ -1668,6 +1732,29 @@ mod tests {
             ),
         )
         .unwrap();
+    }
+
+    #[test]
+    fn a_cgroups_available_memory_counts_what_its_cache_could_give_back() {
+        let stat = "anon 400\nfile 300\ninactive_file 200\nactive_file 50\nslab_reclaimable 10\n";
+        // limit 1000, charged 800 of which 260 is reclaimable: 460 left.
+        assert_eq!(cgroup_available(1000, 800, stat), Some((460, 1000)));
+        assert_eq!(cgroup_available(0, 800, stat), None);
+        // More reclaimable than charged cannot make more than the limit.
+        assert_eq!(cgroup_available(1000, 100, stat), Some((1000, 1000)));
+    }
+
+    #[test]
+    fn a_file_that_fails_to_read_is_a_miss_and_three_make_the_guard_unsupported() {
+        // A directory opens and then fails every read, as the kernel's
+        // EOPNOTSUPP does for the pressure file under psi=0.
+        let dir = proc_dir(9_000_000, 0.0);
+        std::fs::remove_file(dir.path().join("pressure/memory")).unwrap();
+        std::fs::create_dir(dir.path().join("pressure/memory")).unwrap();
+        let mut reader = Reader::open(&Scope::under(dir.path())).unwrap();
+        let (sample, missed) = reader.sample(1);
+        assert_eq!(missed, [false, true, false]);
+        assert_eq!(sample.unwrap().psi_full_avg10, None);
     }
 
     #[test]
