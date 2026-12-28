@@ -102,6 +102,8 @@ const SHOTS = [
       await page.waitForTimeout(3_500);
     },
   },
+  // The Overview: one card per node, with the CPU figure beside the GPU's.
+  { name: "overview", path: "/", settle: "[data-testid^=node-card-]" },
   { name: "fleet", path: "/cluster", settle: "[data-testid=node-registry]" },
   // What one node is doing: its own page, opened from the registry. Full
   // page, because the stat strip, the charts, the processes and the storage

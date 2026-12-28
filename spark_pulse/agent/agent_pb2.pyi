@@ -1090,7 +1090,7 @@ class DiskStat(_message.Message):
     def __init__(self, mount: _Optional[str] = ..., total_bytes: _Optional[int] = ..., used_bytes: _Optional[int] = ..., free_bytes: _Optional[int] = ...) -> None: ...
 
 class NodeStats(_message.Message):
-    __slots__ = ("gpus", "memory", "disks", "processes", "cpu_count", "load_average_1m", "unavailable", "buddy", "pressure", "vm_counters", "hub", "stalls", "stalls_window_seconds", "gpu_source", "gpu_source_detail", "mac_pressure", "thermal_state", "fabric")
+    __slots__ = ("gpus", "memory", "disks", "processes", "cpu_count", "load_average_1m", "unavailable", "buddy", "pressure", "vm_counters", "hub", "stalls", "stalls_window_seconds", "gpu_source", "gpu_source_detail", "mac_pressure", "thermal_state", "fabric", "cpu_percent", "cpu_busiest_core_percent", "hottest_sensor_celsius", "hottest_sensor_name")
     class VmCountersEntry(_message.Message):
         __slots__ = ("key", "value")
         KEY_FIELD_NUMBER: _ClassVar[int]
@@ -1116,6 +1116,10 @@ class NodeStats(_message.Message):
     MAC_PRESSURE_FIELD_NUMBER: _ClassVar[int]
     THERMAL_STATE_FIELD_NUMBER: _ClassVar[int]
     FABRIC_FIELD_NUMBER: _ClassVar[int]
+    CPU_PERCENT_FIELD_NUMBER: _ClassVar[int]
+    CPU_BUSIEST_CORE_PERCENT_FIELD_NUMBER: _ClassVar[int]
+    HOTTEST_SENSOR_CELSIUS_FIELD_NUMBER: _ClassVar[int]
+    HOTTEST_SENSOR_NAME_FIELD_NUMBER: _ClassVar[int]
     gpus: _containers.RepeatedCompositeFieldContainer[GpuStat]
     memory: MemoryStat
     disks: _containers.RepeatedCompositeFieldContainer[DiskStat]
@@ -1134,7 +1138,11 @@ class NodeStats(_message.Message):
     mac_pressure: MacPressure
     thermal_state: int
     fabric: FabricStats
-    def __init__(self, gpus: _Optional[_Iterable[_Union[GpuStat, _Mapping]]] = ..., memory: _Optional[_Union[MemoryStat, _Mapping]] = ..., disks: _Optional[_Iterable[_Union[DiskStat, _Mapping]]] = ..., processes: _Optional[_Iterable[_Union[GpuProcess, _Mapping]]] = ..., cpu_count: _Optional[int] = ..., load_average_1m: _Optional[float] = ..., unavailable: _Optional[_Iterable[str]] = ..., buddy: _Optional[_Union[BuddyInfo, _Mapping]] = ..., pressure: _Optional[_Union[PressureStat, _Mapping]] = ..., vm_counters: _Optional[_Mapping[str, int]] = ..., hub: _Optional[_Union[HubSpace, _Mapping]] = ..., stalls: _Optional[_Iterable[_Union[StallSummary, _Mapping]]] = ..., stalls_window_seconds: _Optional[int] = ..., gpu_source: _Optional[str] = ..., gpu_source_detail: _Optional[str] = ..., mac_pressure: _Optional[_Union[MacPressure, _Mapping]] = ..., thermal_state: _Optional[int] = ..., fabric: _Optional[_Union[FabricStats, _Mapping]] = ...) -> None: ...
+    cpu_percent: float
+    cpu_busiest_core_percent: float
+    hottest_sensor_celsius: float
+    hottest_sensor_name: str
+    def __init__(self, gpus: _Optional[_Iterable[_Union[GpuStat, _Mapping]]] = ..., memory: _Optional[_Union[MemoryStat, _Mapping]] = ..., disks: _Optional[_Iterable[_Union[DiskStat, _Mapping]]] = ..., processes: _Optional[_Iterable[_Union[GpuProcess, _Mapping]]] = ..., cpu_count: _Optional[int] = ..., load_average_1m: _Optional[float] = ..., unavailable: _Optional[_Iterable[str]] = ..., buddy: _Optional[_Union[BuddyInfo, _Mapping]] = ..., pressure: _Optional[_Union[PressureStat, _Mapping]] = ..., vm_counters: _Optional[_Mapping[str, int]] = ..., hub: _Optional[_Union[HubSpace, _Mapping]] = ..., stalls: _Optional[_Iterable[_Union[StallSummary, _Mapping]]] = ..., stalls_window_seconds: _Optional[int] = ..., gpu_source: _Optional[str] = ..., gpu_source_detail: _Optional[str] = ..., mac_pressure: _Optional[_Union[MacPressure, _Mapping]] = ..., thermal_state: _Optional[int] = ..., fabric: _Optional[_Union[FabricStats, _Mapping]] = ..., cpu_percent: _Optional[float] = ..., cpu_busiest_core_percent: _Optional[float] = ..., hottest_sensor_celsius: _Optional[float] = ..., hottest_sensor_name: _Optional[str] = ...) -> None: ...
 
 class FabricStats(_message.Message):
     __slots__ = ("ports", "uptime_ms")

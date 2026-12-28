@@ -1785,6 +1785,7 @@
     "memoryUnknown": "Memory not reported",
     "agentOutdated": "Agent outdated",
     "gpu": "GPU",
+    "cpu": "CPU",
     "temp": "Temp",
     "power": "Power",
     "liveRuns": "Live runs",
@@ -1903,6 +1904,12 @@
     "runChecksAgain": "Run again",
     "checksIdle": "Checks log into the node. Run them when needed.",
     "noGpu": "No GPU reported.",
+    "cpu": "CPU",
+    "cpuBusiestCore": "busiest core {percent}%",
+    "cpuUse": "CPU use",
+    "cpuBusiestCoreSeries": "Busiest core",
+    "hottestSensorValue": "hottest sensor {celsius}°C",
+    "hottestSensor": "Hottest sensor",
     "memoryShape": "Contiguous free",
     "memoryShapeDetail": "{contiguous} of {free} in blocks of 2 MiB or more · largest {largest}",
     "memoryShapeFragmented": "Fragmented. Compact it before the next run.",
@@ -2118,12 +2125,12 @@
     "wiredLimitDefault": "Set by macOS",
     "whyNotNvml": "Why not NVML",
     "whyNoClock": "Why there is no clock",
-    "finding": "{gpu} is throttled: {reasons}.",
+    "finding": "{gpu}: {reasons}.",
     "fault": {
-      "powerCap": "Power cap",
-      "thermal": "Thermal",
-      "powerBrake": "Power brake",
-      "hwSlowdown": "Hardware slowdown"
+      "powerCap": "Held at the power limit",
+      "thermal": "Slowed down by heat",
+      "powerBrake": "Slowed down by the power brake",
+      "hwSlowdown": "Slowed down by the hardware"
     }
   },
   "nodeEventSources": {

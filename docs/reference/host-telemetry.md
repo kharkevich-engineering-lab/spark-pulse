@@ -26,26 +26,41 @@ Every measurement in the agent protocol is optional, and this rule holds at ever
 
 Measured on both Sparks (GB10: driver 580.159.03 and 580.173.02, CUDA 13.0, compute capability 12.1) and on an RTX 4090 laptop (driver 620.70.06, compute capability 8.9), natively and under WSL2 (the Windows driver). On the GB10, user and root gave the same answer for every call, so no call the sensor makes needs root. The [NVML support matrix](../research/nvml-support-matrix.md) has the raw record and the fixtures. A discrete Blackwell card has not been measured, and neither has an RTX 3060.
 
-| Reading | GB10 | RTX 4090 laptop | RTX 4090 laptop, WSL2 | What the node page does |
-|---|---|---|---|---|
-| Name, UUID, architecture, compute capability | ok | ok | ok | shown |
-| Utilization, temperature, power draw | ok | ok | ok | shown |
-| Total energy counter | ok | ok | ok | shown |
-| Graphics, SM and video clocks, and their maxima | ok | ok | ok | shown (maxima read once per NVML handle) |
-| Memory clock | NotSupported | ok | ok | a row when the card answers |
-| Memory totals (v1, v2, BAR1) | NotSupported | ok | ok | the card's own memory; on a GB10 node memory comes from `/proc/meminfo` |
-| Power limit | NotSupported | NotSupported | NotSupported | no row |
-| Enforced power limit | NotSupported | ok (80 W) | ok (80 to 93 W) | a row when the card answers |
-| Fan speed | no fan | no fan on a laptop GPU | no fan | no row |
-| Performance state | ok (P0 under load, P8 idle) | ok | ok | shown |
-| Clocks-event (throttle) reasons | ok | ok | ok | a chip and a finding per fault: power cap, thermal, power brake, hardware slowdown; `idle` is not a fault |
-| ECC mode and counters | NotSupported | NotSupported | NotSupported | no row |
-| PCIe link | answers 1 / x1, which means nothing | ok (x16; the link steps down to gen 1 when idle) | ok | shown only for a GPU whose memory NVML reports, so never on a GB10 |
-| Compute processes with `usedGpuMemory` per pid | ok | ok | ok, but always an empty list | the per-process figure; on a GB10 it agrees with `nvidia-smi --query-compute-apps` within 1 MiB |
-| Process utilization | NotFound | ok once an engine runs | ok, with Windows-side pids | not used |
-| Xid, PState and clock events | ok, one type per registration | ok | NotSupported | `gpu.xid` and `gpu.throttle` events |
-| ECC events | NotSupported | NotSupported | NotSupported | not registered |
-| Driver and CUDA driver version | ok | ok | ok | shown |
+| Reading | GB10 | What the node page does |
+|---|---|---|
+| Name, UUID, architecture, compute capability | ok | shown |
+| Utilization, temperature, power draw | ok | shown |
+| Total energy counter | ok | shown |
+| Graphics, SM and video clocks, and their maxima | ok | shown (maxima read once per NVML handle) |
+| Memory clock | NotSupported | no row |
+| Memory totals (v1, v2, BAR1) | NotSupported | node memory comes from `/proc/meminfo` instead |
+| Power limit, enforced limit | NotSupported | no row |
+| Fan speed | no fan | no row |
+| Performance state | ok (P0 under load, P8 idle) | shown |
+| Clocks-event (throttle) reasons | ok | a chip and a finding per fault: power cap, thermal, power brake, hardware slowdown; `idle` is not a fault |
+| ECC mode and counters | NotSupported | no row |
+| PCIe link | answers 1 / x1, which means nothing | shown only for a GPU whose memory NVML reports, so never on a GB10 |
+| Compute processes with `usedGpuMemory` per pid | ok | the per-process figure; agrees with `nvidia-smi --query-compute-apps` within 1 MiB |
+| Process utilization | NotFound | not used |
+| Xid, PState and clock events | ok, one type per registration | `gpu.xid` and `gpu.throttle` events |
+| ECC events | NotSupported | not registered |
+| Driver and CUDA driver version | ok | shown |
+
+**The RTX 3060 column is pending.** The workstation has not been measured yet, and its fixtures and the `WORKSTATION` simulation profile's NVML fields come with #484.
+
+### CPU use and the hottest sensor
+
+The agent reads both without root, with the `load` and `gpus` sections of `GetNodeStats`.
+
+| Reading | Source | Notes |
+|---|---|---|
+| CPU use, all cores | `/proc/stat` (Linux), `host_processor_info` (macOS) | percent of the time the cores could have worked, over the interval since the agent's previous read |
+| Busiest core | the same counters, per core | the use of the most loaded core over the same interval; the kernel moves work between cores, so it is a reading of the node, not of one program |
+| Hottest sensor, with its zone | `/sys/class/thermal/thermal_zone*/{type,temp}`, and `coretemp`, `k10temp`, `zenpower` and `cpu_thermal` in `/sys/class/hwmon` | the highest of them; a GB10 has seven `acpitz` zones, and its GPU reading is said to sit 7 to 17 C below the hottest. A Mac publishes none a program that is not root can read, so it sends none |
+
+Unknown is never 0. A percentage is absent for the first read, for a counter that went backwards, and when a core appeared or vanished between two reads. A sensor reading of 0, below zero or above 125 C is absent. `iowait` is idle time, so it is not counted as busy; `steal` is. Two reads less than a second apart share one answer, so the live page and the history sampler do not disturb each other. An agent older than the fields leaves them unset and the page shows nothing. `load_average_1m` is absent, not 0, when it could not be read.
+
+The node page's CPU tile shows the total and "busiest core N%"; the Temperature tile keeps the GPU figure and says "hottest sensor N C" beneath it. History keeps both CPU readings and the hottest sensor for the same hour as the GPU.
 
 A steady poll of every field costs 2 to 3 ms on a GB10, against 21 to 25 ms for one `nvidia-smi` fork.
 

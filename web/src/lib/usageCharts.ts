@@ -57,11 +57,22 @@ export function usageCharts(usage: NodeUsage, now: number, t: T): UsageGroup[] {
     };
   });
   const own = memory(t("nodesPage.memory"), series, until, (r) => r);
-  if (groups.length === 1) groups[0].series.push(own);
-  else groups.push({ gpu: null, series: [own] });
+  const cpu = cpuSeries(usage, now, t);
+  const hottest = { label: t("nodesPage.hottestSensor"), unit: "°C", until, samples: points(series, (r) => r.hottest_sensor) };
+  if (groups.length === 1) groups[0].series.push(own, ...cpu, hottest);
+  else groups.push({ gpu: null, series: [own, ...cpu, hottest] });
   return groups
     .map((g) => ({ ...g, series: g.series.filter((s) => s.samples.length > 0) }))
     .filter((g) => g.series.length > 0);
+}
+
+/** How busy the node's CPUs were: all the cores together, and the busiest one.
+ *  The second is the busiest single core over the same interval. */
+export function cpuSeries(usage: NodeUsage, now: number, t: T): HealthSeries[] {
+  return [
+    { label: t("nodesPage.cpuUse"), unit: "%", max: 100, until: now * 1000, samples: points(usage.series, (r) => r.cpu) },
+    { label: t("nodesPage.cpuBusiestCoreSeries"), unit: "%", max: 100, until: now * 1000, samples: points(usage.series, (r) => r.cpu_busiest_core) },
+  ];
 }
 
 /** The one line a node's card has room for: how busy its busiest GPU was. */

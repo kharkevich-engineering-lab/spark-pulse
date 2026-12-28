@@ -37,6 +37,10 @@ function gpuLabel(gpu: GPUStats, many: boolean): string {
   return many ? `${name} #${gpu.index}` : name;
 }
 
+function lowerAfterFirst(text: string, index: number): string {
+  return index === 0 ? text : text.charAt(0).toLowerCase() + text.slice(1);
+}
+
 /** A finding per throttled GPU, for the node's Findings list. Derived from the
  *  live reading, so it goes away on the poll that no longer reports it. Holding
  *  at the power cap is what a GPU under inference load does, so a power cap on
@@ -54,7 +58,8 @@ export function gpuThrottleFindings(stats: NodeStats | undefined, t: Translator[
         severity: faults.some((f) => f !== "power_cap") ? ("warning" as const) : ("info" as const),
         summary: t("nodeGpu.finding", {
           gpu: gpuLabel(gpu, many),
-          reasons: faults.map((f) => t(FAULT_LABEL[f])).join(", "),
+          // Read as one sentence: only the first starts with a capital.
+          reasons: faults.map((f, i) => lowerAfterFirst(t(FAULT_LABEL[f]), i)).join(", "),
         }),
         remedy: "",
         node_ids: [stats.id],

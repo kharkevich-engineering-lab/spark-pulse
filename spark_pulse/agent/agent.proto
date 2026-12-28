@@ -922,7 +922,10 @@ message NodeStats {
   repeated DiskStat disks = 3;
   repeated GpuProcess processes = 4;
   uint32 cpu_count = 5;
-  double load_average_1m = 6;
+  // The one-minute load average. Absent when the node could not read it, and
+  // from an agent that left it at zero for "could not read" (an old agent's
+  // zero is not sent at all, so it also reads as absent).
+  optional double load_average_1m = 6;
   // Why a section is empty, when it is empty for a reason worth reporting —
   // no nvidia-smi on the node, an unreadable /proc. Empty means "nothing to
   // say", never "we did not look".
@@ -967,6 +970,23 @@ message NodeStats {
   // `include`. Absent from an agent older than the field; present and empty on a
   // node with no RoCE port.
   FabricStats fabric = 18;
+  // How busy the CPUs were between this read and the one before it, in percent
+  // (0-100) of the time they could have worked: all the cores together, and the
+  // one that was busiest. Waiting for I/O is not busy. Both are absent for the
+  // first read, when a counter went backwards or a core came or went in between,
+  // and from an agent older than the fields: unknown is never 0. Read with
+  // `load`.
+  optional double cpu_percent = 19;
+  optional double cpu_busiest_core_percent = 20;
+  // The hottest sensor the node publishes without root, in degrees Celsius, and
+  // which one it was (`acpitz (thermal_zone3)`, `coretemp Package id 0`). On a
+  // GB10 the GPU's own reading can sit well below the hottest zone, so the GPU
+  // figure alone can hide a node that is slowing down. Absent when the node
+  // publishes none (a Mac gives a program that is not root none), when no value
+  // is plausible (0, negative or above 125 is a misread, not a temperature),
+  // and from an agent older than the fields. Read with `gpus`.
+  optional double hottest_sensor_celsius = 21;
+  string hottest_sensor_name = 22;
 }
 
 message FabricStats {

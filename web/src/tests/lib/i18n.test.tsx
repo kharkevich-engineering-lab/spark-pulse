@@ -81,6 +81,8 @@ describe("the dictionaries", () => {
     // The overview's column heads and the palette's group: GPU is an
     // initialism, and Phase, Port and Pages are the same word in French.
     "overview.gpu",
+    "overview.cpu",
+    "nodesPage.cpu",
     "overview.colPhase",
     "overview.colPort",
     "palette.groupPages",
