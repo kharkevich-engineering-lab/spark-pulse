@@ -87,7 +87,7 @@ def test_a_simulated_compaction_folds_small_blocks_into_large_ones():
     assert result.compacted and result.dropped_caches
     assert after["contiguous_bytes"] > before["contiguous_bytes"]
     # Nothing is created: compaction moves free memory, it does not add any.
-    assert abs(after["free_bytes"] - before["free_bytes"]) < 32 * MIB
+    assert after["free_bytes"] == before["free_bytes"]
     assert service.compactions == [True]
 
 

@@ -157,7 +157,7 @@ def unbroken_of(page_size: int, free_blocks: Iterable[int]) -> dict[str, Any] | 
 
 def fold(text: str, page_size: int) -> str:
     """``/proc/buddyinfo`` as compaction leaves it: every block under 2 MiB
-    folded into the top order of its own zone. The simulated node's tidy."""
+    joined into the largest its own zone can hold. The simulated node's tidy."""
     out = []
     for line in text.splitlines():
         head, sep, rest = line.partition("zone")
@@ -175,8 +175,11 @@ def fold(text: str, page_size: int) -> str:
             if (page_size << order) < HUGE_BLOCK_BYTES:
                 small += count * (page_size << order)
                 counts[order] = 0
-        top = len(counts) - 1
-        counts[top] += small // (page_size << top)
+        # Largest blocks first, and what is left over in smaller ones: a tidy
+        # moves free memory, it loses none.
+        for order in range(len(counts) - 1, -1, -1):
+            blocks, small = divmod(small, page_size << order)
+            counts[order] += blocks
         out.append(f"{head}zone {fields[0]:>8} " + " ".join(f"{c:>6}" for c in counts))
     return "\n".join(out) + "\n"
 
