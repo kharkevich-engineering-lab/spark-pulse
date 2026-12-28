@@ -79,7 +79,9 @@
     "sectionLibrary": "Bibliothèque",
     "sectionSystem": "Système",
     "mods": "Mods (correctifs)",
-    "playground": "Terrain d'essai"
+    "playground": "Terrain d'essai",
+    "fold": "Replier le menu",
+    "unfold": "Déplier le menu"
   },
   "brand": {
     "product": "Spark Pulse",

@@ -79,7 +79,9 @@
     "sectionLibrary": "Library",
     "sectionSystem": "System",
     "mods": "Mods",
-    "playground": "Playground"
+    "playground": "Playground",
+    "fold": "Fold the sidebar",
+    "unfold": "Unfold the sidebar"
   },
   "brand": {
     "product": "Spark Pulse",

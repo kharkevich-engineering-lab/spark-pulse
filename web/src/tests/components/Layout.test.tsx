@@ -142,6 +142,21 @@ describe("the sidebar", () => {
     }
   });
 
+  it("folds to icons and back, keeps every name, and remembers", async () => {
+    window.innerWidth = 1280;
+    const { unmount } = renderLayout();
+    await userEvent.click(screen.getByRole("button", { name: "Fold the sidebar" }));
+    expect(primaryNav().getByText("Nodes")).toHaveClass("sr-only");
+    expect(primaryNav().getByRole("link", { name: "Nodes" })).toHaveAttribute("title", "Nodes");
+    unmount();
+
+    renderLayout();
+    const unfold = screen.getByRole("button", { name: "Unfold the sidebar" });
+    expect(unfold).toHaveAttribute("aria-expanded", "false");
+    await userEvent.click(unfold);
+    expect(primaryNav().getByText("Nodes")).not.toHaveClass("sr-only");
+  });
+
   it("lists Playground only while the feature is on, and marks it on its own route", () => {
     config = withAuth({ playground_enabled: true });
     renderLayout("/playground");
@@ -214,6 +229,7 @@ describe("the sidebar", () => {
 
 describe("the brand lockup", () => {
   it("reports the backend version beside the company", async () => {
+    window.innerWidth = 1280;
     renderLayout();
     expect((await screen.findAllByText("1.2.3")).length).toBeGreaterThan(0);
     expect(screen.getAllByText(/Kharkevich Engineering Lab/).length).toBeGreaterThan(0);

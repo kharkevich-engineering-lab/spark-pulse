@@ -74,6 +74,21 @@ test("marks the group a route belongs to, not only the route itself", async ({ p
   }
 });
 
+test("the sidebar folds to icons, gives the page the width, and stays folded", async ({ page, viewport }) => {
+  test.skip((viewport?.width ?? 0) < 1200, "narrower windows fold by themselves");
+  await gotoPage(page, "/");
+  const width = async () => (await page.getByRole("main").boundingBox())!.width;
+  const before = await width();
+  await page.getByRole("button", { name: "Fold the sidebar" }).click();
+  await expect.poll(width).toBeGreaterThan(before + 100);
+  await page.reload();
+  await page.getByTestId("primary-nav").getByRole("link", { name: "Nodes" }).click();
+  await expect(page).toHaveURL(/\/cluster$/);
+  await page.getByRole("button", { name: "Unfold the sidebar" }).click();
+  await expect.poll(width).toBe(before);
+  await expectNoCrash(page);
+});
+
 test("reports the backend version in the brand lockup", async ({ page, request }) => {
   const response = await request.get("/version");
   expect(response.ok()).toBeTruthy();
