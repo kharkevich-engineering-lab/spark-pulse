@@ -41,12 +41,14 @@ export interface CachesSectionProps {
   cache: UseQueryResult<CacheResponse>;
   /** `/cache` used to be a page; arriving at that address scrolls here. */
   scrollTo?: boolean;
+  /** On a node's page: only that node's caches. */
+  nodeId?: string;
 }
 
 /** What the confirm dialog is about: one cache on a node, or all of them. */
 type Target = { node: CacheNode; entry: CacheEntry | null };
 
-export default function CachesSection({ cache, scrollTo }: CachesSectionProps) {
+export default function CachesSection({ cache, scrollTo, nodeId }: CachesSectionProps) {
   const { t } = useI18n();
   const { data, loading, error, refetch } = cache;
   const [cleaning, setCleaning] = useState<string | null>(null);
@@ -58,7 +60,7 @@ export default function CachesSection({ cache, scrollTo }: CachesSectionProps) {
     if (scrollTo && data) anchor.current?.scrollIntoView({ block: "start" });
   }, [scrollTo, data]);
 
-  const nodes = useMemo(() => data?.nodes ?? [], [data]);
+  const nodes = useMemo(() => (data?.nodes ?? []).filter((n) => !nodeId || n.node_id === nodeId), [data, nodeId]);
 
   const doClean = async ({ node, entry }: Target) => {
     const key = cleanKey(node, entry);

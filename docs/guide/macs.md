@@ -76,7 +76,7 @@ A Mac's CPU and GPU share one pool, and macOS limits how much of it the GPU may 
 - Just before the start, the launch gate checks again. While macOS reports **critical** memory pressure, the start waits, and fails with `macOS still reports critical memory pressure after 90s` if that does not pass. At **warning**, which a small Mac in use often shows, the numbers decide.
 - A Mac has no page cache to drop, since macOS already counts it as available.
 
-To give the GPU more, raise the wired limit. On the node's page, in the GPU memory section, choose **Change**, enter a limit in GB and **Apply**. **Let macOS choose** sets it back. The same is `POST /api/nodes/{id}/gpu-wired-limit` with `{"limit_mb": 24576}`, where `0` gives the choice back to macOS.
+To give the GPU more, raise the wired limit. On the node's **Hardware** tab, in the GPU memory section, choose **Change**, enter a limit in GB and **Apply**. **Let macOS choose** sets it back. The same is `POST /api/nodes/{id}/gpu-wired-limit` with `{"limit_mb": 24576}`, where `0` gives the choice back to macOS.
 
 The helper keeps the bounds: at least half the Mac's memory, and at most all of it except the larger of 3 GB and an eighth. It writes `iogpu.wired_limit_mb`, and applies the figure again after each reboot, because macOS forgets it. This needs the helper.
 

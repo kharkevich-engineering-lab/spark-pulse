@@ -37,10 +37,14 @@ test("a Mac's page shows its own readings and nothing of Linux", async ({ page }
   await expect(page.getByRole("heading", { level: 1, name: mac.name })).toBeVisible();
   await expect(page.getByTestId(`mac-pressure-${mac.id}`)).toContainText("Normal");
   await expect(page.getByText("Apple M6").first()).toBeVisible();
-  await expect(page.getByText("Measured by macOS.").first()).toBeAttached();
   await expect(page.getByTestId(`gpu-process-${mac.id}-412`)).toContainText("2.4%");
   await expect(page.getByTestId(`memory-shape-${mac.id}`)).toHaveCount(0);
+  await page.getByRole("tab", { name: "Health" }).click();
+  await expect(page.getByTestId("helper-unit-actions")).toBeVisible();
   await expect(page.getByTestId("helper-unit-serve")).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "Pressure" })).toHaveCount(0);
+  await page.getByRole("tab", { name: "Hardware" }).click();
+  await expect(page.getByText("Measured by macOS.").first()).toBeAttached();
   await expect(page.getByRole("heading", { name: "Fabric ports" })).toHaveCount(0);
   await expectNoCrash(page);
 });

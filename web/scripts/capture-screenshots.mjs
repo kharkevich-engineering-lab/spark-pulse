@@ -172,8 +172,18 @@ const SHOTS = [
     path: "/cluster",
     settle: "[data-testid=node-registry]",
     expand: '[data-testid=node-registry] a[href^="/cluster/"]',
+    tab: "Hardware",
     ready: '[data-testid=setting-trial-answer]',
     locator: (page) => page.locator("section", { has: page.getByRole("heading", { name: "GPU clock limit" }) }).last(),
+  },
+  // One node's disks and engine caches.
+  {
+    name: "node-storage",
+    path: "/cluster",
+    settle: "[data-testid=node-registry]",
+    expand: '[data-testid=node-registry] a[href^="/cluster/"]',
+    tab: "Storage",
+    ready: "[data-testid^=cache-node-]",
   },
   // The Library pages, each its own shot: a reader looking for "where are my
   // images" is looking for the page, not for the section that links to it.
@@ -230,6 +240,7 @@ for (const shot of wanted) {
     if (shot.expand) {
       await page.click(shot.expand);
       await page.waitForTimeout(1_200);
+      if (shot.tab) await page.getByRole("tab", { name: shot.tab }).click();
       if (shot.ready) await page.waitForSelector(shot.ready, { timeout: 40_000 });
     }
     if (shot.act) await shot.act(page);

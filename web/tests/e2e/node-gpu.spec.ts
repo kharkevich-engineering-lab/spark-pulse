@@ -21,7 +21,7 @@ async function firstNodeId(request: import("@playwright/test").APIRequestContext
 
 test("the GB10 shows its clocks and hides what it does not report", async ({ page, request }) => {
   const id = await firstNodeId(request);
-  await gotoPage(page, `/cluster/${id}`);
+  await gotoPage(page, `/cluster/${id}?tab=hardware`);
   const section = page.getByTestId(`node-gpu-${id}`);
   await expect(section).toBeVisible();
   await expect(section).toContainText("Graphics clock");
@@ -48,10 +48,12 @@ test("a throttled GPU is a chip and a finding; idle is neither", async ({ page, 
   await page.route("**/api/memory", (route) => route.fulfill({ json: payload }));
   await page.route("**/sse/metrics", (route) => route.abort());
 
-  await gotoPage(page, `/cluster/${id}`);
+  await gotoPage(page, `/cluster/${id}?tab=hardware`);
   const section = page.getByTestId(`node-gpu-${id}`);
   await expect(section.getByTestId("gpu-throttle-chip")).toHaveText(["Held at the power limit", "Slowed down by heat"]);
+  await page.getByRole("tab", { name: "Overview" }).click();
   await expect(page.getByTestId(`node-finding-${id}`)).toContainText("Held at the power limit, slowed down by heat.");
+  await page.getByRole("tab", { name: "Hardware" }).click();
 
   payload = withReasons(["idle"], []);
   await page.reload();

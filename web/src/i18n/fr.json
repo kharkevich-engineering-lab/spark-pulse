@@ -263,7 +263,6 @@
     "killHeld": "{mb} Mo de mémoire GPU",
     "killUntracked": "Rien sur cette page ne l'a lancé : il appartient à autre chose sur ce nœud.",
     "killTracked": "Il appartient à une exécution suivie par cette page, qui s'arrêtera.",
-    "ram": "RAM",
     "controlPlane": "Plan de contrôle",
     "unreachable": "Impossible d'interroger ce nœud",
     "couldNotRead": "Lecture impossible : {what}",
@@ -1961,7 +1960,6 @@
     "thermalCritical": "Très chaud",
     "gpuPower": "Puissance du GPU",
     "killFor": "Tuer {name} (PID {pid})",
-    "hostAndDisk": "Mémoire hôte et disque",
     "diskFree": "{free} libres · {percent} % utilisés",
     "howToFix": "Comment corriger",
     "agent": "Agent (nœud)",
@@ -1973,7 +1971,7 @@
     "backToNodes": "Retour aux nœuds",
     "notFound": "Aucun nœud avec l’identifiant {id}.",
     "noProcesses": "Rien n’occupe le GPU.",
-    "noStorage": "Ce nœud ne signale ni mémoire ni disque.",
+    "noStorage": "Ce nœud ne signale aucun disque.",
     "usedOf": "utilisés sur {total}",
     "power": "Puissance",
     "findings": "Constats",
@@ -2022,7 +2020,17 @@
     "historyEmpty": "Rien n'a été lu sur cette période.",
     "gpuMemory": "Mémoire du GPU",
     "historyAbout": "À propos de l'historique",
-    "historyCaption": "Lu sur le nœud toutes les dix secondes et gardé uniquement dans la mémoire du plan de contrôle. Redémarrer Spark Pulse le vide."
+    "historyCaption": "Lu sur le nœud toutes les dix secondes et gardé uniquement dans la mémoire du plan de contrôle. Redémarrer Spark Pulse le vide.",
+    "tabs": {
+      "label": "Parties de ce nœud",
+      "overview": "Aperçu",
+      "health": "Santé",
+      "storage": "Stockage",
+      "hardware": "Matériel",
+      "events": "Événements"
+    },
+    "memoryShapeAbout": "À propos de la mémoire contiguë",
+    "disks": "Disques"
   },
   "memorySettings": {
     "enableAll": "Tout activer",
