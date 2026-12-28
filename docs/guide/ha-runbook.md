@@ -3,7 +3,7 @@ title: HA runbook
 description: Set up, run and repair several control planes on one PostgreSQL database.
 ---
 
-Several control planes on one PostgreSQL database, one of them leading. [Topologies](topologies.md) says when to choose it; [How nodes and the control plane talk](../architecture/communication.md#high-availability) says how the lease, the standby proxy and the agent redial work. This page is what you do.
+Several control planes on one PostgreSQL database, one of them leading. [Topologies](topologies.md) says when to choose it; [Control-plane topologies and HA](../architecture/control-plane-ha.md) says how the lease, the standby proxy and the agent redial work. This page is what you do.
 
 ## What you need
 

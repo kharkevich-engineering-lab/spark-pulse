@@ -117,7 +117,7 @@ The same steps as [the API example](api.md#example-run-a-model), as tool calls. 
 |---|---|---|
 | Start | `create_deployment` | `{"recipe_id": "bundled/qwen2.5-0.5b-instruct", "name": "demo"}` |
 | Wait | `get_deployment` | `{"id": "<id>"}`, until `phase` is `running` |
-| Ask | `check_model` | `{"run_id": "<id>"}`, one small request and a verdict (needs `playground_enabled`) |
+| Ask | `check_model` | `{"run_id": "<id>"}`, one small request and a verdict (answers `409` while `playground_enabled` is off) |
 | Stop | `stop_deployment` | `{"id": "<id>"}` |
 | Remove | `remove_deployment` | `{"id": "<id>", "remove": true}` |
 
