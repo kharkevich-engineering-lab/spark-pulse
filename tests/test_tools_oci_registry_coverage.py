@@ -24,7 +24,7 @@ import pytest
 import yaml
 
 # NB: the ``import spark_pulse.tools.oci_registry`` form is deliberate — it
-# imports the REAL module even under SIMULATION_MODE=1 (see CLAUDE.md).
+# imports the REAL module even under SIMULATION_MODE=1 (see AGENTS.md).
 import spark_pulse.tools.oci_registry as oci
 
 #: The "file we cannot read" paths below rely on chmod actually denying access.

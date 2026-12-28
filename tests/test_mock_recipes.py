@@ -2,7 +2,7 @@
 
 ``spark_pulse.mock.recipes`` is addressed by name rather than through
 ``spark_pulse.tools``: the package attribute is whichever module won the last
-import (CLAUDE.md's import gotcha), and every assertion here is about the mock
+import (AGENTS.md's import gotcha), and every assertion here is about the mock
 specifically. The real module is imported the way ``test_recipe_sources`` does
 it, so the two can be compared side by side.
 

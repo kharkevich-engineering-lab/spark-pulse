@@ -1,6 +1,6 @@
 # Contributor internals
 
-How each part of Spark Pulse is built, the rules it keeps and the tests that hold them. `CLAUDE.md` at the repository root is the short version and points here; the pages under *How it works* and *Reference* are the operator-facing account.
+How each part of Spark Pulse is built, the rules it keeps and the tests that hold them. `AGENTS.md` at the repository root is the short version and points here; the pages under *How it works* and *Reference* are the operator-facing account.
 
 ## Request path, browser boundary and auth
 
