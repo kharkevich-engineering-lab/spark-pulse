@@ -498,6 +498,98 @@ def _liveness_dead(
     return {"verdict": DEAD, "reason": message}
 
 
+#: The statuses a node's memory guard may settle: a run that is serving or
+#: still starting. Anything else (stopping, stopped, error, a delete in flight)
+#: already has a verdict that stands.
+_GUARD_SETTLES = ("starting", "running")
+
+
+def guard_stopped(
+    deployment_id: str,
+    message: str,
+    services: Callable[[str], Any] | None = None,
+    killed: bool = False,
+    container: str = "",
+) -> dict[str, Any]:
+    """A node's memory guard stopped this run's container to save the node.
+
+    The guard acts on one container of the node it runs on; the run it belongs
+    to is a gang. This is the verdict of a dead engine for a different reason:
+    the run goes to ``error`` through :func:`state._record_error` with
+    ``message`` (what the guard saw, and what to change), and every rank is
+    torn down, exactly as a launch failure does it, so the other ranks do not
+    sit in a rendezvous nobody will join. Nothing restarts an ``error`` run
+    (the reconciler converges what *should* run, and this does not), so the
+    node is not given the same run again to run out of memory the same way.
+
+    ``killed`` is the guard's later word that SIGTERM was not enough: the
+    record already says the guard stopped it, and gains that sentence. A stop
+    or delete holding the lifecycle lock, or a run already settled, wins.
+
+    ``container`` is the name of the container the guard stopped, and it is
+    what ties the event to this run *as it is now*: the name carries the
+    generation, so an event that arrives late (the run was deleted and made
+    again, or redeployed) names a container this record no longer has, and
+    changes nothing. An event without a name is not settled either: when in
+    doubt the run is left as it is, and the event on the node stands.
+    """
+    lock = _lifecycle_lock(deployment_id)
+    if not lock.acquire(timeout=30):
+        return {"verdict": SKIP, "reason": ""}
+    try:
+        current = state.get_deployment(deployment_id)
+        if current is None:
+            return {"verdict": SKIP, "reason": ""}
+        names = {
+            str(e.get("container_name") or "") for e in state.rank_entries(current)
+        }
+        if not container or container not in names:
+            return {"verdict": SKIP, "reason": ""}
+        if killed:
+            held = str(current.get("error_message") or "")
+            if (
+                current.get("status") == "error"
+                and "memory guard" in held
+                and current.get("guard_container") == container
+            ):
+                if message not in held:
+                    state._update_record(
+                        deployment_id, error_message=f"{held} {message}"
+                    )
+                return {"verdict": DEAD, "reason": held}
+            return {"verdict": SKIP, "reason": ""}
+
+        def settles(record: dict[str, Any]) -> bool:
+            return (
+                record.get("status") in _GUARD_SETTLES
+                and not record.get("sync_intent")
+                and record.get("sync") not in ("in_progress", "deleting")
+            )
+
+        if not settles(current):
+            return {"verdict": SKIP, "reason": ""}
+        written = state._record_error(deployment_id, message, only_if=settles)
+        if written is None:
+            state.publish_event(EventType.HEALTH_CHECK_FAILED, deployment_id, message)
+            return {"verdict": SKIP, "reason": ""}
+        # Which container the guard stopped: a later kill is for this one only.
+        state._update_record(deployment_id, guard_container=container)
+        gang = [dict(e) for e in state.rank_entries(current)]
+        orphans = _teardown_entries(services or state.rank_services(), gang)
+        state._update_record(
+            deployment_id,
+            orphans=orphans,
+            final_logs={
+                str(e.get("rank", 0)): e["final_logs"]
+                for e in gang
+                if e.get("final_logs")
+            },
+        )
+    finally:
+        lock.release()
+    return {"verdict": DEAD, "reason": message}
+
+
 #: How long a head waits for its RPC workers to start listening, and how
 #: often it asks. Ninety seconds is a container start plus a binary that binds
 #: a socket before it does anything else; a second between asks is cheap

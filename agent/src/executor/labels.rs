@@ -38,6 +38,24 @@ label!(PRIVILEGED, "privileged");
 label!(GENERATION, "generation");
 label!(RANK, "rank");
 label!(WORLD_SIZE, "world_size");
+// Whose container this is: the id of the cluster the agent that created it
+// belongs to. Written by the agent at create, never part of a run's intent,
+// and what the memory guard requires before it will stop anything.
+label!(INSTALL, "install");
+
+static INSTALL_ID: std::sync::RwLock<String> = std::sync::RwLock::new(String::new());
+
+/// Tell the label vocabulary which install this agent belongs to (its
+/// cluster's id). Called once the id is *confirmed* by a control plane's
+/// welcome; an id an older control plane invented per start is not one.
+pub fn set_install(id: &str) {
+    *INSTALL_ID.write().unwrap_or_else(|e| e.into_inner()) = id.to_string();
+}
+
+/// This agent's install id, or empty when it has none yet.
+pub fn install() -> String {
+    INSTALL_ID.read().unwrap_or_else(|e| e.into_inner()).clone()
+}
 
 /// Every managed container carries this, and every listing filters on it.
 pub const MANAGED_FILTER: &str = "spark-pulse.managed=true";
@@ -78,6 +96,10 @@ pub fn prepare(
     }
     let mut labels = to_labels(metadata);
     labels.insert(NAME.into(), name.into());
+    let install = install();
+    if !install.is_empty() {
+        labels.insert(INSTALL.into(), install);
+    }
     labels
 }
 

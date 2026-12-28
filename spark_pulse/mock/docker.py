@@ -1167,12 +1167,12 @@ class MockDockerService(DockerService):
             mode=mode, state="off" if mode == "off" else "watching", locked=True
         )
 
-    def set_memory_guard(self, mode: str) -> Any:
+    def set_memory_guard(self, mode: str, loading: list[str] | None = None) -> Any:
         """Keep the guard's mode on this simulated node, as the agent does,
         refusing a mode it has not got."""
         from spark_pulse.mock import profiles
 
-        if mode not in ("off", "warn"):
+        if mode not in ("off", "warn", "stop"):
             raise RuntimeError(f"this agent has no guard mode called '{mode}'")
         _GUARD_MODES[self.address] = mode
         return self._guard_fact(profiles.profile_for(self.address))

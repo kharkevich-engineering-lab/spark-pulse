@@ -524,7 +524,7 @@ class SignalSampler:
             return None
         with self._lock:
             self._backoff.pop(node_id, None)
-        self._set_guard(node_id, stats, service)
+        self._set_guard(node_id, stats, service, node)
         pressure = _psi_pair(stats)
         counters = {k: int(v) for k, v in stats.vm_counters.items()}
         self._set_stalls(node_id, stalls_unavailable(stats))
@@ -565,7 +565,9 @@ class SignalSampler:
             if reason is not None:
                 self._stall_notes.pop(node_id, None)
 
-    def _set_guard(self, node_id: str, stats: Any, service: Any) -> None:
+    def _set_guard(
+        self, node_id: str, stats: Any, service: Any, node: Any = None
+    ) -> None:
         """Keep what the node's guard said, and make it what the setting says.
 
         The mode is compared with the one the node reports and a typed command
@@ -589,17 +591,28 @@ class SignalSampler:
         fact = g
         wanted = config.memory_guard
         refusal = None
-        if g.mode != wanted:
+        loading = _loading_here(node) if wanted == "stop" else None
+        # The mode is written when it differs, and in stop mode the runs that
+        # are still loading are told every sample: the guard believes that for
+        # half a minute and treats every run as serving after it.
+        if g.mode != wanted or loading is not None:
             try:
-                fact = service.set_memory_guard(wanted)
+                fact = service.set_memory_guard(wanted, loading)
             except Exception as exc:  # noqa: BLE001 — the next sample tries again
                 logger.debug("memory guard: %s not set: %s", node_id, exc)
                 # The node's own words, shown where the mode is shown.
                 refusal = f"The node did not take the mode '{wanted}': {exc}"
+        if refusal is None and fact.mode != wanted:
+            # Answered, and still not on what Settings says: say so.
+            refusal = (
+                f"Settings asks for '{wanted}' and this node is on "
+                f"'{fact.mode}'; it did not take it."
+            )
         reason = refusal or fact.reason or None
         with self._lock:
             self._guards[node_id] = {
                 "mode": fact.mode or None,
+                "wanted": wanted,
                 "state": fact.state,
                 "reason": reason,
                 "locked": bool(fact.locked),
@@ -684,6 +697,30 @@ GUARD_AGENT_OLD = "agent_old"
 GUARD_AGENT_OLD_REASON = (
     "This node's agent is too old to have the memory guard; update the agent."
 )
+
+
+def _loading_here(node: Any) -> list[str]:
+    """The runs with a rank on ``node`` that have not been seen ready: what the
+    node's guard is told is loading. A run is loading from the moment it is
+    asked for until its readiness is observed (``ready_at``); never from how
+    old it is or how its memory moves."""
+    from spark_pulse import tools
+
+    address = str(getattr(node, "address", "") or "")
+    found: list[str] = []
+    try:
+        records = tools.deployment_records.load() or []
+    except Exception:  # noqa: BLE001 — told nothing, the guard assumes serving
+        return found
+    for record in records:
+        if str(record.get("status") or "").lower() not in ("pulling", "starting"):
+            continue
+        if record.get("ready_at"):
+            continue
+        ranks = record.get("ranks") or [{"node": n} for n in record.get("nodes") or []]
+        if any(str(r.get("node") or "") == address for r in ranks):
+            found.append(str(record.get("id") or ""))
+    return sorted(i for i in found if i)
 
 
 def _guard_view(guard: dict[str, Any] | None, status: Any) -> dict[str, Any] | None:

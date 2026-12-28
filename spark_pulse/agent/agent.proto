@@ -1003,6 +1003,12 @@ message NodeStats {
 message SetMemoryGuard {
   // `off` or `warn`. Anything else is refused and the answer says so.
   string mode = 1;
+  // The deployments the control plane says are still loading (they have not
+  // been observed ready), when `loading_known`. The guard's `stop` mode stops
+  // such a run first and sooner. A node the control plane did not tell, or
+  // told long ago, treats every run as serving: unknown is never loading.
+  repeated string loading_deployments = 2;
+  bool loading_known = 3;
 }
 
 // The memory guard (#warn-before-freeze): a thread of the agent that watches

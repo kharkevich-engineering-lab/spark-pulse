@@ -52,6 +52,7 @@ from spark_pulse.tools.native_runtime import (
     serve_program as serve_program,
     serve_patterns as serve_patterns,
     check_liveness as check_liveness,
+    guard_stopped as guard_stopped,
     start as start,
     status as status,
     stop_deployment as stop_deployment,

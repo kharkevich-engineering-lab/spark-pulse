@@ -29,7 +29,7 @@ STALL_EVENT_MS_MIN = 100
 STALL_EVENT_MS_MAX = 60_000
 
 #: ``memory.guard``: what a node's agent does when memory runs short.
-MEMORY_GUARD_MODES = ("off", "warn")
+MEMORY_GUARD_MODES = ("off", "warn", "stop")
 MEMORY_GUARD_DEFAULT = "warn"
 
 #: The health sweep's interval (#271): seconds, 0 is off. A sweep is one probe
