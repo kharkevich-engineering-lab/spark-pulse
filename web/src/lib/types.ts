@@ -1327,6 +1327,12 @@ export interface PlacementCandidate {
   memory_ok: boolean;
   /** What this run claims on the node (bytes); null when it claims none. */
   claim_bytes: number | null;
+  /** Where the claim came from: `fraction`, `recipe` or `observed` (a measurement). */
+  claim_source: string;
+  /** The node's total memory (bytes); null when it was not read. */
+  total_bytes: number | null;
+  /** The room the node had before this run's claim (bytes); null when unknown. */
+  room_bytes: number | null;
 }
 
 /** What a run's record keeps of how its node was chosen. */

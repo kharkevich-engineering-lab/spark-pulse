@@ -224,3 +224,171 @@ class TestTheSamplerAndTheSimulation:
             )
         )[1]
         assert 0.15 * total < held[created["id"]] < 0.25 * total
+
+
+class TestAMeasurementFiledUnderTheOldHash:
+    """Rows recorded before the key, and serving runs that still file under the
+    hash: found by one candidate (the control node's own hash), not the other."""
+
+    def _old_row(self, client):
+        total = _total(client)
+        # The unnamed run's own hash: what the control node's candidate asks for.
+        old = _plan(client)["intent_hash"]
+        assert footprints.observe(old, total, MEASURED, "old-run")
+        from spark_pulse import tools
+
+        footprints._adopted.clear()
+        tools.deploy_dispatch.forget_placements()
+        return total, old
+
+    def _claims_everywhere(self, client, params):
+        placement = client.post(
+            "/api/deployments/placement", json={"recipe_id": RECIPE, "params": params}
+        ).json()
+        claims = {c["label"]: c["claim_bytes"] for c in placement["candidates"]}
+        plan = _plan(client, params=params)
+        planned = {
+            c["label"]: c["claim_bytes"] for c in plan["placement"]["candidates"]
+        }
+        named = {
+            label: _plan(client, params=params, nodes=[_address(label)])[
+                "memory_budget"
+            ][0]["claim_bytes"]
+            for label in ("spark-01", "spark-02")
+        }
+        return claims, planned, named
+
+    def test_every_candidate_is_judged_by_the_old_measurement(self, client):
+        self._old_row(client)
+        claims, planned, named = self._claims_everywhere(client, {})
+        assert claims["spark-01"] == claims["spark-02"] >= MEASURED
+        assert planned == claims
+        assert named == claims
+
+    def test_a_row_no_ask_can_reach_leaves_every_candidate_on_one_basis(self, client):
+        # The row is under the hash of the run asked with nothing written out;
+        # asked with the defaults written out, no candidate's own hash is it.
+        # Nobody finds it, and nobody is judged differently from another.
+        self._old_row(client)
+        claims, planned, named = self._claims_everywhere(client, EXPLICIT)
+        assert claims["spark-01"] == claims["spark-02"]
+        assert planned == claims and named == claims
+
+    def test_asking_twice_in_a_row_gives_the_same_answer(self, client):
+        self._old_row(client)
+        first = self._claims_everywhere(client, {})
+        second = self._claims_everywhere(client, {})
+        assert first == second
+
+    def test_the_rule_picks_by_equal_claims_not_by_the_unmeasured_node(self, client):
+        self._old_row(client)
+        placement = client.post(
+            "/api/deployments/placement", json={"recipe_id": RECIPE}
+        ).json()
+        by = {c["label"]: c for c in placement["candidates"]}
+        assert (
+            by["spark-01"]["claim_source"]
+            == by["spark-02"]["claim_source"]
+            == "observed"
+        )
+        assert by["spark-01"]["left_bytes"] == by["spark-02"]["left_bytes"]
+
+    def test_it_is_filed_under_the_key_too_and_the_larger_stays(self, client):
+        total, old = self._old_row(client)
+        key = _key(client)
+        self._claims_everywhere(client, {})
+        from spark_pulse.db import session_scope
+
+        with session_scope() as db:
+            row = db.get(footprints.FootprintRow, (key, footprints.size_key(total)))
+            assert row is not None and row.peak_bytes == MEASURED
+        footprints.observe(key, total, MEASURED + GIB, "later")
+        assert footprints.lookup(key, total, old) == MEASURED + GIB
+
+    @pytest.mark.parametrize("how", ["standby", "write_fails"])
+    def test_a_refused_write_changes_nothing_for_the_asks(
+        self, client, how, monkeypatch
+    ):
+        from spark_pulse.db import session_scope
+        from spark_pulse.tools import leadership
+
+        self._old_row(client)
+        # Asked for before anything below can adopt the measurement.
+        if how == "standby":
+            monkeypatch.setattr(leadership, "is_leader", lambda: False)
+        else:
+            monkeypatch.setattr(
+                footprints,
+                "_adopt",
+                lambda k, g, p, src: footprints._adopted.__setitem__(
+                    (k, g), max(footprints._adopted.get((k, g), 0), p)
+                ),
+            )
+        claims, planned, named = self._claims_everywhere(client, {})
+        assert claims["spark-01"] == claims["spark-02"] >= MEASURED
+        assert planned == claims and named == claims
+        assert self._claims_everywhere(client, {}) == (claims, planned, named)
+        with session_scope() as db:
+            rows = db.query(footprints.FootprintRow).all()
+        # Nothing was written for the key, yet every ask found the measurement.
+        assert [r.deployment_id for r in rows] == ["old-run"]
+
+    def test_a_candidate_that_only_arithmetic_judged_is_judged_again(self):
+        from spark_pulse.tools import node_choice as nc
+
+        size = lambda total: total // GIB  # noqa: E731
+        measured = nc.Candidate(
+            id="a",
+            label="a",
+            address="a",
+            claim_bytes=60 * GIB,
+            claim_source="observed",
+            total_bytes=128 * GIB,
+            room_bytes=100 * GIB,
+            left_bytes=40 * GIB,
+        )
+        guessed = nc.Candidate(
+            id="b",
+            label="b",
+            address="b",
+            claim_bytes=26 * GIB,
+            claim_source="fraction",
+            total_bytes=128 * GIB,
+            room_bytes=70 * GIB,
+            left_bytes=44 * GIB,
+        )
+        other_size = nc.Candidate(
+            id="c",
+            label="c",
+            address="c",
+            claim_bytes=26 * GIB,
+            claim_source="fraction",
+            total_bytes=24 * GIB,
+            room_bytes=20 * GIB,
+            left_bytes=-6 * GIB,
+        )
+        out = {
+            c.id: c for c in nc.harmonise_claims([measured, guessed, other_size], size)
+        }
+        assert out["b"].claim_bytes == 60 * GIB and out["b"].claim_source == "observed"
+        assert out["b"].left_bytes == 10 * GIB and out["b"].fits
+        assert out["c"].claim_bytes == 26 * GIB  # another size: untouched
+        # A measurement that does not fit refuses the node it is applied to.
+        tight = nc.Candidate(
+            id="d",
+            label="d",
+            address="d",
+            claim_bytes=26 * GIB,
+            claim_source="fraction",
+            total_bytes=128 * GIB,
+            room_bytes=50 * GIB,
+            left_bytes=24 * GIB,
+        )
+        (refused,) = [
+            c for c in nc.harmonise_claims([measured, tight], size) if c.id == "d"
+        ]
+        assert (
+            refused.left_bytes == -10 * GIB
+            and not refused.fits
+            and not refused.memory_ok
+        )

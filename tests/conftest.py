@@ -170,6 +170,17 @@ def fresh_rate_limits():
 
 
 @pytest.fixture(autouse=True)
+def fresh_adopted_footprints():
+    """Measurements adopted for a footprint key live in the process; each test
+    starts with none."""
+    from spark_pulse.tools import footprints
+
+    footprints._adopted.clear()
+    yield
+    footprints._adopted.clear()
+
+
+@pytest.fixture(autouse=True)
 def fresh_placements():
     """No shared placement preview or claim outlives the test that made it."""
     import importlib

@@ -128,6 +128,23 @@ def observe(
         return int(row.peak_bytes)
 
 
+#: Measurements found under an old ``intent_hash`` and adopted for their key,
+#: held in this process so every later question finds them by the key even
+#: when the write below was refused (a standby) or failed.
+_adopted: dict[tuple[str, int], int] = {}
+_adopted_lock = threading.Lock()
+
+
+def _peak(db: Any, filed: str, node_gib: int) -> int | None:
+    row = db.execute(
+        select(FootprintRow.peak_bytes).where(
+            FootprintRow.intent_hash == filed,
+            FootprintRow.node_gib == node_gib,
+        )
+    ).first()
+    return int(row[0]) if row and row[0] else None
+
+
 def lookup(
     key: str | None, total_bytes: int | None, legacy: str | None = None
 ) -> int | None:
@@ -136,29 +153,67 @@ def lookup(
     ``key`` is the run's footprint key (:meth:`RunIntent.footprint_key`), the
     same for the same run wherever it is planned. ``legacy`` is its
     ``intent_hash``, under which every measurement recorded before the key
-    existed is filed: tried second, so those are still found. A record keeps
-    whichever it was written under, in the one column.
+    existed is filed, and which still differs by the nodes asked for: a
+    measurement found there is *adopted* for the key, so the next question,
+    from any candidate, finds it by the key. The larger of what is filed and
+    what was adopted wins. A lookup never fails and never writes from a standby.
     """
     node_gib = size_key(total_bytes)
     if node_gib is None:
         return None
-    for filed in (key, legacy):
-        if not filed:
-            continue
+    found: int | None = None
+    if key:
+        with _adopted_lock:
+            found = _adopted.get((key, node_gib))
         try:
             with session_scope() as db:
-                row = db.execute(
-                    select(FootprintRow.peak_bytes).where(
-                        FootprintRow.intent_hash == filed,
-                        FootprintRow.node_gib == node_gib,
-                    )
-                ).first()
+                filed = _peak(db, key, node_gib)
         except Exception:  # noqa: BLE001 — a lookup is advice; the budget goes on
-            logger.debug("footprint lookup for %s failed", filed, exc_info=True)
-            continue
-        if row and row[0]:
-            return int(row[0])
-    return None
+            logger.debug("footprint lookup for %s failed", key, exc_info=True)
+            filed = None
+        if filed and (found is None or filed > found):
+            found = filed
+    if legacy and legacy != key:
+        try:
+            with session_scope() as db:
+                old = _peak(db, legacy, node_gib)
+        except Exception:  # noqa: BLE001
+            logger.debug("footprint lookup for %s failed", legacy, exc_info=True)
+            old = None
+        if old and (found is None or old > found):
+            found = old
+            if key:
+                _adopt(key, node_gib, old, legacy)
+    return found
+
+
+def _adopt(key: str, node_gib: int, peak: int, source: str) -> None:
+    """File what was found under the old hash under the key too (the larger of
+    the two stays), and remember it here whatever becomes of the write."""
+    with _adopted_lock:
+        if _adopted.get((key, node_gib), 0) < peak:
+            _adopted[(key, node_gib)] = peak
+    if not leadership.is_leader():
+        return
+    try:
+        with session_scope() as db:
+            row = db.get(FootprintRow, (key, node_gib))
+            if row is None:
+                db.add(
+                    FootprintRow(
+                        intent_hash=key,
+                        node_gib=node_gib,
+                        peak_bytes=int(peak),
+                        samples=0,
+                        deployment_id=f"adopted from {source[:12]}",
+                        updated_at=time.time(),
+                    )
+                )
+            elif int(row.peak_bytes or 0) < int(peak):
+                row.peak_bytes = int(peak)
+                row.updated_at = time.time()
+    except Exception:  # noqa: BLE001 — a failed write never fails the read
+        logger.debug("could not file the footprint under %s", key, exc_info=True)
 
 
 def _running_records() -> list[dict[str, Any]]:
