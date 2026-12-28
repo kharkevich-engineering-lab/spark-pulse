@@ -1926,6 +1926,8 @@ export interface DoctorFinding {
    *  `kernel` or `identity`. Empty on a check the catalogue does not hold. */
   category?: string;
   tier?: string;
+  /** The sudoers drop-ins the repair of this finding would write. */
+  dropins?: string[];
 }
 
 /** What one node clean-up reads as on one node. */
