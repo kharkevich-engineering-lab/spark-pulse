@@ -246,6 +246,20 @@ class _FakeBenchyRun:
             cmd, self.returncode, stdout=self.stdout, stderr=self.stderr
         )
 
+    def popen(self):
+        """The same answer, as a ``subprocess.Popen`` the tool is started with."""
+        fake = self
+
+        class _Process:
+            def __init__(self, cmd, **kwargs):
+                self.done = fake(cmd, **kwargs)
+                self.returncode = self.done.returncode
+
+            def communicate(self, timeout=None):
+                return self.done.stdout, self.done.stderr
+
+        return _Process
+
 
 @pytest.fixture()
 def benchy_run(monkeypatch, benchy):
@@ -254,7 +268,7 @@ def benchy_run(monkeypatch, benchy):
     def _install(**kw) -> _FakeBenchyRun:
         benchy()  # the import that checks the package is installed succeeds
         fake = _FakeBenchyRun(**kw)
-        monkeypatch.setattr(benchmarking.subprocess, "run", fake)
+        monkeypatch.setattr(benchmarking.subprocess, "Popen", fake.popen())
         # No test asks the hub.
         monkeypatch.setattr(benchmarking, "_tokenizer_repo", lambda model: "")
         return fake
@@ -1572,3 +1586,50 @@ def test_simulation_keeps_its_benchmarks_out_of_the_repository():
     )
     assert tracked.returncode != 0, f"{path} is tracked"
     assert ignored.returncode == 0, f"{path} is not gitignored"
+
+
+class TestCancelling:
+    def test_a_cancel_request_ends_the_tool_that_is_running(self, monkeypatch):
+        import sys
+        import time
+
+        monkeypatch.setattr(benchmarking, "CANCEL_POLL_SECONDS", 0.1)
+        asked = {"n": 0}
+
+        def requested(benchmark_id):
+            asked["n"] += 1
+            return asked["n"] > 2
+
+        monkeypatch.setattr(benchmarking, "_cancel_requested", requested)
+        started = time.monotonic()
+        with pytest.raises(benchmarking.BenchmarkCancelled):
+            benchmarking._run_tool(
+                [sys.executable, "-c", "import time; time.sleep(60)"], 120, "b1"
+            )
+        assert time.monotonic() - started < 10
+
+    def test_a_tool_that_runs_too_long_is_killed(self, monkeypatch):
+        import subprocess
+        import sys
+
+        monkeypatch.setattr(benchmarking, "CANCEL_POLL_SECONDS", 0.1)
+        monkeypatch.setattr(benchmarking, "_cancel_requested", lambda i: False)
+        with pytest.raises(subprocess.TimeoutExpired):
+            benchmarking._run_tool(
+                [sys.executable, "-c", "import time; time.sleep(60)"], 0, "b1"
+            )
+
+    def test_a_finished_tool_returns_what_it_said(self, monkeypatch):
+        import sys
+
+        done = benchmarking._run_tool(
+            [sys.executable, "-c", "print('hello')"], 60, "b1"
+        )
+        assert done.returncode == 0 and done.stdout.strip() == "hello"
+
+    def test_the_request_is_a_field_of_the_stored_record(self, store):
+        record = benchmarking.create_benchmark("dep-1", params={})
+        assert benchmarking._cancel_requested(record["benchmark_id"]) is False
+        assert benchmarking.cancel_benchmark(record["benchmark_id"]) is True
+        assert benchmarking._cancel_requested(record["benchmark_id"]) is True
+        assert benchmarking.cancel_benchmark("nope") is False

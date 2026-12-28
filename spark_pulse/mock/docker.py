@@ -63,6 +63,13 @@ _NVML_PROFILE_FIELDS = (
 )
 
 
+def _held_back(address: str, profile: Any) -> float:
+    """How far a clock limit holds the simulated GPU below its maximum."""
+    from spark_pulse.mock import helper_sim
+
+    return helper_sim.clock_reduction(address, profile.gpu_graphics_clock_max_mhz)
+
+
 def _nvml_fields(gpu: Any, profile: Any, address: str = "") -> None:
     """Fill what the profile's sensor measured and leave the rest absent, as
     the agent does for a ``NotSupported`` call: never a zero."""
@@ -699,8 +706,9 @@ class MockDockerService(DockerService):
         gpu.name = profile.gpu_name
         gpu.uuid = profile.gpu_uuid
         gpu.utilization_percent = profile.gpu_utilization_percent
-        gpu.temperature_celsius = profile.gpu_temperature_celsius
-        gpu.power_watts = profile.gpu_power_watts
+        held = _held_back(self.address, profile)
+        gpu.temperature_celsius = profile.gpu_temperature_celsius - round(45 * held)
+        gpu.power_watts = profile.gpu_power_watts * (1 - 1.35 * held)
         if profile.gpu_power_limit_watts is not None:
             gpu.power_limit_watts = profile.gpu_power_limit_watts
         _nvml_fields(gpu, profile, self.address)

@@ -2145,7 +2145,48 @@
     "notApplied": "Fixée à {mhz} MHz, mais pas appliquée depuis le dernier démarrage",
     "applyAgain": "Appliquer de nouveau",
     "reset": "Réinitialiser les horloges",
-    "resetNote": "Efface toute limite, y compris celle posée à la main."
+    "resetNote": "Efface toute limite, y compris celle posée à la main.",
+    "trial": {
+      "noLimit": "aucune limite",
+      "running": "Mesure de {run} : étape {step} sur {total}",
+      "realUsers": "Les vrais utilisateurs de ce run le remarqueront.",
+      "cancel": "Annuler et remettre",
+      "runLabel": "Run à mesurer",
+      "start": "Mesurer {mhz} MHz contre l'état actuel (environ {minutes} min)",
+      "noRun": "Mesurer demande un run de chat déjà en service sur ce nœud. Rien n'est démarré pour vous.",
+      "speed": {
+        "change": "vitesse {percent} % (entre {low} % et {high} %)"
+      },
+      "temperature": {
+        "change": "{delta} °C"
+      },
+      "power": {
+        "change": "{percent} % de puissance"
+      },
+      "verdict": "À {mhz} MHz sur {nodes} : {parts}.",
+      "noDifference": "Aucune différence mesurable de vitesse à {mhz} MHz sur {nodes} ; un écart de {detectable} % aurait été vu.",
+      "keep": "Garder {mhz} MHz",
+      "undo": "Annuler",
+      "undone": "Remis à : {before}.",
+      "compare": "Comparer les mesures",
+      "ended": {
+        "cancelled": "Annulée.",
+        "error": "Elle a échoué.",
+        "interrupted": "Le plan de contrôle s'est arrêté pendant la mesure."
+      },
+      "restored": "Le réglage a été remis comme il était.",
+      "notRestored": "Un nœud n'a pas encore pu être remis ; on réessaie jusqu'à ce que ce soit fait, un jour au plus.",
+      "everyNode": "Change {nodes}, tous.",
+      "traffic": "Trop d'autres requêtes pour conclure.",
+      "unknown": "Pas de réponse : une mesure manque.",
+      "trafficUnchecked": "Les autres requêtes sur le moteur n'ont pas pu être vérifiées.",
+      "indicative": "(indicatif : le GPU met plus longtemps à se stabiliser)",
+      "applyAnyway": "Appliquer {mhz} MHz quand même",
+      "putBack": "Rien n'est resté appliqué : chaque nœud est comme avant.",
+      "owedWhy": "{node} reste à remettre : {why}",
+      "stopTrying": "Arrêter d'essayer"
+    },
+    "measuring": "Une mesure est en cours sur ce nœud : annulez-la d'abord."
   },
   "nodeGpu": {
     "heading": "GPU",

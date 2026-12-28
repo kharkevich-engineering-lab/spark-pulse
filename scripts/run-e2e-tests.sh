@@ -173,6 +173,7 @@ else
     SPARK_PULSE_CONTROL_AGENT=$control_agent \
     SPARK_PULSE_DATABASE_URL=sqlite:///$e2e_home/spark-pulse.db \
     SPARK_PULSE_SIM_PROFILE=$sim_profile SPARK_PULSE_SIM_FLEET=$sim_fleet \
+    SPARK_PULSE_SIM_TIME_SCALE=0.05 \
     $python -m uvicorn spark_pulse.app:app --host 127.0.0.1 --port $port --workers 1 \
     >/tmp/spark-pulse-e2e-backend.log 2>&1 &
   set backend_pid $last_pid

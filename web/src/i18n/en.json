@@ -2145,7 +2145,48 @@
     "notApplied": "Set to {mhz} MHz, but not applied since the last start",
     "applyAgain": "Apply again",
     "reset": "Reset the clocks",
-    "resetNote": "Clears any limit, one set by hand included."
+    "resetNote": "Clears any limit, one set by hand included.",
+    "trial": {
+      "noLimit": "no limit",
+      "running": "Measuring {run}: step {step} of {total}",
+      "realUsers": "Real users of this run will notice.",
+      "cancel": "Cancel and put it back",
+      "runLabel": "Run to measure",
+      "start": "Measure {mhz} MHz against now (about {minutes} min)",
+      "noRun": "Measuring needs a chat run already serving on this node. Nothing is started for you.",
+      "speed": {
+        "change": "speed {percent}% (between {low}% and {high}%)"
+      },
+      "temperature": {
+        "change": "{delta} °C"
+      },
+      "power": {
+        "change": "{percent}% power"
+      },
+      "verdict": "At {mhz} MHz on {nodes}: {parts}.",
+      "noDifference": "No measurable difference in speed at {mhz} MHz on {nodes}; a change of {detectable}% would have shown.",
+      "keep": "Keep {mhz} MHz",
+      "undo": "Undo",
+      "undone": "Put back to: {before}.",
+      "compare": "Compare the legs",
+      "ended": {
+        "cancelled": "Cancelled.",
+        "error": "It failed.",
+        "interrupted": "The control plane stopped while it measured."
+      },
+      "restored": "The setting was put back as it was.",
+      "notRestored": "A node could not be put back yet; it is tried again until it is, for up to a day.",
+      "everyNode": "Changes {nodes}, all of them.",
+      "traffic": "Too much other traffic to tell.",
+      "unknown": "No answer: a measurement is missing.",
+      "trafficUnchecked": "Other traffic on the engine could not be checked.",
+      "indicative": "(indicative: the GPU needs longer to settle)",
+      "applyAnyway": "Apply {mhz} MHz anyway",
+      "putBack": "Nothing was left on: every node is as it was.",
+      "owedWhy": "{node} is still to be put back: {why}",
+      "stopTrying": "Stop trying"
+    },
+    "measuring": "A measurement is running on this node: cancel it first."
   },
   "nodeGpu": {
     "heading": "GPU",

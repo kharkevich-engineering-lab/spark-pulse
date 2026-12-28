@@ -47,6 +47,7 @@ Every simulated node has a connected agent (`spark_pulse/mock/sim_agents.py`). I
 
 - `SPARK_PULSE_SIM_AGENTS=0` turns them off. That is the pytest default; a test of them sets it to `1`.
 - `SIMULATION_MODE=1` refuses to start on a PostgreSQL `database_url`, because the simulated agents would take certificates from that cluster's CA. `SPARK_PULSE_SIM_ALLOW_DATABASE=1` lets a job with a throwaway server of its own (CI, `tests/integration`) through.
+- `SPARK_PULSE_SIM_TIME_SCALE=0.05` runs the simulation's clock fast for what has waits in it (a before-and-after measurement's settles and legs, the engine gauge's sampling). The end-to-end suite sets it, so a nine-leg measurement takes seconds.
 
 ## Test
 
