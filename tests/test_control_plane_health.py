@@ -25,6 +25,11 @@ def clean_root_logger():
     root = logging.getLogger()
     before = (list(root.handlers), root.level)
     quiet = {n: logging.getLogger(n).level for n in logging_setup.QUIET_LOGGERS}
+    # An app an earlier test started left our handler here, bound to that test's
+    # stderr: without it, configure_logging installs one on this test's.
+    root.handlers[:] = [
+        h for h in root.handlers if not getattr(h, logging_setup._HANDLER_MARK, False)
+    ]
     yield root
     root.handlers[:] = before[0]
     root.setLevel(before[1])
