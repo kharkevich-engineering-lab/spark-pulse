@@ -25,6 +25,13 @@ uv tool install spark-pulse
 spark-pulse install --user`;
 const simulate = "SIMULATION_MODE=1 uvx spark-pulse start";
 
+// Measured, not estimated: docs/guide/nodes.md#what-it-uses has the method.
+const footprint = [
+  ["6 MB", "of memory for the agent on each machine"],
+  ["70 MB", "with system monitoring and repairs included, of a Spark's 128 GB"],
+  ["Under 1%", "of one CPU core, on average"],
+];
+
 const things = [
   ["Many kinds of models", "Chat, embeddings, images, video, speech and music, on vLLM, SGLang, llama.cpp, TensorRT-LLM and more."],
   ["One machine or several", "Add machines from the browser and mix Sparks, PCs and Macs. A model too big for one Spark can run across two."],
@@ -169,6 +176,25 @@ const things = [
             </li>
           ))}
         </ul>
+      </section>
+
+      <section class="wrap section" aria-labelledby="light">
+        <h2 id="light">Memory is for the model</h2>
+        <p class="lead-in">
+          What runs on each machine is a small program written in Rust, so nearly all of the memory is left for your models.
+        </p>
+        <dl class="figures">
+          {footprint.map(([figure, text]) => (
+            <div>
+              <dt>{text}</dt>
+              <dd>{figure}</dd>
+            </div>
+          ))}
+        </dl>
+        <p class="note">
+          Measured on two DGX Sparks with models loaded. The web app runs on one machine only and uses about 0.5 GB there.{" "}
+          <a href={`${docs}/guide/nodes/#what-it-uses`}>How it was measured</a>
+        </p>
       </section>
 
       <section class="wrap section" aria-labelledby="where">

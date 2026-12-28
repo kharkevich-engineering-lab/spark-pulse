@@ -18,6 +18,27 @@ A node is a record: a name, an address, whether it is the control node, the SSH 
 
 The control plane gives every node an id of its own. It does not use a host name or `/etc/machine-id`, because DGX Sparks can ship the same machine id and a rename must not change who a node is.
 
+## What it uses
+
+On a machine that runs models, memory is what you are short of. The agent and the helper are small Rust programs for that reason: no Python and no database on a joined node.
+
+| Running on every node | Memory | Highest seen |
+|---|---|---|
+| The agent | 6 MB | 13 MB |
+| The GPU sensor | 22 MB | 22 MB |
+| The helper, its three services together | 42 MB | 47 MB |
+| **Together** | **70 MB** | **83 MB** |
+
+That is less than 0.1% of a Spark's 128 GB. Together they used about 0.4% of one CPU core on average. The helper is optional: see [the privileged helper](#the-privileged-helper).
+
+**The control plane is separate.** The web app and API are Python and use about 0.5 GB (0.66 GB at the highest), on the one machine that runs them. To keep a GPU machine free of that, run it elsewhere: see [Topologies](topologies.md).
+
+How it was measured: version 2.16.2 on two DGX Sparks with models loaded, about six hours after the services started. The figures are resident memory (`VmRSS`, and `VmHWM` for the highest) from the node with the higher total; the highest column adds each process's own peak, so it is an upper bound. File cache, which Linux gives back when a model needs it, is not counted. PCs and Macs have not been measured. To check your own node:
+
+```bash
+ps -eo rss,args | grep '[s]park-pulse-'
+```
+
 ## Add a node
 
 [Joining a node](joining.md) has both ways in: from the browser over SSH, or with one command on the node. Typing an address always works. Discovery only suggests peers it saw over mDNS.
