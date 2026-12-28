@@ -74,7 +74,7 @@ Under the clock-limit card, **Measure 2,200 MHz against now** benchmarks a chat 
 
 Free memory has a shape as well as a size. On unified memory, the GPU maps weights with large pages, and a large page needs a physically contiguous block. **Contiguous free** on a node's page is how much of the free memory is in blocks of 2 MiB or more, and the largest block. A card with memory of its own shows nothing there.
 
-The pre-flight's **Memory shape** line warns, and never blocks, when less than half of at least 1 GiB of free memory is in such blocks. The kernel's page cache is not counted as free here, so the figure is usually far below what `free` reports. With no engine on the node, dropping the cache and compacting memory moves it:
+The pre-flight's **Memory shape** line warns, and never blocks, when less than half of at least 1 GiB of free memory is in such blocks. It also reads the kernel's zone `Normal` on its own, where the GPU driver's allocations come from, so large blocks in another zone cannot hide it: when practically none of at least 1 GiB free there is in blocks of 1 MiB or more, it says the engine may not start at all (the driver fails with `CUDA_ERROR_OUT_OF_MEMORY` while building its context, though memory is free). That threshold is not measured beyond two failures, so it warns and does not block. The kernel's page cache is not counted as free here, so the figure is usually far below what `free` reports. With no engine on the node, dropping the cache and compacting memory moves it:
 
 ```bash
 sudo sh -c 'sync; echo 3 > /proc/sys/vm/drop_caches; echo 1 > /proc/sys/vm/compact_memory'
