@@ -3,7 +3,7 @@
 import { describe, expect, it } from "vitest";
 import { render, screen } from "@testing-library/react";
 import NodePressure, { mergeSignals, pressureSeries } from "@/components/nodes/NodePressure";
-import { translatorFor } from "@/lib/i18n";
+import { translatorFor } from "@/tests/translator";
 import type { NodeSignalSample, NodeSignalsWindow } from "@/lib/types";
 
 const T = translatorFor("en").t;
@@ -163,5 +163,57 @@ describe("NodePressure", () => {
       "Compaction time is not measured: it would not attach",
     );
     expect(screen.getByTestId("node-stalls-degraded")).toHaveTextContent("Stall probe degraded: threshold refused");
+  });
+
+  it("says what the node's memory guard is doing, and stays quiet while it starts", () => {
+    const guard = (over: Partial<NonNullable<NodeSignalsWindow["memory_guard"]>>) =>
+      win({ memory_guard: { mode: "warn", state: "watching", reason: null, locked: true, age_seconds: 2, last_known: false, ...over } });
+    const { rerender } = render(<NodePressure window={guard({})} />);
+    expect(screen.getByTestId("node-memory-guard")).toHaveTextContent("Memory guard: watching this node.");
+    rerender(<NodePressure window={guard({ locked: false })} />);
+    expect(screen.getByTestId("node-memory-guard")).toHaveTextContent("not locked");
+    rerender(<NodePressure window={guard({ state: "warning" })} />);
+    expect(screen.getByTestId("node-memory-guard")).toHaveTextContent("Memory is short on this node now.");
+    expect(screen.getByTestId("node-memory-guard").className).toContain("text-warn");
+    rerender(<NodePressure window={guard({ state: "off", mode: "off" })} />);
+    expect(screen.getByTestId("node-memory-guard")).toHaveTextContent("off on this node");
+    rerender(<NodePressure window={guard({ state: "unsupported", reason: "no PSI" })} />);
+    expect(screen.getByTestId("node-memory-guard")).toHaveTextContent("cannot watch this node: no PSI");
+    rerender(<NodePressure window={guard({ state: "unsupported", reason: null })} />);
+    expect(screen.getByTestId("node-memory-guard")).toHaveTextContent("The node's agent did not answer.");
+    rerender(<NodePressure window={guard({ state: "starting" })} />);
+    expect(screen.queryByTestId("node-memory-guard")).toBeNull();
+    rerender(<NodePressure window={guard({ state: "agent_old", mode: null })} />);
+    expect(screen.getByTestId("node-memory-guard")).toHaveTextContent("too old to have it");
+    rerender(<NodePressure window={guard({ state: "not_running", reason: "started none" })} />);
+    expect(screen.getByTestId("node-memory-guard")).toHaveTextContent("is not running: started none");
+    expect(screen.getByTestId("node-memory-guard")).not.toHaveTextContent("too old");
+    // A refused mode is shown with the node's own words.
+    rerender(<NodePressure window={guard({ reason: "The node did not take the mode 'stop': no" })} />);
+    expect(screen.getByTestId("node-memory-guard")).toHaveTextContent("did not take the mode 'stop': no");
+    // Warns counted since, and records the guard had to drop.
+    rerender(
+      <NodePressure
+        window={guard({
+          more_warns: 3,
+          last_warn_ms: 1_700_000_000_000,
+          dropped: { samples: 1, verdicts: 2, events: 0 },
+        })}
+      />,
+    );
+    expect(screen.getByTestId("node-memory-guard")).toHaveTextContent("3 more since, the last at");
+    expect(screen.getByTestId("node-memory-guard")).toHaveTextContent("dropped 3 records");
+    rerender(<NodePressure window={guard({ more_warns: 0, dropped: { samples: 0, verdicts: 0, events: 0 } })} />);
+    expect(screen.getByTestId("node-memory-guard")).not.toHaveTextContent("more since");
+    rerender(<NodePressure window={guard({ state: "stalled", reason: "the guard's thread has not run for 12 s" })} />);
+    expect(screen.getByTestId("node-memory-guard")).toHaveTextContent("stopped running: the guard's thread has not run for 12 s");
+    // A node that cannot be asked shows its last word and its age, never a bare state.
+    rerender(<NodePressure window={guard({ last_known: true, age_seconds: 600 })} />);
+    expect(screen.getByTestId("node-memory-guard")).toHaveTextContent("Last known 10 min ago");
+    rerender(<NodePressure window={guard({ state: "warning", last_known: true, age_seconds: 30 })} />);
+    expect(screen.getByTestId("node-memory-guard").className).not.toContain("text-warn");
+    // A node not asked yet says nothing.
+    rerender(<NodePressure window={win()} />);
+    expect(screen.queryByTestId("node-memory-guard")).toBeNull();
   });
 });

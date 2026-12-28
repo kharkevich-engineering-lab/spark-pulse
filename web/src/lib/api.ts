@@ -1,18 +1,8 @@
-import type { RecipeSummary, RecipeDetail, Deployment, MemoryResponse, CacheResponse, CacheCleanResponse, Settings, SecretsResponse, ModSummary, ModDetail, RecipeCustomization, CustomRecipeInfo, CustomModInfo, ModFileMap, BenchmarkResult, OciRegistry, OciRegistryUpdate, OciCollection, OciCollectionState, OciCollectionApplyResult, OciRecipeMeta, OciAutoUpdateSettings, EngineListResponse, EngineDetail, EngineIndexRefreshResult, RenderRequest, RenderResult, ModelEntry, ModelSource, ModelDownloadJob, ModelSyncResult, ModelPresence, ModelDeleteResult, ImageEntry, ImagePullJob, ImageSyncResult, ImagePresence, ImageDeleteResult, DeployPlan, DeployPlanRequest, KubernetesPlan, KubernetesPlanRequest, PreflightReport, EngineMetricsWindow, NodeSignalsWindow, UsageHistory, NodeEventsWindow, NodeHealth, DoctorHistoryWindow, NodeHelper, ScheduledDeploy } from "@/lib/types";
+import type { RecipeSummary, RecipeDetail, Deployment, MemoryResponse, CacheResponse, CacheCleanResponse, Settings, SecretsResponse, ModSummary, ModDetail, RecipeCustomization, CustomRecipeInfo, CustomModInfo, ModFileMap, BenchmarkResult, BenchmarkComparison, OciRegistry, OciRegistryUpdate, OciCollection, OciCollectionState, OciCollectionApplyResult, OciRecipeMeta, OciAutoUpdateSettings, EngineListResponse, EngineIndexRefreshResult, ModelEntry, ModelSource, ModelDownloadJob, ModelSyncResult, ModelPresence, ModelDeleteResult, ImageEntry, ImagePullJob, ImageSyncResult, ImagePresence, ImageDeleteResult, DeployPlan, DeployPlanRequest, KubernetesPlan, KubernetesPlanRequest, PreflightReport, EngineMetricsWindow, NodeSignalsWindow, UsageHistory, NodeEventsWindow, NodeHealth, DoctorHistoryWindow, NodeHelper, ScheduledDeploy, GpuClockLimit, SettingTrial, TrialRun } from "@/lib/types";
 
 import type { DeploymentEventPage } from "@/lib/operations";
 
 const API = "/api";
-
-// ── CSRF token ───────────────────────────────────────────────────────────────
-
-let csrfToken: string | null = null;
-
-/** Read CSRF token from a meta tag. Call early (e.g. in app bootstrap). */
-export function initCsrfToken(): void {
-  const el = document.querySelector<HTMLMetaElement>('meta[name="csrf-token"]');
-  csrfToken = el?.content ?? null;
-}
 
 /** An API error that keeps the parsed body around.
  *
@@ -52,11 +42,6 @@ function detailMessage(payload: unknown): string | null {
 
 async function json<T>(path: string, init?: RequestInit): Promise<T> {
   const headers: Record<string, string> = { "Content-Type": "application/json", ...((init?.headers as Record<string, string>) || {}) };
-  // Attach CSRF token on state-changing requests
-  const method = (init?.method || "GET").toUpperCase();
-  if ((method === "POST" || method === "PUT" || method === "DELETE" || method === "PATCH") && csrfToken) {
-    headers["X-CSRF-Token"] = csrfToken;
-  }
   const res = await fetch(`${API}${path}`, { headers, credentials: "include", ...init });
   if (res.status === 401) {
     // Redirect to login on any 401 (cookie-based auth — no token to check)
@@ -84,7 +69,7 @@ export async function fetchRecipe(id: string): Promise<RecipeDetail> { return js
 // ── Deployments ─────────────────────────────────────────────────────────────
 
 export async function fetchDeployments(signal?: AbortSignal): Promise<Deployment[]> { return json<Deployment[]>("/deployments", { signal }); }
-export async function createDeployment(body: { recipe_id: string; name: string; params: Record<string, unknown>; nodes?: string[]; engine?: string; variant?: string; model?: string; extra_args?: string[]; allow_missing_model?: boolean; skip_preflight?: boolean }): Promise<Deployment> { return json<Deployment>("/deployments", { method: "POST", body: JSON.stringify(body) }); }
+export async function createDeployment(body: { recipe_id: string; name: string; params: Record<string, unknown>; nodes?: string[]; engine?: string; variant?: string; model?: string; extra_args?: string[]; allow_missing_model?: boolean; skip_preflight?: boolean; skip_memory_fit?: boolean }): Promise<Deployment> { return json<Deployment>("/deployments", { method: "POST", body: JSON.stringify(body) }); }
 /** Dry run: resolve engine, image, model and the rendered command without deploying. */
 export async function planDeployment(body: DeployPlanRequest): Promise<DeployPlan> { return json<DeployPlan>("/deployments/plan", { method: "POST", body: JSON.stringify(body) }); }
 /** The same run as Kubernetes manifests (#164): a dry run, nothing applied. */
@@ -96,7 +81,10 @@ export async function fetchDeployment(id: string): Promise<Deployment> { return 
 /** Check every node the deployment would touch. Takes the plan's own body. */
 export async function runPreflight(body: DeployPlanRequest): Promise<PreflightReport> { return json<PreflightReport>("/preflight/run", { method: "POST", body: JSON.stringify(body) }); }
 
+/** Stops a live run. One that has already ended is left as it is, so a retry cannot clear its history. */
 export async function stopDeployment(id: string): Promise<void> { await json(`/deployments/${id}`, { method: "DELETE" }); }
+/** Clears a run's record, stopping its containers first when it is still live. */
+export async function removeDeployment(id: string): Promise<void> { await json(`/deployments/${id}?remove=true`, { method: "DELETE" }); }
 
 // ── Deployments waiting on a model download ─────────────────────────────────
 
@@ -107,14 +95,13 @@ export async function fetchScheduledDeploys(activeOnly = false): Promise<Schedul
 /** Start the model download and record this deployment to run when it lands.
  *  Takes the same body as `createDeployment` — the one that just came back
  *  with a missing model — so nothing has to be reassembled. */
-export async function scheduleDeploy(body: { recipe_id: string; name: string; params: Record<string, unknown>; nodes?: string[]; engine?: string; variant?: string; model?: string; extra_args?: string[] }): Promise<ScheduledDeploy> {
+export async function scheduleDeploy(body: { recipe_id: string; name: string; params: Record<string, unknown>; nodes?: string[]; engine?: string; variant?: string; model?: string; extra_args?: string[]; skip_memory_fit?: boolean }): Promise<ScheduledDeploy> {
   return json<ScheduledDeploy>("/scheduled-deploys", { method: "POST", body: JSON.stringify(body) });
 }
 /** Call it off. The download goes too unless `keepDownload` says otherwise. */
 export async function cancelScheduledDeploy(id: string, keepDownload = false): Promise<ScheduledDeploy> {
   return json<ScheduledDeploy>(`/scheduled-deploys/${id}?cancel_download=${keepDownload ? "false" : "true"}`, { method: "DELETE" });
 }
-export async function fetchLogs(id: string, n = 200): Promise<{ logs: string }> { return json(`/deployments/${id}/logs?lines=${n}`); }
 /** GPU use, temperature, power and memory for the last `window` seconds, of
  *  every node or of `nodeId`; with `since`, only the readings newer than that. */
 export async function fetchUsageHistory(window = 3600, nodeId?: string, since?: number): Promise<UsageHistory> {
@@ -252,23 +239,14 @@ export function connectLogStream(deploymentId: string, onMessage: (event: string
   es.addEventListener("log", (e: MessageEvent) => { const d = parse(e.data); if (d !== null) onMessage("log", d); });
   es.addEventListener("status", (e: MessageEvent) => { const d = parse(e.data); if (d !== null) onMessage("status", d); });
   es.addEventListener("error", (e: MessageEvent) => { const d = parse(e.data); if (d !== null) onMessage("error", d); });
+  // More was written between two polls than one read holds: lines are missing here.
+  es.addEventListener("gap", (e: MessageEvent) => onMessage("gap", parse(e.data) ?? {}));
   // The server has said there will be nothing more. Closing here is not
   // tidiness: `EventSource` reconnects by itself whenever the connection ends,
   // and the reconnected stream replays the log from the top — which appended
   // the same lines again every few seconds, for ever, on any deployment that
   // had stopped.
   es.addEventListener("end", () => { es.close(); onMessage("end", {}); });
-  return () => es.close();
-}
-
-export function connectMetricsStream(onMessage: (event: string, data: unknown) => void): () => void {
-  const es = new EventSource("/sse/metrics");
-  const parse = (raw: string) => {
-    try { return JSON.parse(raw); }
-    catch { return null; }
-  };
-  es.addEventListener("metrics", (e: MessageEvent) => { const d = parse(e.data); if (d !== null) onMessage("metrics", d); });
-  es.addEventListener("error", (e: MessageEvent) => { const d = parse(e.data); if (d !== null) onMessage("error", d); });
   return () => es.close();
 }
 
@@ -292,22 +270,6 @@ export async function saveCustomRecipe(recipeId: string, yamlContent: string): P
 
 export async function deleteCustomRecipe(recipeId: string): Promise<{ deleted: boolean }> {
   return json<{ deleted: boolean }>(`/custom-files/recipes/${recipeId}`, { method: "DELETE" });
-}
-
-export async function uploadCustomRecipe(file: File): Promise<{ id: string; name: string }> {
-  const formData = new FormData();
-  formData.append("file", file);
-  const headers: Record<string, string> = {};
-  if (csrfToken) headers["X-CSRF-Token"] = csrfToken;
-  const res = await fetch(`${API}/custom-files/recipes/upload`, {
-    headers,
-    body: formData,
-    method: "POST",
-    credentials: "include",
-  });
-  if (res.status === 401) { window.location.href = "/login"; throw new Error("Unauthorized"); }
-  if (!res.ok) throw new Error(`API ${res.status}: ${await res.text()}`);
-  return res.json();
 }
 
 export async function listCustomMods(): Promise<CustomModInfo[]> {
@@ -336,31 +298,20 @@ export async function fetchBenchmarks(signal?: AbortSignal): Promise<BenchmarkRe
   return json<BenchmarkResult[]>("/benchmarks", { signal });
 }
 
-export async function fetchBenchmark(id: string): Promise<BenchmarkResult> {
-  return json<BenchmarkResult>(`/benchmarks/${id}`);
-}
-
 /** Remove one result for good. Refused with a 409 while the run is still going. */
 export async function deleteBenchmark(id: string): Promise<void> {
   await json(`/benchmarks/${encodeURIComponent(id)}`, { method: "DELETE" });
 }
 
-export async function fetchLatestByRecipe(signal?: AbortSignal): Promise<Record<string, BenchmarkResult>> {
-  return json<Record<string, BenchmarkResult>>("/benchmarks/latest-by-recipe", { signal });
+export async function fetchBenchmark(id: string, signal?: AbortSignal): Promise<BenchmarkResult> {
+  return json<BenchmarkResult>(`/benchmarks/${encodeURIComponent(id)}`, { signal });
 }
 
-export async function compareRuns(runIds: string[]): Promise<{
-  runs: Record<string, BenchmarkResult>;
-  comparison: Record<string, any>;
-  run_ids: string[];
-}> {
-  return json<{
-    runs: Record<string, BenchmarkResult>;
-    comparison: Record<string, any>;
-    run_ids: string[];
-  }>("/benchmarks/compare", {
+export async function compareRuns(runIds: string[], baseId?: string, signal?: AbortSignal): Promise<BenchmarkComparison> {
+  return json<BenchmarkComparison>("/benchmarks/compare", {
     method: "POST",
-    body: JSON.stringify({ run_ids: runIds }),
+    body: JSON.stringify({ run_ids: runIds, base_id: baseId }),
+    signal,
   });
 }
 
@@ -423,10 +374,6 @@ export async function fetchOciMeta(signal?: AbortSignal): Promise<OciRecipeMeta[
   return json<OciRecipeMeta[]>("/oci/recipes/meta", { signal });
 }
 
-export async function fetchOciMetaByName(name: string): Promise<OciRecipeMeta> {
-  return json<OciRecipeMeta>(`/oci/recipes/meta/${encodeURIComponent(name)}`);
-}
-
 export async function fetchOciAutoUpdateSettings(signal?: AbortSignal): Promise<OciAutoUpdateSettings> {
   return json<OciAutoUpdateSettings>("/oci/auto-update/settings", { signal });
 }
@@ -448,24 +395,8 @@ export async function uninstallOciRecipe(recipeName: string): Promise<{ success:
   });
 }
 
-export async function clearOciCache(key?: string): Promise<{ cleared: number }> {
-  return json<{ cleared: number }>("/oci/cache/clear", {
-    method: "POST",
-    body: JSON.stringify(key ? { key } : {}),
-  });
-}
-
-export async function startOciBackgroundUpdater(): Promise<{ started: boolean }> {
-  return json<{ started: boolean }>("/oci/background/start", { method: "POST" });
-}
-
-export async function stopOciBackgroundUpdater(): Promise<{ stopped: boolean }> {
-  return json<{ stopped: boolean }>("/oci/background/stop", { method: "POST" });
-}
-
 export async function runBenchmark(body: {
   deployment_id: string;
-  baseline_id?: string;
   recipe_id?: string;
   recipe_name?: string;
   params?: Record<string, unknown>;
@@ -524,25 +455,15 @@ export async function runDiscovery(): Promise<DiscoveryResponse> {
   return json<DiscoveryResponse>("/discovery", { method: "POST" });
 }
 
-export async function getValidation(): Promise<ValidationResult> {
-  return json<ValidationResult>("/discovery/validation");
-}
-
 // ── Engines ─────────────────────────────────────────────────────────────────
 
 export async function fetchEngines(signal?: AbortSignal): Promise<EngineListResponse> { return json<EngineListResponse>("/engines", { signal }); }
-export async function fetchEngine(engine: string, variant = "default"): Promise<EngineDetail> { return json<EngineDetail>(`/engines/${engine}/${variant}`); }
 export async function refreshEngines(): Promise<EngineIndexRefreshResult> { return json<EngineIndexRefreshResult>("/engines/refresh", { method: "POST" }); }
-export async function renderLaunch(body: RenderRequest): Promise<RenderResult> { return json<RenderResult>("/engines/render", { method: "POST", body: JSON.stringify(body) }); }
 
 // ── Models ───────────────────────────────────────────────────────────────────
 
 export async function fetchModels(signal?: AbortSignal): Promise<ModelEntry[]> {
   return (await json<{ models: ModelEntry[] }>("/models", { signal })).models;
-}
-
-export async function fetchModel(id: string): Promise<ModelEntry> {
-  return json<ModelEntry>(`/models/${id}`);
 }
 
 export async function fetchModelSources(signal?: AbortSignal): Promise<ModelSource[]> {
@@ -559,10 +480,6 @@ export async function startModelDownload(body: { model: string; source?: string;
 
 export async function fetchModelDownloads(): Promise<ModelDownloadJob[]> {
   return (await json<{ jobs: ModelDownloadJob[] }>("/models/downloads")).jobs;
-}
-
-export async function fetchModelDownload(jobId: string): Promise<ModelDownloadJob> {
-  return json<ModelDownloadJob>(`/models/downloads/${jobId}`);
 }
 
 export async function cancelModelDownload(jobId: string): Promise<ModelDownloadJob> {
@@ -614,10 +531,6 @@ export async function startImagePull(ref: string): Promise<ImagePullJob> {
 
 export async function fetchImagePulls(): Promise<ImagePullJob[]> {
   return (await json<{ jobs: ImagePullJob[] }>("/images/pulls")).jobs;
-}
-
-export async function fetchImagePull(jobId: string): Promise<ImagePullJob> {
-  return json<ImagePullJob>(`/images/pulls/${jobId}`);
 }
 
 export async function cancelImagePull(jobId: string): Promise<ImagePullJob> {
@@ -765,6 +678,58 @@ export async function installNodeHelper(id: string, body: InstallHelperRequest):
 /** How much of a Mac's memory its GPU may keep, in MB; 0 is macOS's own choice. */
 export async function setGpuWiredLimit(id: string, limitMb: number): Promise<{ limit_mb: number }> {
   return json(`/nodes/${encodeURIComponent(id)}/gpu-wired-limit`, { method: "POST", body: JSON.stringify({ limit_mb: limitMb }) });
+}
+
+/** The graphics clock limit a node holds, and what it can be set to. */
+export async function fetchGpuClockLimit(id: string, signal?: AbortSignal): Promise<GpuClockLimit> {
+  return json<GpuClockLimit>(`/nodes/${encodeURIComponent(id)}/gpu-clock-limit`, { signal });
+}
+
+/** Limit a GB10's graphics clock in MHz, or take the limit away with 0. */
+export async function setGpuClockLimit(id: string, maxMhz: number): Promise<GpuClockLimit> {
+  return json<GpuClockLimit>(`/nodes/${encodeURIComponent(id)}/gpu-clock-limit`, { method: "POST", body: JSON.stringify({ max_mhz: maxMhz }) });
+}
+
+// ── Measuring a node setting before and after ───────────────────────────────
+
+/** The chat runs serving on a node that a measurement can use, and its minutes. */
+export async function fetchTrialRuns(nodeId: string, signal?: AbortSignal): Promise<{ runs: TrialRun[] }> {
+  return json(`/trials/runs?node_id=${encodeURIComponent(nodeId)}`, { signal });
+}
+
+/** A node's measurements, newest first. */
+export async function fetchTrials(nodeId: string, signal?: AbortSignal): Promise<{ trials: SettingTrial[] }> {
+  return json(`/trials?node_id=${encodeURIComponent(nodeId)}`, { signal });
+}
+
+/** Measure a GPU clock limit of `value` MHz on a run that already serves. */
+export async function startSettingTrial(nodeId: string, deploymentId: string, value: number): Promise<SettingTrial> {
+  return json<SettingTrial>("/trials", { method: "POST", body: JSON.stringify({ node_id: nodeId, deployment_id: deploymentId, value }) });
+}
+
+/** Stop it now and put the setting back. */
+export async function cancelSettingTrial(id: string): Promise<SettingTrial> {
+  return json<SettingTrial>(`/trials/${encodeURIComponent(id)}/cancel`, { method: "POST" });
+}
+
+/** Stop trying to put a setting back; the note says what a node may still hold. */
+export async function stopRestoringSettingTrial(id: string): Promise<SettingTrial> {
+  return json<SettingTrial>(`/trials/${encodeURIComponent(id)}/stop-restoring`, { method: "POST" });
+}
+
+/** After a measurement that could not tell: set the tried value anyway. */
+export async function applySettingTrial(id: string): Promise<SettingTrial> {
+  return json<SettingTrial>(`/trials/${encodeURIComponent(id)}/apply`, { method: "POST" });
+}
+
+/** After it completed: record that the tried value stays. */
+export async function keepSettingTrial(id: string): Promise<SettingTrial> {
+  return json<SettingTrial>(`/trials/${encodeURIComponent(id)}/keep`, { method: "POST" });
+}
+
+/** After it completed: put each node back, where it still holds what the trial set. */
+export async function undoSettingTrial(id: string): Promise<SettingTrial> {
+  return json<SettingTrial>(`/trials/${encodeURIComponent(id)}/undo`, { method: "POST" });
 }
 
 // ── The ConnectX fabric ─────────────────────────────────────────────────────

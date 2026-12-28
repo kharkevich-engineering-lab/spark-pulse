@@ -13,6 +13,7 @@ from __future__ import annotations
 
 
 import functools
+import importlib.util
 import json
 import logging
 import math
@@ -37,6 +38,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.exc import IntegrityError
 
 from spark_pulse.db import Base, is_done, mark_done_within, session_scope
+from spark_pulse.tools import benchmark_figures
 
 logger = logging.getLogger(__name__)
 
@@ -375,7 +377,6 @@ def _purge_expired(data: list[dict]) -> list[dict]:
 
 def create_benchmark(
     deployment_id: str,
-    baseline_id: str | None = None,
     params: dict | None = None,
     recipe_id: str = "",
     recipe_name: str = "",
@@ -389,7 +390,6 @@ def create_benchmark(
         "deployment_id": deployment_id,
         "recipe_id": recipe_id,
         "recipe_name": recipe_name,
-        "baseline_id": baseline_id,
         "status": "running",
         "started_at": now,
         "completed_at": None,
@@ -502,11 +502,12 @@ def execute_benchmark(benchmark_id: str) -> None:
                 bench_results = driver(record, params)
             # Chat results never named their kind; the page sorts by it now.
             bench_results.setdefault("kind", kind)
-            # The engine the run is on, so the summary can tell one recipe's
-            # engines apart. Left out when the run's record does not say.
-            engine = str(deployment.get("engine") or "")
-            if engine:
-                bench_results.setdefault("engine", engine)
+            # What the run was: the engine and how many nodes, so a result can
+            # be told from the same recipe on another engine or another
+            # cluster size, and compared with its own kind. Left out when the
+            # run's record does not say.
+            for fact, value in benchmark_figures.run_facts(deployment).items():
+                bench_results.setdefault(fact, value)
             bench_results.update(_host_figures(host, bench_results, kind))
             bench_results["ready_seconds"] = _ready_seconds(deployment)
             outcome = {"status": "completed", "results": bench_results}
@@ -525,6 +526,8 @@ def execute_benchmark(benchmark_id: str) -> None:
         current.update(outcome)
         current["completed_at"] = datetime.now(timezone.utc).isoformat()
         current.pop("heartbeat_at", None)
+        # How far it was is of a running benchmark only.
+        current.pop("progress", None)
         _upsert_row(current)
         _cache_put(current)
 
@@ -549,6 +552,7 @@ def sweep_interrupted() -> int:
             current["completed_at"] = datetime.now(timezone.utc).isoformat()
             current["results"] = {"error": INTERRUPTED_REASON}
             current.pop("heartbeat_at", None)
+            current.pop("progress", None)
             _upsert_row(current)
             _cache_put(current)
             marked += 1
@@ -866,7 +870,33 @@ def _tokenizer_repo(model: str) -> str:
         return ""
 
 
-def _benchy_command(base_url: str, out_path: str, params: dict) -> list[str]:
+#: Engines that answer 400 to a streaming request carrying ``return_token_ids``.
+#: llama-benchy 0.4.0 (the latest) sets it on every request, to read the token
+#: ids off each chunk. These are told it is false: ``--extra-body`` is merged
+#: into the payload after that field is set, so it wins (client.py's
+#: ``_build_generation_payload``), and the value is parsed as JSON, so ``false``
+#: is the boolean the engine wants and ``False`` would be a string. The tool then
+#: counts a reply's tokens from the stream's own ``usage`` and spreads them over
+#: the chunk times, which gives the same speed to within a chunk; only the peak
+#: speed, which reads single tokens, is less exact.
+NO_TOKEN_IDS_ENGINES = ("sglang",)
+
+#: How often a running benchmark's progress file is read.
+PROGRESS_SECONDS = 2.0
+
+
+def _refuses_token_ids(engine: str | None) -> bool:
+    return any(str(engine or "").startswith(name) for name in NO_TOKEN_IDS_ENGINES)
+
+
+def _benchy_command(
+    base_url: str,
+    out_path: str,
+    params: dict,
+    *,
+    progress_path: str = "",
+    engine: str = "",
+) -> list[str]:
     """The ``llama-benchy`` invocation for one run.
 
     Invoked as ``python -m llama_benchy`` with this process's interpreter, not
@@ -918,7 +948,121 @@ def _benchy_command(base_url: str, out_path: str, params: dict) -> list[str]:
         tokenizer = str(params.get("tokenizer") or "").strip()
         if tokenizer:
             cmd += ["--tokenizer", tokenizer]
+    if progress_path:
+        cmd += ["--emit-progress", progress_path]
+    if _refuses_token_ids(engine):
+        cmd += ["--extra-body", "return_token_ids=false"]
     return cmd
+
+
+def _planned_requests(params: dict) -> int:
+    """How many measured requests a run of ``params`` sends: its progress total.
+
+    One batch of ``concurrency`` requests per run for each combination of
+    depth, prompt size and reply size; the warm-up run is not counted, since
+    the tool does not report it.
+    """
+
+    def _levels(key: str) -> list[int]:
+        value = params.get(key, BENCHY_DEFAULTS[key])
+        return [
+            int(v) for v in (value if isinstance(value, (list, tuple)) else [value])
+        ]
+
+    runs = int(params.get("runs", BENCHY_DEFAULTS["runs"]))
+    grid = len(_levels("depth")) * len(_levels("pp")) * len(_levels("tg"))
+    return grid * sum(_levels("concurrency")) * runs
+
+
+def _progress_events(path: str) -> list[dict]:
+    """The events llama-benchy has written so far; a half-written line is skipped."""
+    events: list[dict] = []
+    try:
+        with open(path, encoding="utf-8") as fh:
+            for line in fh:
+                try:
+                    event = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(event, dict):
+                    events.append(event)
+    except OSError:
+        pass
+    return events
+
+
+def _set_progress(benchmark_id: str, done: int, total: int) -> None:
+    """Say, on the record, how many of its requests have been answered."""
+    with _transaction():
+        record = _get_row(benchmark_id)
+        if record is None or record.get("status") not in ACTIVE_STATUSES:
+            return
+        if record.get("progress") == {"done": done, "total": total}:
+            return
+        record["progress"] = {"done": done, "total": total}
+        _upsert_row(record)
+        _cache_put(record)
+
+
+class _ProgressWatcher:
+    """Reads llama-benchy's progress file while it runs and keeps the record current."""
+
+    def __init__(self, benchmark_id: str, path: str, total: int) -> None:
+        self._id, self._path, self._total = benchmark_id, path, total
+        self._stop = threading.Event()
+        self._thread = threading.Thread(
+            target=self._run, name=f"benchmark-progress-{benchmark_id[:8]}", daemon=True
+        )
+
+    def _run(self) -> None:
+        while not self._stop.wait(PROGRESS_SECONDS):
+            try:
+                done = sum(
+                    1
+                    for e in _progress_events(self._path)
+                    if e.get("type") == "request_end"
+                )
+                _set_progress(self._id, done, self._total)
+            except Exception as exc:  # noqa: BLE001 — a missed reading is not a failure
+                logger.debug("benchmark %s progress failed: %s", self._id, exc)
+
+    def __enter__(self) -> "_ProgressWatcher":
+        self._thread.start()
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self._stop.set()
+        self._thread.join(timeout=5)
+
+
+_TOKEN_COUNTING = (
+    ("assuming 1 token per chunk", "chunks"),
+    ("using local tokenization", "tokenizer"),
+    ("using stream usage token count", "usage"),
+)
+
+
+def _token_counting(stdout: str) -> str:
+    """How the tool counted a reply's tokens, from the warning it printed once."""
+    for phrase, how in _TOKEN_COUNTING:
+        if phrase in stdout:
+            return how
+    return "token_ids"
+
+
+def _failure_reason(stdout: str, events: list[dict]) -> str:
+    """Why no request returned a reading, in the engine's own words.
+
+    The first request the tool reported as ended with an error; failing that
+    the first line it printed that names a refused or failed request.
+    """
+    for event in events:
+        if event.get("type") == "request_end" and event.get("error"):
+            return str(event["error"]).strip()[:500]
+    for line in stdout.splitlines():
+        if line.startswith(("HTTP ", "Error during run", "Warmup failed")):
+            return line.strip()[:500]
+    return "no request returned a reading"
 
 
 def _mean(entry: dict, key: str) -> float | None:
@@ -931,15 +1075,14 @@ def _mean(entry: dict, key: str) -> float | None:
 
 
 def _summarize_benchy(raw: dict) -> dict:
-    """Flatten a llama-benchy report into the fields the page and compare read.
+    """Flatten a llama-benchy report into what is stored: the per-test table.
 
-    ``throughput`` and ``prefill_speed`` are tokens/s averaged over the
-    generation tests (the context-prefill phases are excluded: they measure a
-    different thing). ``latency_ms`` is the tool's own API round-trip probe,
-    ``ttft_ms`` the mean time to first token, ``decode_latency_ms`` the
-    per-token cost implied by the generation rate. The per-test table is kept
-    under ``tests`` and the whole report under ``raw`` minus its time series,
-    which are large and only meaningful in the tool's own plots.
+    No headline is stored. The report measured a grid (users x prompt sizes),
+    and a mean over it is a number that belongs to no situation, so the figures
+    a reader sees are read off the table at a stated condition, every time it
+    is read (`benchmark_figures.headline`). The per-test table is kept under
+    ``tests`` and the whole report under ``raw`` minus its time series, which
+    are large and only meaningful in the tool's own plots.
     """
     tests = []
     for entry in raw.get("benchmarks") or []:
@@ -958,27 +1101,10 @@ def _summarize_benchy(raw: dict) -> dict:
                 "ttft_ms": _mean(entry, "e2e_ttft"),
             }
         )
-    generation = [t for t in tests if not t["prefill_phase"]] or tests
-
-    def _avg(key: str) -> float | None:
-        values = [t[key] for t in generation if isinstance(t.get(key), float)]
-        return round(sum(values) / len(values), 2) if values else None
-
-    throughput = _avg("tg_tps")
-    summary: dict[str, Any] = {
+    return {
         "tool": "llama-benchy",
         "tool_version": raw.get("version"),
         "model": raw.get("model"),
-        "throughput": throughput,
-        "prefill_speed": _avg("pp_tps"),
-        "peak_throughput": _avg("peak_tps"),
-        "ttft_ms": _avg("ttft_ms"),
-        "latency_ms": (
-            round(float(raw["latency_ms"]), 3)
-            if isinstance(raw.get("latency_ms"), (int, float))
-            else None
-        ),
-        "decode_latency_ms": round(1000.0 / throughput, 2) if throughput else None,
         "tests": tests,
         "raw": {
             **{k: v for k, v in raw.items() if k != "benchmarks"},
@@ -989,7 +1115,6 @@ def _summarize_benchy(raw: dict) -> dict:
             ],
         },
     }
-    return summary
 
 
 # ── Pictures and clips ───────────────────────────────────────────────────────
@@ -2560,8 +2685,23 @@ def _run_music(record: dict, params: dict) -> dict:
     }
 
 
-#: What an operator runs to get the tool, said everywhere it is missing.
-INSTALL_COMMAND = "pip install 'spark-pulse[benchmarking]'"
+def _install_command(prefix: str | None = None) -> str:
+    """What an operator runs to get the tool, said everywhere it is missing.
+
+    An install made by ``uv tool`` has no pip and is changed through uv, which
+    leaves its receipt in the environment. ``uv tool install`` replaces the
+    extras it had, so the PostgreSQL driver is named again when it is there.
+    Any other install names the interpreter running the control plane: a bare
+    ``pip`` is refused on DGX OS, and may belong to another Python than this one.
+    """
+    if (Path(prefix or sys.prefix) / "uv-receipt.toml").is_file():
+        postgres = importlib.util.find_spec("psycopg") is not None
+        extras = "benchmarking,postgres" if postgres else "benchmarking"
+        return f"uv tool install 'spark-pulse[{extras}]'"
+    return f"{sys.executable} -m pip install 'spark-pulse[benchmarking]'"
+
+
+INSTALL_COMMAND = _install_command()
 
 
 def tool_status() -> dict[str, Any]:
@@ -2582,6 +2722,74 @@ def tool_status() -> dict[str, Any]:
     return {"available": True, "reason": "", "install": INSTALL_COMMAND}
 
 
+#: How often a running tool is checked for a request to stop it.
+CANCEL_POLL_SECONDS = 2.0
+
+
+class BenchmarkCancelled(RuntimeError):
+    """A benchmark was asked to stop and did."""
+
+
+def cancel_benchmark(benchmark_id: str) -> bool:
+    """Ask a running benchmark to stop; ``True`` when there was one to ask.
+
+    The request is a field on the stored record, so it reaches a benchmark
+    another replica is running: that process reads it between polls and ends
+    the tool.
+    """
+    with _transaction():
+        record = _get_row(benchmark_id)
+        if record is None or record.get("status") not in ACTIVE_STATUSES:
+            return False
+        record["cancel_requested"] = True
+        _upsert_row(record)
+        _cache_put(record)
+    return True
+
+
+def _cancel_requested(benchmark_id: str) -> bool:
+    if not benchmark_id:
+        return False
+    try:
+        with _transaction():
+            record = _get_row(benchmark_id)
+    except Exception:  # noqa: BLE001 - an unreadable record is not a request
+        return False
+    return bool(record and record.get("cancel_requested"))
+
+
+def _run_tool(
+    cmd: list[str], timeout: int, benchmark_id: str
+) -> subprocess.CompletedProcess:
+    """Run the benchmark tool to its end, to ``timeout``, or until asked to stop.
+
+    ``subprocess.TimeoutExpired`` when it ran too long; ``BenchmarkCancelled``
+    after it was ended on request.
+    """
+    started = time.monotonic()
+    process = subprocess.Popen(  # noqa: S603 - a fixed argv of our own
+        cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
+    )
+    while True:
+        try:
+            out, err = process.communicate(timeout=CANCEL_POLL_SECONDS)
+            return subprocess.CompletedProcess(cmd, process.returncode, out, err)
+        except subprocess.TimeoutExpired:
+            pass
+        if time.monotonic() - started > timeout:
+            process.kill()
+            process.communicate()
+            raise subprocess.TimeoutExpired(cmd, timeout)
+        if _cancel_requested(benchmark_id):
+            process.terminate()
+            try:
+                process.communicate(timeout=10)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.communicate()
+            raise BenchmarkCancelled("the benchmark was cancelled")
+
+
 def _run_llama_benchy(record: dict, params: dict) -> dict:
     """Run llama-benchy against the deployment the record names, and summarise.
 
@@ -2597,8 +2805,7 @@ def _run_llama_benchy(record: dict, params: dict) -> dict:
         import llama_benchy  # noqa: F401,PLC0415
     except ImportError:
         raise RuntimeError(
-            "llama-benchy is not installed. Install it with: "
-            "pip install spark-pulse[benchmarking]"
+            f"llama-benchy is not installed. Install it with: {INSTALL_COMMAND}"
         ) from None
     from spark_pulse import tools  # noqa: PLC0415 — the switched package
 
@@ -2614,21 +2821,33 @@ def _run_llama_benchy(record: dict, params: dict) -> dict:
 
     fd, out_path = tempfile.mkstemp(prefix="spark-pulse-benchy-", suffix=".json")
     os.close(fd)
+    fd, progress_path = tempfile.mkstemp(prefix="spark-pulse-benchy-", suffix=".jsonl")
+    os.close(fd)
     try:
-        cmd = _benchy_command(base_url, out_path, run_params)
+        cmd = _benchy_command(
+            base_url,
+            out_path,
+            run_params,
+            progress_path=progress_path,
+            engine=str(deployment.get("engine") or ""),
+        )
         logger.info("Running benchmark: %s", " ".join(cmd))
         try:
-            done = subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-                timeout=int(params.get("timeout", BENCHY_DEFAULTS["timeout"])),
-                check=False,
-            )
+            with _ProgressWatcher(
+                str(record.get("benchmark_id") or ""),
+                progress_path,
+                _planned_requests(run_params),
+            ):
+                done = _run_tool(
+                    cmd,
+                    int(params.get("timeout", BENCHY_DEFAULTS["timeout"])),
+                    str(record.get("benchmark_id") or ""),
+                )
         except subprocess.TimeoutExpired as exc:
             raise RuntimeError(
                 f"llama-benchy did not finish within {exc.timeout:.0f}s"
             ) from exc
+        events = _progress_events(progress_path)
         if done.returncode != 0:
             # The tool reports a refused request on stdout and its libraries
             # warn on stderr, so the reason is the end of both, not of one.
@@ -2646,13 +2865,23 @@ def _run_llama_benchy(record: dict, params: dict) -> dict:
         except (OSError, ValueError) as exc:
             raise RuntimeError(f"llama-benchy wrote no readable result: {exc}") from exc
     finally:
-        try:
-            os.unlink(out_path)
-        except OSError:
-            pass
+        for path in (out_path, progress_path):
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
     if not isinstance(raw, dict):
         raise RuntimeError("llama-benchy result is not a JSON object")
-    return _summarize_benchy(raw)
+    summary = _summarize_benchy(raw)
+    if benchmark_figures.headline(summary, "chat") is None:
+        # The tool exits 0 when every request failed and writes a report whose
+        # figures are all empty. That is not a benchmark that completed.
+        raise RuntimeError(
+            "every request failed, so nothing was measured: "
+            + _failure_reason(done.stdout or "", events)
+        )
+    summary["token_counting"] = _token_counting(done.stdout or "")
+    return summary
 
 
 # ── Which driver measures which kind ─────────────────────────────────────────
@@ -2762,18 +2991,18 @@ def get_benchmarks_for_recipe(recipe_id: str) -> list[dict]:
 
 
 def get_recipe_latest(recipe_id: str) -> dict | None:
-    """Return the latest completed benchmark for a recipe, or None."""
+    """Return the latest benchmark of a recipe that measured something, or None."""
     with _bench_cache_lock:
         _ensure_cache_loaded()
         recipes = [b for b in _bench_cache.values() if b.get("recipe_id") == recipe_id]
         for b in sorted(recipes, key=lambda x: x.get("started_at", ""), reverse=True):
-            if b.get("status") == "completed" and b.get("results"):
+            if benchmark_figures.usable(b):
                 return b
         return None
 
 
 def latest_rows(benchmarks: Iterable[dict]) -> dict[str, dict]:
-    """The newest completed benchmark of each recipe on each engine.
+    """The newest benchmark that measured something, of each recipe on each engine.
 
     Keyed by recipe id for the newest of a recipe, as it always was, so a
     reader that looks a recipe up finds what it found before. A recipe that
@@ -2789,7 +3018,8 @@ def latest_rows(benchmarks: Iterable[dict]) -> dict[str, dict]:
     newest: dict[tuple[str, str], dict] = {}
     for b in benchmarks:
         rid = b.get("recipe_id")
-        if not rid or not b.get("results") or b.get("status") != "completed":
+        # One that measured nothing is not the newest result of its recipe.
+        if not rid or not benchmark_figures.usable(b):
             continue
         key = (rid, str(b["results"].get("engine") or ""))
         if key not in newest or b.get("started_at", "") > newest[key].get(
@@ -2835,100 +3065,56 @@ def mixed_kinds_reason(runs: Any) -> str | None:
     )
 
 
-def compare_runs(ids: list[str]) -> dict | None:
-    """Compare multiple benchmark runs against each other.
+def compare_runs(ids: list[str], base_id: str | None = None) -> dict | None:
+    """Compare benchmarks of one kind, figure by figure, against a base.
 
-    Returns a dict with all runs and their pairwise differences.
-    Returns None if any run is not found or has no results. Raises
-    ``ValueError`` when the runs measured different kinds.
+    Returns the runs (each with its view) and the comparison of
+    `benchmark_figures.compare`. Returns None if any run is not found. Raises
+    ``ValueError`` when the runs measured different kinds, when one of them is
+    still measuring, failed or measured nothing (it has no figures to set
+    beside), or when ``base_id`` is not one of them.
     """
     with _bench_cache_lock:
         _ensure_cache_loaded()
         runs: dict[str, dict] = {}
         for bid in ids:
             b = _bench_cache.get(bid)
-            if b is None or not b.get("results"):
+            if b is None:
                 return None
             runs[bid] = b
+        everything = list(_bench_cache.values())
 
     if len(runs) < 2:
         return None
+    return build_comparison(runs, everything, base_id)
+
+
+def build_comparison(
+    runs: dict[str, dict], everything: Iterable[dict], base_id: str | None = None
+) -> dict:
+    """The comparison of ``runs``, shared with the simulation twin."""
     reason = mixed_kinds_reason(runs.values())
     if reason:
         raise ValueError(reason)
-
-    # Build comparison matrix
-    comparison: dict[str, dict[str, Any]] = {}
-    all_metric_keys: set[str] = set()
-    for b in runs.values():
-        if b.get("results"):
-            all_metric_keys.update(b["results"].keys())
-
-    for metric in all_metric_keys:
-        if metric == "error":
-            continue
-        values: dict[str, dict] = {}
-        for bid, b in runs.items():
-            val = b.get("results", {}).get(metric)
-            if isinstance(val, (int, float)):
-                values[bid] = {
-                    "value": val,
-                    "recipe_name": b.get("recipe_name", ""),
-                    "started_at": b["started_at"],
-                }
-
-        # Add pairwise differences
-        if len(values) >= 2:
-            ids_list = list(values.keys())
-            differences: dict[str, dict[str, float]] = {}
-            for i in range(len(ids_list)):
-                for j in range(i + 1, len(ids_list)):
-                    a, b = ids_list[i], ids_list[j]
-                    v_a = values[a]["value"]
-                    v_b = values[b]["value"]
-                    if v_b != 0:
-                        diff_pct = ((v_a - v_b) / v_b) * 100
-                        differences[f"{a}_vs_{b}"] = {
-                            "difference_pct": round(diff_pct, 2),
-                        }
-            comparison[metric] = {"values": values, "differences": differences}
-
+    if base_id is not None and base_id not in runs:
+        raise ValueError(f"base_id {base_id} is not one of the benchmarks compared")
+    for rid, b in runs.items():
+        state = benchmark_figures.state_of(b)
+        if state == "measuring":
+            raise ValueError(
+                f"benchmark {rid} is still measuring, so there is nothing to "
+                "compare yet"
+            )
+        if state == "failed":
+            raise ValueError(f"benchmark {rid} failed, so there is nothing to compare")
+        if state == "nothing":
+            raise ValueError(
+                f"benchmark {rid} measured nothing, so there is nothing to compare"
+            )
+    viewed = {r["benchmark_id"]: r for r in benchmark_figures.present(everything)}
     return {
-        "runs": runs,
-        "comparison": comparison,
-        "run_ids": list(runs.keys()),
+        "runs": {rid: viewed[rid] for rid in runs},
+        "run_ids": list(runs),
+        "kind": benchmark_figures.kind_of(next(iter(runs.values())).get("results")),
+        **benchmark_figures.compare(runs, base_id),
     }
-
-
-def get_baseline_comparison(benchmark_id: str) -> dict | None:
-    """Given a benchmark ID, look up its baseline and compute difference."""
-    benchmark = get_benchmark(benchmark_id)
-    if not benchmark or not benchmark.get("baseline_id"):
-        return None
-
-    baseline = get_benchmark(benchmark["baseline_id"])
-    if not baseline or not baseline.get("results"):
-        return None
-
-    results = benchmark.get("results") or {}
-    baseline_results = baseline.get("results") or {}
-
-    comparison: dict[str, dict] = {}
-    for key in set(list(results.keys()) + list(baseline_results.keys())):
-        if key == "error":
-            continue
-        current_val = results.get(key)
-        baseline_val = baseline_results.get(key)
-        if (
-            isinstance(current_val, (int, float))
-            and isinstance(baseline_val, (int, float))
-            and baseline_val != 0
-        ):
-            diff_pct = ((current_val - baseline_val) / baseline_val) * 100
-            comparison[key] = {
-                "current": current_val,
-                "baseline": baseline_val,
-                "difference_pct": round(diff_pct, 2),
-            }
-
-    return comparison

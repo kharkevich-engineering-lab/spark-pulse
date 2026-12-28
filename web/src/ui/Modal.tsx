@@ -145,6 +145,7 @@ export function Modal({
       aria-labelledby={titleId}
     >
       {/* Backdrop — close on click outside */}
+      {/* eslint-disable-next-line jsx-a11y/click-events-have-key-events,jsx-a11y/no-static-element-interactions -- the backdrop is not a control; Escape closes the dialog */}
       <div className="absolute inset-0 bg-black/60 backdrop-blur-sm" onClick={onClose} />
 
       <div
@@ -230,11 +231,12 @@ export function ConfirmModal({
       const onTop = frameRef.current?.contains(openDialogs.at(-1) ?? null);
       if (e.key === "Enter" && onTop && !confirming && !ownsEnter(e.target)) {
         e.preventDefault();
-        handleConfirm();
+        void handleConfirm();
       }
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- handleConfirm is rebuilt every render from onConfirm and the state listed
   }, [open, confirming, onConfirm]);
 
   return (

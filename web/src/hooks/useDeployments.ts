@@ -97,14 +97,14 @@ export function useDeployments(): UseDeploymentsResult {
         return;
       }
       setEvents((prev) => [eventFromFrame(frame), ...prev].slice(0, EVENT_LIMIT));
-      if (REFETCH_ON.has(frame.type as string)) refetch();
+      if (REFETCH_ON.has(frame.type as string)) void refetch();
     },
     [refetch, publish],
   );
 
   // What changed while the tab was hidden sent its frames to nobody.
   const onResume = useCallback(() => {
-    refetch();
+    void refetch();
     publish(null);
   }, [refetch, publish]);
 

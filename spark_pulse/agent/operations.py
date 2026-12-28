@@ -29,6 +29,7 @@ import io
 import logging
 import os
 import tarfile
+import time
 from pathlib import Path
 from typing import Any, Callable, Iterable, Sequence
 
@@ -37,6 +38,10 @@ from spark_pulse.agent import codec
 from spark_pulse.agent.errors import NodeOperationError
 from spark_pulse.agent.hub import AgentHub
 from spark_pulse.tools.docker import ContainerInfo, ContainerMetadata, ExecResult
+from spark_pulse.tools.node_service import (
+    LIST_PROBE_TIMEOUT,
+    STATUS_PROBE_TIMEOUT,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -87,6 +92,15 @@ NODE_OPERATIONS: tuple[str, ...] = (
 )
 
 
+#: What an agent lists in ``NodeFacts.capabilities`` when it honours
+#: ``CompactMemory.skip_compaction``.
+CAP_COMPACT_MEMORY_SKIP = "compact_memory_skip"
+
+#: How long a call that needs to know what the agent lists waits for the facts
+#: of an agent that has only just connected.
+FACTS_WAIT_SECONDS = 3.0
+
+
 class NodeOperations:
     """Container operations on exactly one node, over its agent."""
 
@@ -97,6 +111,26 @@ class NodeOperations:
 
     def __repr__(self) -> str:  # pragma: no cover — diagnostics only
         return f"<NodeOperations {self.node_id}>"
+
+    async def _lists(self, capability: str) -> bool | None:
+        """Whether this node's connected agent says it has ``capability``;
+        ``None`` while it has not said anything yet.
+
+        A freshly connected agent has sent no facts, and no facts is not "an
+        agent that lists nothing": it is waited for briefly, and when it is still
+        not here the answer is unknown, never "update the agent". A node with no
+        connection is not judged here: the call itself says so."""
+        deadline = time.monotonic() + FACTS_WAIT_SECONDS
+        while True:
+            connection = self.hub.get(self.node_id)
+            if connection is None:
+                return True
+            facts = connection.facts
+            if getattr(connection, "facts_received", True):
+                return capability in list(getattr(facts, "capabilities", None) or [])
+            if time.monotonic() >= deadline:
+                return None
+            await asyncio.sleep(0.1)
 
     # ── The one place a result is unwrapped ──────────────────────────────
 
@@ -173,11 +207,15 @@ class NodeOperations:
         command = self.hub.new_command(stop_container=message)
         return (await self._call(command, "boolean")).value
 
-    async def get_container_status(self, name: str) -> dict[str, Any]:
+    async def get_container_status(
+        self, name: str, timeout: float = STATUS_PROBE_TIMEOUT
+    ) -> dict[str, Any]:
         command = self.hub.new_command(
             get_container_status=pb.GetContainerStatus(name=name)
         )
-        return codec.decode_container_status(await self._call(command, "status"))
+        return codec.decode_container_status(
+            await self._call(command, "status", timeout=timeout)
+        )
 
     async def exec_in_container(
         self,
@@ -270,7 +308,7 @@ class NodeOperations:
         command = self.hub.new_command(
             list_managed_containers=pb.ListManagedContainers(labels=labels or {})
         )
-        listing = await self._call(command, "containers")
+        listing = await self._call(command, "containers", timeout=LIST_PROBE_TIMEOUT)
         return [codec.decode_container_info(c) for c in listing.containers]
 
     async def get_container_by_deployment(
@@ -281,30 +319,30 @@ class NodeOperations:
                 deployment=deployment
             )
         )
-        ref = await self._call(command, "container")
+        ref = await self._call(command, "container", timeout=LIST_PROBE_TIMEOUT)
         return codec.decode_container_info(ref.container) if ref.found else None
 
     async def get_container_by_recipe(self, recipe: str) -> list[ContainerInfo]:
         command = self.hub.new_command(
             get_container_by_recipe=pb.GetContainerByRecipe(recipe=recipe)
         )
-        listing = await self._call(command, "containers")
+        listing = await self._call(command, "containers", timeout=LIST_PROBE_TIMEOUT)
         return [codec.decode_container_info(c) for c in listing.containers]
 
     # ── Images ───────────────────────────────────────────────────────────
 
     async def image_exists(self, ref: str) -> bool:
         command = self.hub.new_command(image_exists=pb.ImageExists(ref=ref))
-        return (await self._call(command, "boolean")).value
+        return (await self._call(command, "boolean", timeout=LIST_PROBE_TIMEOUT)).value
 
     async def image_info(self, ref: str) -> dict[str, Any] | None:
         command = self.hub.new_command(image_info=pb.ImageInfo(ref=ref))
-        found = await self._call(command, "image")
+        found = await self._call(command, "image", timeout=LIST_PROBE_TIMEOUT)
         return codec.decode_image_info(found.image) if found.found else None
 
     async def list_images(self) -> list[dict[str, Any]]:
         command = self.hub.new_command(list_images=pb.ListImages())
-        listing = await self._call(command, "images")
+        listing = await self._call(command, "images", timeout=LIST_PROBE_TIMEOUT)
         return [codec.decode_image_info(i) for i in listing.images]
 
     async def pull_image(
@@ -415,7 +453,8 @@ class NodeOperations:
         alone makes the agent start no process. ``stalls`` asks the helper's
         eBPF probe for the last minute of reclaim and compaction stalls (#256);
         ``stall_event_ms`` is the length of a single stall that becomes a node
-        event (0 keeps the helper's own).
+        event (0 keeps the helper's own). ``memory_guard`` asks what the node's
+        memory guard is doing.
 
         The live half of ``get_facts``. Every node answers the same question,
         including the one this process runs on — the monitoring page asks all
@@ -602,7 +641,9 @@ class NodeOperations:
 
     async def get_native_status(self, name: str) -> dict[str, Any]:
         command = self.hub.new_command(get_native_status=pb.GetNativeStatus(name=name))
-        return codec.decode_container_status(await self._call(command, "status"))
+        return codec.decode_container_status(
+            await self._call(command, "status", timeout=STATUS_PROBE_TIMEOUT)
+        )
 
     async def get_native_logs(self, name: str, tail: int | None = None) -> str:
         message = pb.GetNativeLogs(name=name)
@@ -614,7 +655,7 @@ class NodeOperations:
         self, labels: dict[str, str] | None = None
     ) -> list[ContainerInfo]:
         command = self.hub.new_command(list_native=pb.ListNative(labels=labels or {}))
-        listing = await self._call(command, "containers")
+        listing = await self._call(command, "containers", timeout=LIST_PROBE_TIMEOUT)
         return [codec.decode_container_info(c) for c in listing.containers]
 
     async def get_artifact(self, name: str, sha256: str, entry: str) -> pb.ArtifactRef:
@@ -744,13 +785,43 @@ class NodeOperations:
         after, and says in ``detail`` why a write did not happen (a missing
         sudo rule included). It does not raise for a refusal: a caller that
         only wants memory in better shape must not have its deploy depend on it.
+
+        ``compact=False`` is a field an older agent does not know: it would read
+        the request as "drop and compact", the one thing a caller asking for it
+        is avoiding (a co-tenant run is using the node). An agent that does not
+        list :data:`CAP_COMPACT_MEMORY_SKIP` is not sent it; the answer says so.
         """
+        if not compact:
+            lists = await self._lists(CAP_COMPACT_MEMORY_SKIP)
+            if lists is None:
+                return pb.MemoryCompaction(
+                    via="none",
+                    detail="this node's agent has not reported what it can do "
+                    "yet, so the request to drop caches without compacting was "
+                    "not sent; try again",
+                )
+            if not lists:
+                return pb.MemoryCompaction(
+                    via="none",
+                    detail="this node's agent is older than the request to drop "
+                    "caches without compacting; update the agent",
+                )
         command = self.hub.new_command(
             compact_memory=pb.CompactMemory(
                 drop_caches=bool(drop_caches), skip_compaction=not compact
             )
         )
         return await self._call(command, "memory_compaction")
+
+    async def set_memory_guard(self, mode: str) -> pb.MemoryGuard:
+        """Set the node's memory guard to ``off`` or ``warn``.
+
+        The agent keeps the mode in a file of its own and writes it only when it
+        differs, so asking for what it already has is free. An agent older than
+        the guard refuses the command, which the caller reads as "no guard".
+        """
+        command = self.hub.new_command(set_memory_guard=pb.SetMemoryGuard(mode=mode))
+        return await self._call(command, "memory_guard")
 
     # ── Reachability ─────────────────────────────────────────────────────
 
@@ -832,12 +903,16 @@ class NodeOperations:
                 container=container, patterns=list(patterns)
             )
         )
-        return await self._call(command, "serve_probe")
+        return await self._call(command, "serve_probe", timeout=LIST_PROBE_TIMEOUT)
 
     # ── Processes ────────────────────────────────────────────────────────
 
     async def install_bundle(
-        self, tarball: bytes, dir_name: str, version: str
+        self,
+        tarball: bytes,
+        dir_name: str,
+        version: str,
+        retry_failed: bool = False,
     ) -> pb.BundleInstalled:
         """Update this node's own agent over the stream, no SSH.
 
@@ -847,7 +922,10 @@ class NodeOperations:
         """
         command = self.hub.new_command(
             install_bundle=pb.InstallBundle(
-                tarball=tarball, dir_name=dir_name, version=version
+                tarball=tarball,
+                dir_name=dir_name,
+                version=version,
+                retry_failed=retry_failed,
             )
         )
         return await self._call(command, "bundle_installed")

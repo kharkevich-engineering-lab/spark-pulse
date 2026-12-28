@@ -21,10 +21,13 @@ than replacing with a guess.
 
 from __future__ import annotations
 
+import ipaddress
 import logging
 import re
+import socket
 import threading
 from typing import Any
+from urllib.parse import urlsplit
 
 from spark_pulse.tools import registry
 
@@ -110,7 +113,9 @@ def _ask(ref: str, platform: str) -> int | None:
     if host in _DOCKER_HUB and "/" not in path:
         path = f"library/{path}"
 
-    with httpx.Client(timeout=TIMEOUT, follow_redirects=True) as client:
+    # No redirects: a bearer token is only ever sent to the host that asked for
+    # it, and a registry that answers a manifest with a redirect is unknown.
+    with httpx.Client(timeout=TIMEOUT, follow_redirects=False) as client:
         token: list[str] = []
 
         def get(name: str) -> dict[str, Any]:
@@ -121,7 +126,7 @@ def _ask(ref: str, platform: str) -> int | None:
             response = client.get(url, headers=headers)
             if response.status_code == 401 and not token:
                 token.append(
-                    _token(client, response.headers.get("www-authenticate", ""))
+                    _token(client, response.headers.get("www-authenticate", ""), api)
                 )
                 headers["Authorization"] = f"Bearer {token[0]}"
                 response = client.get(url, headers=headers)
@@ -138,7 +143,58 @@ def _ask(ref: str, platform: str) -> int | None:
         return size or None
 
 
-def _token(client: Any, challenge: str) -> str:
+def _public_address(host: str, port: int) -> str | None:
+    """One public address ``host`` names (resolved once), or None.
+
+    Every address the name resolves to must be public: a name that also names
+    a private one is refused outright.
+    """
+    try:
+        addresses = [ipaddress.ip_address(host)]
+    except ValueError:
+        try:
+            found = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+        except OSError:
+            return None
+        addresses = [
+            ipaddress.ip_address(str(item[4][0]).split("%")[0]) for item in found
+        ]
+    if not addresses or not all(address.is_global for address in addresses):
+        return None
+    return str(addresses[0])
+
+
+def _realm_request(realm: str, registry_host: str) -> tuple[str, dict[str, Any]]:
+    """Where and how to ask a token realm: ``(url, extra request arguments)``.
+
+    Refuses a realm that is not https, or is neither the registry's own host
+    nor a public address: the challenge is the registry's word, and a request
+    to a private address on its say-so is not one this control plane makes.
+    A realm on another host is reached at the address that was validated (the
+    name is resolved once), with the original name kept for the ``Host``
+    header and for TLS, so what was checked is what is connected to.
+    """
+    parts = urlsplit(realm)
+    host = (parts.hostname or "").lower()
+    if parts.scheme != "https" or not host:
+        raise RuntimeError(f"registry token realm {realm!r} is not https")
+    port = parts.port or 443
+    own = urlsplit(f"//{registry_host}")
+    if host == (own.hostname or "").lower():
+        return realm, {}
+    address = _public_address(host, port)
+    if address is None:
+        raise RuntimeError(f"registry token realm {host!r} is not a public address")
+    shown = f"[{address}]" if ":" in address else address
+    url = parts._replace(netloc=f"{shown}:{port}").geturl()
+    shown_host = f"[{host}]" if ":" in host else host
+    return url, {
+        "headers": {"Host": shown_host if port == 443 else f"{shown_host}:{port}"},
+        "extensions": {"sni_hostname": host},
+    }
+
+
+def _token(client: Any, challenge: str, registry_host: str) -> str:
     """A pull token from the realm the registry's challenge names."""
     scheme, _, rest = challenge.partition(" ")
     if scheme.lower() != "bearer":
@@ -147,7 +203,8 @@ def _token(client: Any, challenge: str) -> str:
     realm = params.pop("realm", "")
     if not realm:
         raise RuntimeError("registry challenge names no token realm")
-    response = client.get(realm, params=params)
+    url, extra = _realm_request(realm, registry_host)
+    response = client.get(url, params=params, **extra)
     response.raise_for_status()
     body = response.json()
     return str(body.get("token") or body.get("access_token") or "")

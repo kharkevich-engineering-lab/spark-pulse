@@ -20,15 +20,17 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
-import { Flame, Terminal } from "lucide-react";
+import { Flame, FlaskConical, Terminal } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 import { useConfig } from "@/lib/config";
+import { playable } from "@/lib/playground";
 import {
   connectLogStream,
   fetchBenchmarks,
   fetchDeployment,
   fetchDeploymentEvents,
   fetchEngineMetrics,
+  removeDeployment,
   stopDeployment,
 } from "@/lib/api";
 import { EventType, eventFromFrame, latestPullProgress, mergeEvents } from "@/lib/operations";
@@ -58,7 +60,7 @@ import RankList, { hasRanksToShow } from "@/components/RankList";
 import EngineMetricsPanel from "@/components/EngineMetrics";
 import ServesChip from "@/components/ServesChip";
 import BenchmarkLauncher from "@/components/BenchmarkLauncher";
-import { Chip, CurlExample, Endpoint, endpointUrl, metric, placement } from "@/components/RunRow";
+import { Chip, CurlExample, Endpoint, endpointUrl, firstWordReading, placement } from "@/components/RunRow";
 import { runTiming, teardownIcon, teardownKind, teardownLabel, throughputOf } from "@/components/RunsTable";
 import type { BenchmarkResult, Deployment, EngineMetricsWindow } from "@/lib/types";
 
@@ -187,6 +189,8 @@ export default function RunDetailPage() {
       .then((dep) => {
         if (wantedRef.current === which) setDetail(dep);
       })
+      // A missed poll keeps the ranks the list gave and says nothing: the next
+      // poll is seconds away, and the list's ranks are what the page had.
       .catch(() => {});
   }, []);
   useEffect(() => {
@@ -203,10 +207,12 @@ export default function RunDetailPage() {
   // to ask", which is worth showing. A missed poll keeps the last window.
   const [metrics, setMetrics] = useState<EngineMetricsWindow | null>(null);
   const [metricsLoading, setMetricsLoading] = useState(true);
+  const [metricsError, setMetricsError] = useState<string | null>(null);
   useEffect(() => {
     let alive = true;
     setMetrics(null);
     setMetricsLoading(true);
+    setMetricsError(null);
     const load = () =>
       fetchEngineMetrics(id)
         .then((w) => {
@@ -214,11 +220,14 @@ export default function RunDetailPage() {
           // A window is only ever this run's: one for another run is dropped.
           setMetrics(w && w.deployment_id === id ? w : null);
           setMetricsLoading(false);
+          setMetricsError(null);
         })
-        .catch(() => {
-          if (alive) setMetricsLoading(false);
+        .catch((e: unknown) => {
+          if (!alive) return;
+          setMetricsLoading(false);
+          setMetricsError(e instanceof Error ? e.message : String(e));
         });
-    load();
+    void load();
     const timer = setInterval(load, METRICS_POLL_MS);
     return () => {
       alive = false;
@@ -229,19 +238,24 @@ export default function RunDetailPage() {
   // ── The stored timeline, read once; live frames land on top of it ────────
   const [history, setHistory] = useState<{ events: DeploymentEvent[]; total: number } | null>(null);
   const [historyLoading, setHistoryLoading] = useState(true);
+  const [historyError, setHistoryError] = useState<string | null>(null);
   useEffect(() => {
     let alive = true;
     setHistory(null);
     setHistoryLoading(true);
+    setHistoryError(null);
     fetchDeploymentEvents(id, { limit: EVENT_HISTORY_LIMIT })
       .then((page) => {
         if (!alive) return;
         setHistory({ events: page.events.map(eventFromFrame), total: page.total });
         setHistoryLoading(false);
       })
-      .catch(() => {
-        // The live frames alone, which is what the panel had before the store.
-        if (alive) setHistoryLoading(false);
+      .catch((e: unknown) => {
+        // The live frames alone, which is what the panel had before the store;
+        // the panel says the stored ones could not be read.
+        if (!alive) return;
+        setHistoryLoading(false);
+        setHistoryError(e instanceof Error ? e.message : String(e));
       });
     return () => {
       alive = false;
@@ -264,6 +278,12 @@ export default function RunDetailPage() {
   const visible = usePageVisible();
   /** The run whose log is complete, so there is nothing to reopen. */
   const endedRef = useRef<string | null>(null);
+  /** The marker for skipped lines, kept in a ref so a language change does not
+   *  reopen the stream. */
+  const gapNote = useRef("");
+  gapNote.current = t("streams.logGap");
+  const repeatNote = useRef("");
+  repeatNote.current = t("streams.logRepeated");
   useEffect(() => {
     endedRef.current = null;
     setLogs([]);
@@ -280,6 +300,11 @@ export default function RunDetailPage() {
         const fresh = first;
         first = false;
         setLogs((prev) => fresh ? [(data as { text: string }).text] : [...prev.slice(-(LOG_LINES - 1)), (data as { text: string }).text]);
+      } else if (event === "gap") {
+        // Lines went by between two polls of the log, or a window of one
+        // repeating line hides whether new ones arrived; mark where.
+        const note = (data as { reason?: string }).reason === "repeated" ? repeatNote.current : gapNote.current;
+        setLogs((prev) => [...prev.slice(-(LOG_LINES - 1)), `… ${note}`]);
       } else if (event === "status") {
         refetch();
         loadDetail(id);
@@ -309,9 +334,9 @@ export default function RunDetailPage() {
   const teardown = async (target: Deployment) => {
     const kind = teardownKind(target);
     try {
-      await stopDeployment(target.id);
+      await (kind === "remove" ? removeDeployment(target.id) : stopDeployment(target.id));
       // A removed record has no page to stay on.
-      if (kind === "remove") navigate("/jobs");
+      if (kind === "remove") void navigate("/jobs");
       else refetch();
     } catch (e) {
       setAlert({ title: t("common.error"), message: e instanceof Error ? e.message : t("runs.stopFailed") });
@@ -346,7 +371,7 @@ export default function RunDetailPage() {
   const live = isLiveRun(run);
   const settling = isSettling(run.sync, run.phase);
   const url = endpointUrl(run, window.location.hostname);
-  const latency = metric(benchmark, "ttft_ms", "latency_ms");
+  const firstWord = firstWordReading(benchmark);
   const label = teardownLabel(run, t);
   const kind = teardownKind(run);
   const TeardownIcon = teardownIcon(run);
@@ -403,6 +428,15 @@ export default function RunDetailPage() {
                 loading={measuring}
               >
                 {t("runs.benchmark")}
+              </Button>
+            )}
+            {live && config?.playground_enabled && playable(run.serves) && (
+              <Button
+                icon={FlaskConical}
+                onClick={() => navigate(`/playground?run=${encodeURIComponent(run.id)}`)}
+                disabled={run.status !== "running"}
+              >
+                {t("runs.tryIt")}
               </Button>
             )}
             <Button
@@ -465,10 +499,12 @@ export default function RunDetailPage() {
               <p className={cn(READING, measuring && "animate-pulse text-blue2")}>{throughputOf(benchmark, t)}</p>
             </Stat>
             <Stat label={t("runs.firstToken")}>
-              <p className={READING}>{latency != null ? `${latency.toFixed(1)} ms` : "—"}</p>
+              <p className={READING}>{firstWord ?? "—"}</p>
             </Stat>
           </StatStrip>
-          <EngineMetricsPanel window={metrics} loading={metricsLoading} />
+          {/* A failed read is not "no metrics yet"; the last window stays. */}
+          {metricsError && <ErrorLine>{t("readErrors.failed", { what: t("readErrors.metrics"), error: metricsError })}</ErrorLine>}
+          {(!metricsError || metrics) && <EngineMetricsPanel window={metrics} loading={metricsLoading} />}
           <div className="grid grid-cols-1 items-start gap-3 min-[1100px]:grid-cols-2">
             <div className="min-w-0 space-y-3">
           <Section title={t("runs.details")}>
@@ -507,6 +543,13 @@ export default function RunDetailPage() {
                 </>
               ) : null}
             </dl>
+            {run.warnings && run.warnings.length > 0 && (
+              <ul className="mt-2 space-y-1 text-[12.5px] text-warn" data-testid="run-warnings">
+                {run.warnings.map((w) => (
+                  <li key={w}>{w}</li>
+                ))}
+              </ul>
+            )}
           </Section>
           {hasRanksToShow(ranks?.ranks ?? run.ranks, ranks?.orphans ?? run.orphans) && (
             <Section>
@@ -528,7 +571,11 @@ export default function RunDetailPage() {
           data-testid="run-recent-events"
         >
           {timeline.events.length === 0 ? (
-            <p className="px-4 py-3 text-[12.5px] text-muted">{historyLoading ? t("common.loading") : t("runs.noEvents")}</p>
+            historyError ? (
+              <ErrorLine className="px-4 py-3">{t("readErrors.failed", { what: t("readErrors.events"), error: historyError })}</ErrorLine>
+            ) : (
+              <p className="px-4 py-3 text-[12.5px] text-muted">{historyLoading ? t("common.loading") : t("runs.noEvents")}</p>
+            )
           ) : (
             <ol className="divide-y divide-line">
               {timeline.events.slice(0, RECENT_EVENTS).map((e) => (
@@ -550,7 +597,11 @@ export default function RunDetailPage() {
         </Section>
         <Section flush title={t("runs.hostEvents")} data-testid="run-host-events">
           {hostEvents.length === 0 ? (
-            <p className="px-4 py-3 text-[12.5px] text-muted">{historyLoading ? t("common.loading") : t("runs.noHostEvents")}</p>
+            historyError ? (
+              <ErrorLine className="px-4 py-3">{t("readErrors.failed", { what: t("readErrors.events"), error: historyError })}</ErrorLine>
+            ) : (
+              <p className="px-4 py-3 text-[12.5px] text-muted">{historyLoading ? t("common.loading") : t("runs.noHostEvents")}</p>
+            )
           ) : (
             <ol className="divide-y divide-line">
               {hostEvents.slice(0, RECENT_EVENTS).map((e) => (
@@ -607,6 +658,7 @@ export default function RunDetailPage() {
 
       {tab === "events" && (
         <Section>
+          {historyError && <ErrorLine>{t("readErrors.failed", { what: t("readErrors.events"), error: historyError })}</ErrorLine>}
           <EventStreamViewer
             events={timeline.events}
             total={timeline.total}
@@ -643,7 +695,7 @@ export default function RunDetailPage() {
           onClose={() => setBenchmarkOpen(false)}
           onStarted={() => {
             setBenchmarkOpen(false);
-            refetchBenchmarks();
+            void refetchBenchmarks();
           }}
         />
       )}

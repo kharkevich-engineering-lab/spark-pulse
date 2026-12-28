@@ -36,29 +36,15 @@ const PROSE = /^[A-Za-z][A-Za-z0-9 ,.'’–—&:%/!?·-]*$/;
  *  Filenames and references (the operator types these and they are the same
  *  in every language), units and symbols, and the product names. */
 const ALLOWED = new Set([
-  // Filenames and paths the operator sees verbatim.
+  // A filename the operator sees verbatim.
   "run.sh",
-  "claude_desktop_config.json",
-  "spark-pulse mcp",
-  "~/.config/spark-pulse/settings.json",
   // Literal example values in placeholders — translating one makes it wrong.
   "vllm",
   "https://huggingface.co",
   "/models",
-  "~/.cache/vllm",
-  "9000",
-  "9100",
-  "64",
-  "4096",
-  "1048576",
   // The transcription benchmark's default count, a song's default length.
   "10",
   "30",
-  // Model-source kinds, as the API spells them.
-  "hf_hub",
-  "local_path",
-  // Product and brand.
-  "Spark Pulse",
 ]);
 
 function sources(dir: string): string[] {
@@ -76,6 +62,9 @@ function withoutComments(text: string): string {
   return text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
 }
 
+/** What `findings` skipped because the list allowed it, so a dead entry shows. */
+const used = new Set<string>();
+
 function findings(file: string): string[] {
   const text = withoutComments(readFileSync(file, "utf8"));
   const where = file.slice(SRC.length + 1);
@@ -84,7 +73,11 @@ function findings(file: string): string[] {
   for (const m of text.matchAll(JSX_TEXT)) {
     const phrase = m[1].replace(/\s+/g, " ").trim();
     if ((phrase.match(/[A-Za-z]/g) ?? []).length < 2) continue;
-    if (!PROSE.test(phrase) || ALLOWED.has(phrase)) continue;
+    if (!PROSE.test(phrase)) continue;
+    if (ALLOWED.has(phrase)) {
+      used.add(phrase);
+      continue;
+    }
     // `=>` followed by a type parameter reads as text between two tags.
     if (text[m.index! - 1] === "=") continue;
     out.push(`${where}: ${phrase}`);
@@ -92,7 +85,10 @@ function findings(file: string): string[] {
 
   for (const m of text.matchAll(ATTRIBUTE)) {
     const value = m[2].trim();
-    if (ALLOWED.has(value)) continue;
+    if (ALLOWED.has(value)) {
+      used.add(value);
+      continue;
+    }
     out.push(`${where}: ${m[1]}="${value}"`);
   }
 
@@ -104,5 +100,13 @@ describe("the pages and components", () => {
     const english = SCANNED.flatMap((dir) => sources(join(SRC, dir))).flatMap(findings);
 
     expect(english.sort()).toEqual([]);
+  });
+
+  /** The list only shrinks: an entry nothing in the scanned source matches any
+   *  more is a claim nobody checked. */
+  it("allows only strings the source still contains", () => {
+    SCANNED.flatMap((dir) => sources(join(SRC, dir))).forEach(findings);
+
+    expect([...ALLOWED].filter((entry) => !used.has(entry)).sort()).toEqual([]);
   });
 });

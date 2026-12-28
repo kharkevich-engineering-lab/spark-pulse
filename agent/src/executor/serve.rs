@@ -43,6 +43,7 @@ use http_body_util::{combinators::BoxBody, BodyExt, Full, StreamBody};
 use hyper::body::{Bytes, Frame, Incoming};
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
+use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio::sync::Notify;
@@ -650,9 +651,20 @@ pub fn bind_addresses(listed: &[String]) -> Result<Vec<IpAddr>, OpError> {
 // ── TLS ──────────────────────────────────────────────────────────────────────
 
 fn certificates(pem: &[u8]) -> Result<Vec<CertificateDer<'static>>, OpError> {
-    rustls_pemfile::certs(&mut &pem[..])
+    CertificateDer::pem_slice_iter(pem)
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| OpError::new("RuntimeError", format!("reading a certificate: {e}")))
+}
+
+/// The node's private key from its PEM. An empty file is said so, apart from
+/// one that does not parse.
+pub(crate) fn node_key(pem: &[u8]) -> Result<PrivateKeyDer<'static>, OpError> {
+    PrivateKeyDer::from_pem_slice(pem).map_err(|e| match e {
+        rustls::pki_types::pem::Error::NoItemsFound => {
+            OpError::new("RuntimeError", "the node key file holds no key")
+        }
+        other => OpError::new("RuntimeError", format!("reading the node key: {other}")),
+    })
 }
 
 fn server_config(identity: &Identity) -> Result<rustls::ServerConfig, OpError> {
@@ -672,9 +684,7 @@ fn server_config(identity: &Identity) -> Result<rustls::ServerConfig, OpError> {
     .build()
     .map_err(|e| OpError::new("RuntimeError", format!("the client verifier: {e}")))?;
     let chain = certificates(&identity.certificate_pem)?;
-    let key: PrivateKeyDer<'static> = rustls_pemfile::private_key(&mut &identity.key_pem[..])
-        .map_err(|e| OpError::new("RuntimeError", format!("reading the node key: {e}")))?
-        .ok_or_else(|| OpError::new("RuntimeError", "the node key file holds no key"))?;
+    let key = node_key(&identity.key_pem)?;
     let mut config = rustls::ServerConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
         .map_err(|e| OpError::new("RuntimeError", format!("TLS versions: {e}")))?

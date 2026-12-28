@@ -39,6 +39,7 @@ from spark_pulse.agent.leadership import NotLeader
 from spark_pulse.tools.backends.docker import state
 from spark_pulse.tools.events import EventType
 from spark_pulse.tools.runtime_errors import NativeRuntimeError
+from spark_pulse.tools import run_state
 
 logger = logging.getLogger(__name__)
 
@@ -110,13 +111,10 @@ def is_active(deployment_id: str) -> bool:
 
 # ── One copy of a repository at a time ───────────────────────────────────────
 
-_repo_locks: dict[str, threading.Lock] = {}
-_repo_locks_guard = threading.Lock()
-
 
 def _repo_lock(repo: str) -> threading.Lock:
-    with _repo_locks_guard:
-        return _repo_locks.setdefault(repo, threading.Lock())
+    """The lock a copy, a narrowing, a deletion and a sync of ``repo`` share."""
+    return tools.repo_locks.repo_lock(repo)
 
 
 # ── What has to be copied ────────────────────────────────────────────────────
@@ -258,7 +256,7 @@ def describe(copies: list[Copy]) -> list[dict[str, Any]]:
 
 
 def _in_flight(record: dict[str, Any]) -> bool:
-    return str(record.get("status")) in ("pulling", "starting")
+    return run_state.is_in_flight(record)
 
 
 def _heartbeat(
@@ -362,7 +360,7 @@ def _copy_repo(
             )
         started = time.monotonic()
         try:
-            result = tools.models.replicate_to_nodes(repo, nodes)
+            result = tools.models.replicate_to_nodes(repo, nodes, lock_held=True)
         except NotLeader:
             raise
         except Exception as exc:  # noqa: BLE001 — every way a copy cannot start

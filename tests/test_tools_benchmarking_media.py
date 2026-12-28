@@ -457,7 +457,7 @@ class TestPictures:
         _run_of(monkeypatch, serves="image", served_model="m")
         monkeypatch.setattr(
             benchmarking.subprocess,
-            "run",
+            "Popen",
             lambda *a, **k: pytest.fail("llama-benchy was started"),
         )
         record = benchmarking.create_benchmark("dep-1", params={"requests": 1})
@@ -695,12 +695,16 @@ class TestBesideChatResults:
         )
         benchmarking._reset_cache()
 
-        compared = benchmarking.compare_runs(["a", "b"])["comparison"]
-
-        assert compared["seconds_per_item"]["differences"]["a_vs_b"] == {
-            "difference_pct": -50.0
+        groups = {
+            g["group"]: {f["key"]: f for f in g["figures"]}
+            for g in benchmarking.compare_runs(["a", "b"])["groups"]
         }
-        assert "node_memory_peak_gb" in compared
+
+        # Seconds a picture: b took twice as long as the base, which is worse
+        # although the number went up the way a speed going up would be good.
+        seconds = groups["speed"]["seconds_per_item"]["values"]["b"]
+        assert (seconds["percent"], seconds["verdict"]) == (100.0, "worse")
+        assert "node_memory_peak_gb" in groups["node"]
 
 
 # ── What the node did meanwhile ──────────────────────────────────────────────

@@ -15,7 +15,7 @@ import {
   matchesFilter,
   type LibraryState,
 } from "@/components/library/LibraryState";
-import { translatorFor } from "@/lib/i18n";
+import { translatorFor } from "@/tests/translator";
 
 function Where() {
   const location = useLocation();

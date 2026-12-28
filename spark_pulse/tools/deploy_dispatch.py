@@ -21,7 +21,7 @@ LEGACY_BACKEND = "docker"
 
 
 def _with_serves(record: dict[str, Any]) -> dict[str, Any]:
-    """The record as served, with ``serves``, ``backend`` and ``phase`` always said.
+    """The record as served, with ``serves``, ``backend``, ``sync`` and ``phase`` always said.
 
     A record written before ``serves`` existed — or adopted from a container
     nobody recorded — was started as chat, since nothing else could be; one
@@ -31,12 +31,23 @@ def _with_serves(record: dict[str, Any]) -> dict[str, Any]:
     back: the row stays what was stored.
     """
     filled = dict(record)
+    # What a resumed wait reads back (the artifact, the narrowing patterns, the
+    # run's own timeout) is the backend's, not part of what a run says of itself.
+    filled.pop("resume", None)
     if not filled.get("serves"):
         filled["serves"] = tools.recipe_schema.serves_of(record)
     if not filled.get("backend"):
         filled["backend"] = LEGACY_BACKEND
     filled.setdefault("intent", None)
     filled.setdefault("intent_hash", None)
+    # A healthy run was written without a `sync`, so it read null: "nothing in
+    # flight" is a value, and a page should not have to know that absent means
+    # settled. `liveness_checked_at` is when the liveness loop last looked at
+    # the run, so a loop that has stalled is visible as a stale time.
+    filled["sync"] = tools.reconciler.sync_state(record)
+    filled["liveness_checked_at"] = tools.reconciler.liveness_checked_at(
+        str(record.get("id") or "")
+    )
     # The one state a page renders (#205), derived from the fields the record
     # keeps apart. Always recomputed: a stored `phase` would be a second copy
     # of `status`/`sync` that could disagree with them.
@@ -69,6 +80,7 @@ def create_deployment(
     model: str | None = None,
     extra_args: list[str] | None = None,
     allow_missing_model: bool = False,
+    skip_memory_fit: bool = False,
 ) -> dict[str, Any]:
     """Start a deployment on the backend that owns the request.
 
@@ -76,7 +88,7 @@ def create_deployment(
     merged in: the native path needs to tell an explicit setting apart from a
     default when it decides what to refuse and how to explain it.
     """
-    return tools.backends.backend_for(params).start(
+    started = tools.backends.backend_for(params).start(
         recipe_id,
         name,
         params,
@@ -86,7 +98,11 @@ def create_deployment(
         model=model,
         extra_args=extra_args,
         allow_missing_model=allow_missing_model,
+        skip_memory_fit=skip_memory_fit,
     )
+    if isinstance(started, dict):
+        started = {k: v for k, v in started.items() if k != "resume"}
+    return started
 
 
 def plan_deployment(
@@ -98,6 +114,7 @@ def plan_deployment(
     extra_args: list[str] | None = None,
     nodes: list[str] | None = None,
     allow_missing_model: bool = True,
+    skip_memory_fit: bool = False,
 ) -> dict[str, Any]:
     """Dry run: resolve everything a create would, start nothing."""
     return (
@@ -112,6 +129,7 @@ def plan_deployment(
             nodes=nodes,
             solo=not nodes,
             allow_missing_model=allow_missing_model,
+            skip_memory_fit=skip_memory_fit,
         )
         .to_dict()
     )

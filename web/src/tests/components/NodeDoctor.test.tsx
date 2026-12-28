@@ -177,7 +177,7 @@ describe("NodeDoctor", () => {
             needs_ssh: false,
             needs_password: false,
             disruptive: false,
-            reversible: true,
+            reversible: "undo",
             needs_reboot: false,
             line: "",
             fallback_needs_password: true,
@@ -201,7 +201,7 @@ describe("NodeDoctor", () => {
             needs_ssh: false,
             needs_password: false,
             disruptive: false,
-            reversible: true,
+            reversible: "undo",
             needs_reboot: false,
             line: "",
             fallback_needs_password: true,
@@ -213,7 +213,7 @@ describe("NodeDoctor", () => {
             needs_ssh: true,
             needs_password: true,
             disruptive: false,
-            reversible: true,
+            reversible: "undo",
             needs_reboot: false,
             line: "",
           },
@@ -350,6 +350,32 @@ describe("NodeDoctor", () => {
       const dashboard = within(section).getByTestId("doctor-tuning-dgx_dashboard");
       expect(dashboard).toHaveTextContent("Not on this node");
       expect(within(dashboard).queryByRole("button")).toBeNull();
+      expect(treatNode).not.toHaveBeenCalled();
+    });
+
+    it("shows the display-memory tip with the steps, and counts it as neither applied nor present", async () => {
+      vi.mocked(fetchNodeDoctor).mockResolvedValue(
+        withTunings([
+          tuning("bluetooth", { applied: true }, "ok"),
+          tuning(
+            "display_memory",
+            {
+              tip: true,
+              can_treat: false,
+              apply_commands: ["Advanced > Advanced Menu > Platform Configuration > Display Reserved Memory"],
+              restore_commands: [],
+            },
+            "ok",
+          ),
+        ]),
+      );
+      render(<NodeDoctor node={node()} onChanged={() => {}} />);
+      const section = await screen.findByTestId("doctor-tuning");
+      expect(screen.getByTestId("doctor-tuning-summary")).toHaveTextContent("1 of 1 applied");
+      const row = within(section).getByTestId("doctor-tuning-display_memory");
+      expect(row).toHaveTextContent("Display memory");
+      expect(row).toHaveTextContent("Check in firmware");
+      expect(within(row).queryByRole("button", { name: "Apply" })).toBeNull();
       expect(treatNode).not.toHaveBeenCalled();
     });
 
@@ -687,7 +713,7 @@ describe("NodeDoctor", () => {
       needs_ssh: false,
       needs_password: false,
       disruptive: false,
-      reversible: true,
+      reversible: "undo",
       needs_reboot: false,
       line: "",
       ...over,

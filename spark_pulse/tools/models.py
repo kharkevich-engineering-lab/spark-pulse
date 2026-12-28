@@ -26,6 +26,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
+from spark_pulse.agent.errors import agent_too_old
 from spark_pulse.agent.leadership import LeadershipError
 from spark_pulse.config import config, source_token_problem
 from spark_pulse.tools import hub_cache
@@ -773,6 +774,59 @@ def estimate_size(
 ) -> int:
     """Best-effort total download size from the hub API. 0 when unknown."""
     return _plan_bytes(_plan_files(model, source, revision, allow_patterns))
+
+
+#: The index of a sharded model is a few hundred KB at most; a bigger answer is
+#: not one, and the read is bounded in time like the listing is.
+_INDEX_MAX_BYTES = 8 * 1024 * 1024
+_INDEX_TIMEOUT_SECONDS = 10.0
+
+
+def weight_listing(
+    model: str, source: dict[str, Any], revision: str | None = None
+) -> dict[str, Any] | None:
+    """A repository's files with their sizes, and the shards its own index names.
+
+    Names and sizes only: nothing of the weights is fetched. When the
+    repository carries ``model.safetensors.index.json`` that one small file is
+    read for the shard names it lists. ``None`` when the hub will not answer.
+    """
+    files = _plan_files(model, source, revision, None)
+    if not files:
+        return None
+    index: list[str] | None = None
+    entry = next(
+        (f for f in files if f["path"] == "model.safetensors.index.json"), None
+    )
+    if entry is not None and 0 < int(entry.get("size") or 0) <= _INDEX_MAX_BYTES:
+        try:
+            import json
+            import tempfile
+
+            from huggingface_hub import hf_hub_download
+
+            # Read into a directory of its own, removed afterwards: a planning
+            # question must leave nothing in the hub cache, where an entry for
+            # the repository would read as a model that is downloaded.
+            with tempfile.TemporaryDirectory(prefix="spark-pulse-index-") as scratch:
+                path = hf_hub_download(
+                    model,
+                    "model.safetensors.index.json",
+                    revision=revision,
+                    endpoint=source.get("endpoint") or None,
+                    token=_source_token(source) or None,
+                    cache_dir=scratch,
+                    etag_timeout=_INDEX_TIMEOUT_SECONDS,
+                )
+                with open(path, encoding="utf-8") as fh:
+                    weight_map = json.load(fh).get("weight_map") or {}
+            index = sorted({str(v) for v in weight_map.values()})
+        except Exception:  # noqa: BLE001 — without the index the root shards are read
+            index = None
+    return {
+        "files": [{"path": f["path"], "size": f["size"]} for f in files],
+        "index": index,
+    }
 
 
 def check_disk_space(estimated_bytes: int, target: Path | None = None) -> None:
@@ -2064,6 +2118,7 @@ def replicate_to_nodes(
     on_progress: Callable[[dict[str, Any]], None] | None = None,
     via: str | None = None,
     services: Any | None = None,
+    lock_held: bool = False,
 ) -> dict[str, Any]:
     """Replicate a model's cache entry to each node, verified before publish.
 
@@ -2100,6 +2155,8 @@ def replicate_to_nodes(
         on_progress: Called with a progress dict as bytes land on each node.
         via: ``auto``, ``rsync`` or ``pull``; ``None`` reads the setting.
         services: Node-service resolver for the agent path (tests inject one).
+        lock_held: The caller already holds the repository's lock
+            (:mod:`repo_locks`), as a deploy's copy step does.
 
     Returns:
         A result dict with one entry per node carrying its state, byte counts
@@ -2108,8 +2165,27 @@ def replicate_to_nodes(
     Raises:
         ValueError: The model is not cached locally, no nodes were given, or
             the local copy does not itself verify — replicating a broken source
-            only spreads it.
+            only spreads it — or another copy, narrowing or deletion of it is
+            running: two of them at once publish over each other and lose it.
     """
+    if not lock_held:
+        from spark_pulse.tools import repo_locks
+
+        with repo_locks.claim(model_id, "sync it again"):
+            return replicate_to_nodes(
+                model_id,
+                nodes,
+                ssh_user=ssh_user,
+                timeout=timeout,
+                client=client,
+                revision=revision,
+                deep=deep,
+                force=force,
+                on_progress=on_progress,
+                via=via,
+                services=services,
+                lock_held=True,
+            )
     repo_path = local_repo_path(model_id)
     if not repo_path.is_dir():
         raise ValueError(f"Model not in local cache: {model_id}")
@@ -3312,32 +3388,6 @@ def worker_env(env: dict[str, str] | None = None) -> dict[str, str]:
 # ── Deletion ─────────────────────────────────────────────────────────────────
 
 
-def models_in_use() -> dict[str, list[str]]:
-    """Map lowercased model id -> deployment ids of running/pending deployments."""
-    in_use: dict[str, list[str]] = {}
-    try:
-        from spark_pulse import tools
-
-        deployments = tools.deployment_records.load()
-        recipes = {
-            str(r.get("id")): str(r.get("model") or "")
-            for r in (tools.recipes.list_recipes() or [])
-        }
-    except Exception:
-        return in_use
-    for dep in deployments or []:
-        if dep.get("status") not in ("running", "pending"):
-            continue
-        params = dep.get("params") or {}
-        model = str(params.get("model") or "") or recipes.get(
-            str(dep.get("recipe_id")), ""
-        )
-        if not model or model == "unknown":
-            continue
-        in_use.setdefault(model.lower(), []).append(str(dep.get("id")))
-    return in_use
-
-
 def delete_model(
     model_id: str,
     nodes: list[str] | None = None,
@@ -3356,13 +3406,23 @@ def delete_model(
     clearing a model means. Naming one leaves the blobs alone, because they
     are shared with the revisions that stay.
     """
+    from spark_pulse.tools import repo_locks
+
+    # Held for the whole deletion: a copy or a narrowing of this repository
+    # that is running is refused rather than waited on, and what reads it is
+    # one answer shared with narrowing (:func:`repo_locks.runs_reading`).
+    with repo_locks.exclusive_for_deletion(model_id):
+        return _delete_model(model_id, nodes, revision, services)
+
+
+def _delete_model(
+    model_id: str,
+    nodes: list[str] | None,
+    revision: str | None,
+    services: Any | None,
+) -> dict[str, Any]:
     from spark_pulse import tools
 
-    users = models_in_use().get(model_id.lower(), [])
-    if users:
-        raise ValueError(
-            f"Model {model_id} is in use by running deployment(s): {', '.join(users)}"
-        )
     repo_path = hub_dir() / repo_dir_name(model_id)
     local_present = repo_path.is_dir()
     if not local_present and not nodes:
@@ -3423,10 +3483,6 @@ NARROW_ABSENT = "absent"
 #: What an agent lists in ``NodeFacts.capabilities`` when it answers
 #: ``PruneSnapshot``.
 CAP_PRUNE_SNAPSHOT = "prune_snapshot"
-
-#: How an agent older than an operation answers it: the field is unknown to
-#: it, so the command arrives with nothing in it.
-_NO_OP = "command carries no op"
 
 
 def _same_filter(recorded: list[str] | None, patterns: list[str]) -> bool:
@@ -4001,7 +4057,7 @@ def _narrow_node(
     except LeadershipError:
         raise
     except Exception as exc:  # noqa: BLE001 — the agent refuses with nothing changed
-        if _NO_OP in str(exc) or isinstance(exc, AttributeError):
+        if agent_too_old(exc) or isinstance(exc, AttributeError):
             row = _narrow_row(node, NARROW_SKIPPED, _agent_too_old(node))
         else:
             row = _narrow_row(node, NARROW_FAILED, _scrub_error(exc))

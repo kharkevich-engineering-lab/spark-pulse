@@ -38,6 +38,7 @@ from spark_pulse.tools.redaction import (
     redact_env,
     redact_script,
 )
+from spark_pulse.tools import run_state
 
 logger = logging.getLogger(__name__)
 
@@ -305,6 +306,10 @@ class DeployPlan:
     #: container is the same object as :attr:`container` — the scalar is a
     #: derived alias kept for readers that predate ranks.
     rank_plans: list[RankPlan] = field(default_factory=list)
+    #: Why this plan's mods cannot run (a mod that is missing, refused by the
+    #: content check, or a symlink out of it). A plan with any is previewed,
+    #: pre-flighted as blocked and refused at create; planning itself answers.
+    mod_errors: list[str] = field(default_factory=list)
     #: Monotonic attempt counter for this deployment id. Carried in every
     #: container name and label so a leftover rank is reapable by name.
     generation: int = 1
@@ -374,6 +379,8 @@ class DeployPlan:
         data["container"] = self.container.to_dict()
         data["rank_plans"] = [r.to_dict() for r in self.rank_plans]
         data["ranks"] = [_redact_rank(rank) for rank in self.ranks]
+        if not data["mod_errors"]:
+            del data["mod_errors"]  # present only when there is something to say
         return data
 
     @property
@@ -597,7 +604,7 @@ def _update_record(
                         if only_if is not None and not only_if(record):
                             return None
                         record.update(fields)
-                        if record.get("status") in ("pulling", "starting"):
+                        if run_state.is_in_flight(record):
                             # Every write of an in-flight run is progress: a
                             # new leader judges abandonment on this stamp.
                             record["progress_at"] = _now()

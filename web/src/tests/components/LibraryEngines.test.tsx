@@ -8,7 +8,7 @@
  */
 
 import { describe, expect, it, vi, beforeEach } from "vitest";
-import { translatorFor } from "@/lib/i18n";
+import { translatorFor } from "@/tests/translator";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
@@ -276,6 +276,12 @@ describe("Library — engines", () => {
     // is a node that cannot be asked, as it used to be until a row opened.
     vi.mocked(fetchImagePresence).mockReset();
     vi.mocked(fetchImagePresence).mockRejectedValue(new Error("no route"));
+  });
+
+  it("says when the image pulls could not be read, instead of showing none", async () => {
+    vi.mocked(fetchImagePulls).mockRejectedValue(new Error("pulls down"));
+    renderPage();
+    expect(await screen.findByText("Could not read the image pulls: pulls down")).toBeInTheDocument();
   });
 
   it("offers no image copy and says why when the control plane keeps no registry", async () => {

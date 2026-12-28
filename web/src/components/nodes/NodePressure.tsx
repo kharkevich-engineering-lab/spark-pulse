@@ -82,6 +82,53 @@ export function pressureSeries(w: NodeSignalsWindow, t: Translator["t"]): Health
   ].filter((series) => series.samples.length > 0);
 }
 
+/** One line on what the node's memory guard is doing. A node that cannot be
+ *  asked now shows what it last said and how old that is, never a bare state. */
+function GuardLine({ guard }: { guard: NonNullable<NodeSignalsWindow["memory_guard"]> }) {
+  const { t } = useI18n();
+  if (guard.state === "starting") return null;
+  const warning = guard.state === "warning" && !guard.last_known;
+  const why = guard.reason ?? t("pressure.unreadable");
+  const text =
+    guard.state === "agent_old"
+      ? t("pressure.guardAgentOld")
+      : guard.state === "not_running"
+        ? t("pressure.guardNotRunning", { reason: why })
+      : guard.state === "unsupported"
+        ? t("pressure.guardUnsupported", { reason: why })
+        : guard.state === "stalled"
+          ? t("pressure.guardStalled", { reason: why })
+          : guard.state === "off"
+            ? t("pressure.guardOff")
+            : guard.state === "warning"
+              ? t("pressure.guardWarning")
+              : guard.locked
+                ? t("pressure.guardWatching")
+                : t("pressure.guardUnlocked");
+  // A reason the states above do not already carry (the node refused the mode).
+  const refused =
+    guard.reason && ["watching", "warning", "off"].includes(guard.state) ? ` ${guard.reason}` : "";
+  const more =
+    guard.more_warns && guard.last_warn_ms
+      ? ` ${t("pressure.guardMore", {
+          count: guard.more_warns,
+          time: new Date(guard.last_warn_ms).toLocaleTimeString(),
+        })}`
+      : "";
+  const d = guard.dropped;
+  const lost = d ? d.samples + d.verdicts + d.events : 0;
+  const dropped = lost > 0 ? ` ${t("pressure.guardDropped", { count: lost })}` : "";
+  const full = `${text}${refused}${more}${dropped}`;
+  const shown = guard.last_known
+    ? t("pressure.guardLastKnown", { text: full, minutes: Math.max(1, Math.round(guard.age_seconds / 60)) })
+    : full;
+  return (
+    <p data-testid="node-memory-guard" className={`text-[12.5px] ${warning ? "text-warn" : "text-muted"}`}>
+      {shown}
+    </p>
+  );
+}
+
 interface NodePressureProps {
   window: NodeSignalsWindow | null;
   loading?: boolean;
@@ -130,6 +177,7 @@ export default function NodePressure({ window: w, loading = false }: NodePressur
           {t("pressure.stallsDegraded", { reason: w.stalls.degraded })}
         </p>
       )}
+      {w.memory_guard && <GuardLine guard={w.memory_guard} />}
       {!reason && w.detail && (
         <p data-testid="node-pressure-note" className="text-[12.5px] text-muted">
           {w.detail}

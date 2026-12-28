@@ -462,3 +462,84 @@ def test_a_vanished_key_file_keeps_the_loaded_settings_and_logs_once(ha, files, 
         cfg._refresh()
     assert cfg.thread_pool_size == 36
     assert caplog.text.count("the cluster key is unusable") == 1
+
+
+# -- two writers of one file never lose each other's keys ---------------------
+
+
+@pytest.mark.parametrize("which", ["settings", "secrets"])
+def test_overlapping_writers_keep_each_others_keys(files, monkeypatch, which):
+    """The interleaving is forced, not timed.
+
+    Writer A is inside its change when writer B starts. Without a lock B loads
+    the file before A has saved, and whichever saves last drops the other's key.
+    A waits until B has *tried* to load (an event, bounded only so a held lock
+    cannot hang the test); with the lock B cannot, A simply finishes first.
+    """
+    import threading
+
+    store = config_store.FileConfigStore()
+    loader = "_load_user_settings" if which == "settings" else "_load_secrets"
+    modify = store.modify_settings if which == "settings" else store.modify_secrets
+    real_load = getattr(config_module, loader)
+    b_tried = threading.Event()
+    a_inside = threading.Event()
+
+    def watched_load():
+        if threading.current_thread().name == "writer-b":
+            b_tried.set()
+        return real_load()
+
+    monkeypatch.setattr(config_module, loader, watched_load)
+
+    def a_change(data):
+        a_inside.set()
+        b_tried.wait(timeout=0.5)  # without the lock this returns at once
+        data["a"] = 1
+
+    def run_a():
+        modify(a_change)
+
+    def run_b():
+        a_inside.wait()
+        modify(lambda data: data.update(b=2))
+
+    threads = [
+        threading.Thread(target=run_a, name="writer-a"),
+        threading.Thread(target=run_b, name="writer-b"),
+    ]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert real_load() == {"a": 1, "b": 2}
+
+
+def test_the_file_lock_is_held_against_another_process(tmp_path):
+    """An flock on a sibling file, so the CLI (another process) waits too."""
+    import fcntl
+    import os
+
+    from spark_pulse.tools.atomic_json import file_lock
+
+    target = tmp_path / "settings.json"
+    with file_lock(target):
+        fd = os.open(tmp_path / "settings.json.lock", os.O_RDWR)
+        try:
+            with pytest.raises(BlockingIOError):
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        finally:
+            os.close(fd)
+    fd = os.open(tmp_path / "settings.json.lock", os.O_RDWR)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)  # free again
+    finally:
+        os.close(fd)
+
+
+def test_the_file_lock_is_reentrant_for_the_thread_that_holds_it(tmp_path):
+    from spark_pulse.tools.atomic_json import file_lock
+
+    with file_lock(tmp_path / "x.json"), file_lock(tmp_path / "x.json"):
+        pass

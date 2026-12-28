@@ -7,10 +7,8 @@
     "close": "Fermer",
     "confirm": "Confirmer",
     "customize": "Personnaliser",
-    "days": "jours",
     "delete": "Supprimer",
     "disabled": "désactivée",
-    "enabled": "activée",
     "error": "Erreur",
     "loading": "Chargement…",
     "no": "non",
@@ -22,7 +20,6 @@
     "save": "Enregistrer",
     "saved": "Enregistré !",
     "saving": "Enregistrement…",
-    "milliseconds": "millisecondes",
     "seconds": "secondes",
     "uninstall": "Désinstaller",
     "unknownError": "Erreur inconnue",
@@ -33,7 +30,9 @@
     "copied": "Copié",
     "copyFailed": "Copie impossible",
     "disable": "Désactiver",
-    "enable": "Activer"
+    "enable": "Activer",
+    "on": "Activé",
+    "off": "Désactivé"
   },
   "status": {
     "running": "En cours",
@@ -80,7 +79,8 @@
     "sectionOperate": "Exploiter",
     "sectionLibrary": "Bibliothèque",
     "sectionSystem": "Système",
-    "mods": "Mods (correctifs)"
+    "mods": "Mods (correctifs)",
+    "playground": "Terrain d'essai"
   },
   "brand": {
     "product": "Spark Pulse",
@@ -103,20 +103,6 @@
     "heading": "Rien ici.",
     "body": "Spark Pulse n'a aucune page à cette adresse. Si vous avez suivi un lien depuis l'application, la route qu'il visait a été renommée ou supprimée.",
     "home": "Retour aux recettes"
-  },
-  "preferences": {
-    "appearance": "Apparence",
-    "theme": "Thème de couleurs",
-    "themeNote": "Mémorisé dans ce navigateur. C'est votre préférence et non un réglage du plan de contrôle : rien ici n'est envoyé au serveur ni partagé avec les autres personnes qui se connectent.",
-    "themeSystem": "Système",
-    "themeSystemHint": "Suivre le système d'exploitation",
-    "themeLight": "Clair",
-    "themeLightHint": "Toujours clair",
-    "themeDark": "Sombre",
-    "themeDarkHint": "Toujours sombre",
-    "language": "Langue",
-    "languageLabel": "Langue de l'interface",
-    "languageNote": "Également mémorisée dans ce navigateur. Les recettes, les journaux et tout ce que rapportent les moteurs restent dans la langue où ils ont été écrits."
   },
   "cache": {
     "clean": "Vider",
@@ -283,8 +269,7 @@
   "recipes": {
     "assets": "Ressources",
     "clusterHint": "Les recettes en grappe exigent au moins deux nœuds. Vous en avez {count}.",
-    "clusterHintAddNode": "Ajouter un nœud",
-    "clusterHintForce": "Forcer le mode grappe dans les Paramètres",
+    "clusterHintAddNode": "Rattacher un nœud",
     "customRecipeCount": {
       "one": "{count} recette personnalisée",
       "other": "{count} recettes personnalisées"
@@ -303,6 +288,9 @@
     "downloadStartedBody": "{model} est en cours de téléchargement. « {name} » se déploiera tout seul une fois terminé — suivez la progression sur la page Modèles, où vous pouvez aussi l'annuler.",
     "managedRecipe": "Recette gérée — suppression impossible",
     "missingModelTitle": "Ce modèle n'est pas encore téléchargé",
+    "memoryFitTitle": "Ce modèle dépasse la mémoire du nœud",
+    "memoryFitBody": "{name} ne tiendra pas : {reason}. Pour le démarrer quand même, choisissez Déployer quand même.",
+    "memoryFitRisk": "Le moteur peut échouer pendant le chargement du modèle.",
     "newMod": "Nouveau mod",
     "newRecipe": "Nouvelle recette",
     "noCustomMods": "Aucun mod personnalisé",
@@ -357,7 +345,7 @@
     "running": "En cours",
     "clusterOnly": "Grappe uniquement",
     "resetToOriginal": "Rétablir l'original",
-    "clusterRequired": "Cette recette nécessite le mode grappe.",
+    "clusterRequired": "Cette recette demande au moins deux nœuds ; elle peut quand même être installée.",
     "solo": "Nœud unique",
     "cluster": "Grappe",
     "custom": "Personnalisée",
@@ -365,7 +353,8 @@
     "notHere": "Ne tourne pas ici : {reason}",
     "notHereBanner": "Cette recette ne tourne pas sur cette flotte : {reason}. Elle peut être lue, pas déployée.",
     "queued": "En file",
-    "tight": "Juste"
+    "tight": "Juste",
+    "joinNode": "Rattacher un nœud"
   },
   "registry": {
     "versions": "Versions disponibles",
@@ -432,6 +421,14 @@
     "compactionStallMs": "Compactage (ms/min)",
     "stallsUnavailable": "Durées de blocage indisponibles : {reason}",
     "compactionUnavailable": "Le temps de compaction n'est pas mesuré : {reason}",
+    "guardWatching": "Garde mémoire : surveille ce nœud.",
+    "guardUnlocked": "Garde mémoire : surveille, mais sa propre mémoire n'est pas verrouillée ; elle peut être lente quand la mémoire manque.",
+    "guardAgentOld": "La garde mémoire ne surveille pas : l'agent de ce nœud est trop ancien pour l'avoir. Mettez l'agent à jour.",
+    "guardStalled": "La garde mémoire ne s'exécute plus : {reason}",
+    "guardLastKnown": "{text} Dernier état connu il y a {minutes} min ; le nœud ne répond pas.",
+    "guardWarning": "La mémoire de ce nœud est basse en ce moment.",
+    "guardOff": "La garde mémoire est désactivée sur ce nœud.",
+    "guardUnsupported": "La garde mémoire ne peut pas surveiller ce nœud : {reason}",
     "stallsDegraded": "Sonde de blocages dégradée : {reason}",
     "reasons": {
       "unreachable": "Le nœud n'a pas pu être interrogé.",
@@ -441,7 +438,10 @@
       "no_data": "Le nœud a répondu sans données de pression."
     },
     "about": "À propos de ces chiffres",
-    "volatileCaption": "Lu dans le /proc du nœud et gardé uniquement en mémoire du plan de contrôle. Redémarrer Spark Pulse perd cette fenêtre."
+    "volatileCaption": "Lu dans le /proc du nœud et gardé uniquement en mémoire du plan de contrôle. Redémarrer Spark Pulse perd cette fenêtre.",
+    "guardNotRunning": "La garde mémoire ne tourne pas : {reason}",
+    "guardMore": "{count} de plus depuis, la dernière à {time}.",
+    "guardDropped": "La garde a abandonné {count} enregistrements car son écrivain ne suivait pas."
   },
   "nodeEvents": {
     "heading": "Événements",
@@ -454,7 +454,9 @@
     "kindLabel": {
       "oomKill": "Arrêt par manque de mémoire",
       "reclaimStall": "Blocage de récupération",
-      "rdmaRegistration": "Échec d'enregistrement RDMA"
+      "rdmaRegistration": "Échec d'enregistrement RDMA",
+      "guardWarn": "Mémoire bientôt épuisée",
+      "guardClear": "Mémoire revenue"
     },
     "where": "Conteneur",
     "detail": "Détail",
@@ -469,7 +471,8 @@
     "noMatch": "Aucun événement enregistré ne correspond.",
     "storeFailed": "Le nœud a répondu mais ses événements n'ont pas pu être enregistrés. Ils sont redemandés à la prochaine interrogation.",
     "notRead": "Les événements de ce nœud n'ont pas encore été lus.",
-    "agentOld": "L'agent de ce nœud est trop ancien pour signaler les événements de l'hôte ; mettez-le à jour."
+    "agentOld": "L'agent de ce nœud est trop ancien pour signaler les événements de l'hôte ; mettez-le à jour.",
+    "afterRestart": "signalé après le redémarrage de l'agent"
   },
   "customFiles": {
     "files": "Fichiers",
@@ -519,7 +522,6 @@
     "warnings": "Avertissements",
     "info": "Info",
     "allNodes": "Tous les nœuds",
-    "timeline": "Chronologie de l'exécution",
     "noEvents": "Aucun événement à afficher",
     "retention": "Les événements de plus de 30 jours sont supprimés. Au plus 1000 événements par exécution."
   },
@@ -540,7 +542,7 @@
     "forget": "Oublier ce nœud",
     "forgetTitle": "Oublier le nœud",
     "forgetConfirm": "Oublier",
-    "forgetBody": "Oublier « {name} » ? Cela abandonne ce que nous savons du nœud. Cela ne touche pas le nœud lui-même — désinstaller un agent et effacer l'identité d'un nœud sont deux actions distinctes.",
+    "forgetBody": "Oublier « {name} » ? Cela abandonne ce que nous savons du nœud et met fin à son identité : son certificat n'ouvre plus de session et ne se renouvelle plus, il doit rejoindre à nouveau pour revenir. L'agent du nœud n'est pas désinstallé.",
     "controlPlane": "Plan de contrôle",
     "none": "Aucun nœud enregistré pour l'instant.",
     "addNote": "L'ajout enregistre le nœud. Y installer l'agent est l'étape suivante, et elle démarre dès que celui-ci est ajouté.",
@@ -718,6 +720,8 @@
       "sudoersHint": "Installe les règles sudo du doctor, comme l'intégration par SSH.",
       "helper": "Installer l'assistant",
       "helperHint": "Ajoute l'assistant privilégié. Demande sudo sur le nœud.",
+      "boot": "Démarrer au boot (Mac uniquement)",
+      "bootHint": "Un Mac démarre l'agent sans session ouverte. Demande sudo ; tout autre nœud l'ignore.",
       "preapproved": "Admettre à l'arrivée",
       "preapprovedNeedsAuth": "Demande la connexion. Sans elle, un nœud attend l'approbation.",
       "preapprovedHint": "Saute l'approbation. À réserver à un nœud sur lequel vous allez la lancer.",
@@ -826,6 +830,8 @@
       "one": "{count} nœud, rangs 0-{last}",
       "other": "{count} nœuds, rangs 0-{last}"
     },
+    "environment": "Environnement",
+    "mounts": "Montages",
     "fromCommand": "(depuis la commande)",
     "privileged": "privilégié",
     "unprivileged": "non privilégié",
@@ -860,125 +866,39 @@
     "yamlOnly": "Veuillez envoyer un fichier .yaml ou .yml"
   },
   "settings": {
-    "access": "Accès",
-    "auth": "Authentification",
-    "authOff": "Cette API répond à tout appelant qui peut l'atteindre. La frontière du navigateur est la vérification d'origine.",
-    "authOn": "La connexion OIDC est requise.",
-    "benchmarking": "Analyse comparative",
-    "benchmarkingHelp": "Afficher la page d'analyse comparative et son API.",
-    "cacheDirs": "Répertoires de cache",
-    "cacheDirsHelp": "Un par ligne. Montés dans chaque conteneur, pour qu'un noyau compilé survive au conteneur qui l'a produit — la différence entre un démarrage à chaud et plusieurs minutes de recompilation.",
-    "caches": "Caches et point d'entrée",
     "clearToken": "Effacer le jeton",
-    "clusterMode": "Forcer le mode grappe",
-    "clusterModeHelp": "Force l'affichage des recettes qui exigent plusieurs nœuds. Elles sont proposées d'office dès qu'un second nœud est inscrit ; ceci sert donc à une grappe encore en construction.",
     "defaultPath": "{backend} (chemin par défaut)",
-    "defaults": "Valeurs par défaut des exécutions",
     "discover": "Découvrir",
     "discoveryIdle": "Détecte les interfaces de ce nœud et les valeurs NCCL qu'elles impliquent. Rapport seulement — rien n'est enregistré.",
     "ethernet": "Ethernet",
-    "externalUrl": "URL externe",
-    "externalUrlHelp": "Épingle la redirection OIDC. Vide, elle est déduite de la requête, ce qui fait confiance à l'en-tête Host.",
-    "features": "Fonctionnalités optionnelles",
-    "featuresHelp": "Interrupteurs qui changent ce que ce plan de contrôle propose, pas la façon dont une exécution se comporte. En désactiver un retire sa page et sa route.",
     "hfActive": "Actif ···{tail}",
-    "hfHelp": "Transmis comme HF_TOKEN au lancement d'une exécution et utilisé pour récupérer les modèles sous condition. Stocké dans ~/.config/spark-pulse/secrets.json ; il n'est jamais renvoyé à cette page.",
     "hfReplace": "Saisir un nouveau jeton pour le remplacer…",
-    "hfToken": "Jeton HuggingFace",
     "hideToken": "Masquer le jeton",
-    "idp": "Fournisseur d'identité",
-    "imageRegistry": "Registre d'images",
-    "imageRegistryLocal": "Un registre complet sur ce nœud. Les nœuds de travail téléchargent d'ici plutôt que depuis Internet.",
     "imageRegistryProxy": "Cache relais de {upstream}. Les nœuds de travail téléchargent d'ici plutôt que depuis Internet.",
     "registryControlOnly": "Sans agent local : ce plan de contrôle n'exécute pas Docker et ne tient donc aucun registre d'images. Les nœuds tirent les images depuis la source.",
-    "controlAgent": "Agent du plan de contrôle",
-    "controlAgentHelp": "auto lance un agent pour cette machine ; off est un déploiement sans nœud propre. Défini dans settings.json ou SPARK_PULSE_CONTROL_AGENT.",
     "infiniband": "InfiniBand",
-    "keepEntrypoint": "Conserver le point d'entrée de l'image",
-    "keepEntrypointHelp": "Désactivé signifie que le script de lancement tourne en PID 1, ce qui met la sortie du moteur dans le journal de l'exécution.",
-    "limits": "Limites du conteneur",
-    "limitsHelp": "Appliquées par-dessus le profil du moteur : une valeur ici l'emporte sur ce que le moteur demandait. Laissez une limite vide pour laisser le moteur décider.",
     "localIp": "IP locale",
-    "mcpEndpoint": "Point de terminaison MCP",
-    "mcpFeatureHelp": "Permet à un client MCP de piloter ce plan de contrôle. Défini dans l'environnement : affiché ici plutôt que modifiable.",
-    "mcpHelp": "Model Context Protocol, sur cette même application et derrière la même authentification.",
-    "memLimit": "Limite de mémoire (Go)",
-    "memLimitHelp": "Vide signifie aucune limite — ce qui n'est pas la même chose qu'une limite de zéro.",
-    "modAllow": "Autoriser — les mods peuvent accéder au réseau",
-    "modDeny": "Refuser — rejeter un mod qui accède au réseau",
-    "modPolicy": "Politique d'accès réseau",
-    "modPolicyHelp": "Un mod est un script shell exécuté dans le conteneur avant le démarrage du moteur. Un mod qui télécharge quelque chose installe du code que personne n'a relu.",
-    "modPolicyLabel": "Politique d'accès réseau des mods",
-    "modWarn": "Avertir — autorisé, mais signalé",
-    "mode600": "mode 600",
-    "mods": "Mods",
     "ncclDisabled": "IB NCCL désactivé",
     "ncclHca": "HCA IB NCCL",
     "ncclNote": "Détecté sur ce nœud. L'épinglage d'interface est par nœud, pas global : enregistrez-les sur l'entrée du nœud dans le registre de la page Parc, que le déploiement lit.",
     "ncclSocket": "Socket NCCL",
     "networkHealthy": "Réseau : sain",
     "networkIssues": "Réseau : problèmes détectés",
-    "noLimit": "aucune limite",
-    "nofile": "Limite de fichiers ouverts",
     "notPinned": "non épinglée",
-    "origins": "Origines autorisées",
-    "originsHelp": "Origines de navigateur autorisées à appeler cette API. Jamais un joker.",
-    "pids": "Limite de processus",
-    "portRange": "Plage de ports",
-    "portRangeEnd": "Fin de la plage de ports",
-    "portRangeHelp": "Une exécution qui ne demande pas de port en reçoit un libre dans cette plage.",
-    "portRangeStart": "Début de la plage de ports",
-    "privileged": "Mode privilégié",
-    "privilegedHelp": "Accès complet à l'hôte. Les périphériques GPU en ont besoin ; rien d'autre ici.",
-    "pullTimeout": "Délai d'inactivité du téléchargement d'image",
-    "pullTimeoutHelp": "Un téléchargement sans progression pendant cette durée est abandonné plutôt que laissé en suspens. Mesuré depuis le dernier octet, non depuis le début.",
-    "readyTimeout": "Délai de disponibilité",
-    "readyTimeoutHelp": "Le temps qu'une exécution peut mettre à répondre à sa sonde de disponibilité avant d'être déclarée en échec. Un gros modèle chargé depuis un disque froid est lent.",
-    "retention": "Conservation de l'historique des exécutions",
-    "retentionHelp": "Les exécutions arrêtées ou en échec plus anciennes que cela sont supprimées automatiquement. 0 = conserver indéfiniment.",
-    "runtime": "Exécution",
-    "runtimeNote": "Comment ce processus est configuré. En lecture seule ici à dessein : ces valeurs sont définies dans settings.json ou l'environnement, et un navigateur capable de les changer contournerait toutes les autres vérifications.",
-    "runtimeRow": "Exécution",
-    "runtimeRowHelp": "Comment les exécutions sont lancées.",
     "save": "Enregistrer les paramètres",
     "saveFailed": "Échec de l'enregistrement des paramètres",
     "savedTo": "Enregistré dans",
-    "secrets": "Secrets",
-    "shm": "Mémoire partagée (Go)",
     "showToken": "Afficher le jeton",
-    "stateStore": "Magasin d'état",
-    "stateStoreHelp": "Exécutions, nœuds, sessions et registre d'enrôlement.",
-    "swapLimit": "Limite mémoire + swap (Go)",
-    "swapLimitHelp": "Total de la mémoire et du swap. Égalez-la à la limite de mémoire pour interdire le swap.",
-    "tabContainers": "Conteneurs",
-    "tabDeployment": "Exécutions",
-    "tabEnvironment": "Environnement",
-    "tabFeatures": "Fonctionnalités",
-    "tabPreferences": "Préférences",
-    "tabSecrets": "Secrets",
     "theUpstream": "la source amont",
-    "timeouts": "Délais et historique",
     "title": "Paramètres",
     "tokenClearFailed": "Échec de l'effacement du jeton",
     "tokenSaveFailed": "Échec de l'enregistrement du jeton",
     "unsaved": "Modifications non enregistrées sur cette page.",
-    "webuiPort": "Port de l'interface web",
-    "webuiPortEnv": "Contrôlé par la variable d'environnement WEBUI_PORT.",
-    "workerThreads": "Fils de travail",
-    "workerThreadsHelp": "Le travail bloquant est déporté ici plutôt qu'exécuté sur la boucle d'événements.",
-    "agentAutoUpdate": "Mettre à jour les agents automatiquement",
-    "healthSweep": "Balayage de santé",
-    "healthSweepHelp": "Fréquence, en secondes, à laquelle les contrôles légers de chaque nœud sont lus par son agent. 0 désactive le balayage ; sinon de 60 à 86400. Il ne répare rien.",
-    "agentAutoUpdateHelp": "Garde l'agent de chaque nœud sur la version livrée par ce plan de contrôle. Un nœud sur un binaire plus ancien est mis à jour par son propre flux, sans SSH. Activé par défaut.",
     "heading": "Paramètres",
-    "envBadge": "env",
     "discard": "Annuler les modifications",
     "more": "En savoir plus",
-    "registrySection": "Registre d'images",
-    "registrySectionHelp": "L'endroit où sont gardées les images de moteur, pour que chaque nœud ne les tire pas depuis Internet.",
-    "registryHost": "Hôte du registre",
-    "registryHostHelp": "Cette machine, un nœud de votre choix, ou aucun. Sans hôte, chaque nœud tire depuis la source.",
-    "registryHostDefault": "Par défaut ({host})",
+    "registryHostDefault": "Ce plan de contrôle (par défaut)",
+    "registryHostDefaultOff": "Désactivé, télécharger depuis l'amont (par défaut)",
     "registryHostControl": "Ce plan de contrôle",
     "registryHostOff": "Désactivé, tirer depuis la source",
     "registryHostUnknown": "{id} (nœud non enregistré)",
@@ -1058,32 +978,15 @@
     "narrowAfterStartOff": "Interdit"
   },
   "mcp": {
-    "status": "État du serveur",
     "active": "Actif",
     "disabled": "Désactivé",
-    "notMounted": "Le point de terminaison MCP n'est pas monté.",
     "turnOn": "Activez-le d'une façon ou d'une autre, puis redémarrez Spark Pulse :",
-    "endpoint": "Point de terminaison",
-    "transport": "Transport",
-    "transportValue": "HTTP Streamable · MCP 2026-07-28 et 2025",
-    "security": "Sécurité",
-    "guides": "Guides de configuration",
-    "curl": "curl — test rapide",
-    "toolsNote": "Voici ce que MCP exposerait. Aucun de ces outils ne peut être appelé tant qu'il est désactivé.",
-    "claudeCode": "Claude Code",
-    "remote": "Claude Desktop, Cursor, VS Code (HTTP distant)",
-    "stdio": "Tout client qui lance un processus (stdio)",
     "stdioBody": "spark-pulse mcp relie stdio à ce point de terminaison, depuis toute machine où spark-pulse est installé. À ajouter dans votre",
     "readOnly": "lecture seule",
     "destructive": "destructif",
-    "securityOpen": "Ouvert tant que la connexion est désactivée",
-    "securityOAuth": "Connexion par OAuth",
-    "claudeCodeBodyOpen": "Ajoutez-le une fois. La connexion est désactivée : rien à envoyer.",
-    "claudeCodeBodyOAuth": "Ajoutez-le une fois. La première fois, Claude Code ouvre votre navigateur pour vous connecter et l'autoriser.",
     "remoteBodyOpen": "Pour un client qui se connecte lui-même à une URL. La connexion est désactivée : l'URL suffit.",
     "remoteBodyOAuth": "Pour un client qui se connecte lui-même à une URL. Il ouvre votre navigateur pour vous connecter et l'autoriser.",
     "clients": "Clients connectés",
-    "clientsHint": "Les clients que vous avez autorisés. En déconnecter un arrête ses jetons immédiatement.",
     "noClients": "Aucun client ne s'est encore connecté.",
     "clientsFailed": "Impossible de lire les clients connectés.",
     "disconnect": "Déconnecter",
@@ -1092,37 +995,12 @@
     "stdioSignIn": "La première fois, il ouvre votre navigateur pour vous connecter et l'autoriser."
   },
   "benchmarking": {
-    "title": "Analyse comparative",
-    "history": "Historique",
-    "summary": "Résumé",
-    "comparison": "Comparaison",
-    "empty": "Aucune analyse lancée pour l'instant.",
-    "emptyHint": "Lancez un banc d'essai depuis une exécution en cours pour voir les résultats ici.",
-    "noData": "Aucune donnée d'analyse pour l'instant.",
-    "noDataHint": "Lancez des analyses pour voir la comparaison des modèles ici.",
-    "colModel": "Modèle",
-    "colThroughput": "Débit",
-    "colLatency": "Latence",
-    "colDecode": "Latence de décodage",
-    "colPrefill": "Vitesse de préremplissage",
-    "colBenchmarked": "Analysé le",
-    "colMetric": "Métrique",
-    "baseline": "Référence (facultatif)",
-    "baselinePlaceholder": "identifiant-d-analyse",
-    "types": "Types d'analyse",
-    "contextLength": "Longueur de contexte",
-    "runFailed": "Échec du lancement de l'analyse",
-    "compareFailed": "Échec de la comparaison des analyses",
-    "delete": "Supprimer cette analyse",
-    "deleteTitle": "Supprimer cette analyse ?",
-    "deleteMessage": "« {name} » et ses mesures seront supprimés définitivement. Rien d'autre ne change.",
-    "deleteFailed": "Échec de la suppression de l'analyse",
-    "offNotice": "Le benchmarking est désactivé : rien ne serait mesuré.",
-    "turnOn": "L'activer dans Réglages → Fonctionnalités",
     "toolMissing": "llama-benchy, l'outil qui mesure une exécution, n'est pas installé sur le plan de contrôle. Installez-le, puis redémarrez le plan de contrôle :",
     "toolMissingHint": "Cliquez sur la commande pour la copier. Lancez-la dans l'environnement Python du plan de contrôle.",
     "copyInstall": "Copier la commande d'installation {command}",
     "installCopied": "Copié dans le presse-papiers",
+    "offNotice": "Le benchmarking est désactivé : rien ne serait mesuré.",
+    "turnOn": "L'activer dans Réglages → Général",
     "imageHint": "Les images sont demandées l'une après l'autre et chronométrées ; la première sert d'échauffement et n'est pas comptée. Un champ vide prend la valeur par défaut.",
     "videoHint": "Un clip prend des minutes : un seul clip court est produit et chronométré, sauf demande contraire. Un champ vide prend la valeur par défaut.",
     "pictures": "Images demandées",
@@ -1135,7 +1013,36 @@
     "embeddingRequests": "Requêtes",
     "batchSize": "Textes par requête",
     "textWords": "Mots par texte",
-    "colTextsPerSecond": "Textes / s",
+    "speechHint": "Des phrases sont prononcées l'une après l'autre et chronométrées par rapport à la durée de la parole produite ; la première sert d'échauffement et n'est pas comptée, et une de plus est demandée en flux pour chronométrer le premier son. Les champs vides prennent les valeurs par défaut : huit phrases, en anglais et en russe, avec la première voix du serveur.",
+    "phrases": "Phrases",
+    "voice": "Voix",
+    "language": "Langue",
+    "phrase": "Texte à dire",
+    "phrasePlaceholder": "Deux phrases intégrées, en anglais et en russe",
+    "transcriptionHint": "Un enregistrement fourni avec le plan de contrôle (FLEURS, CC BY 4.0) est transcrit plusieurs fois de suite et chronométré ; ce qui a été entendu est comparé à ce qui a été dit. La première fois sert d'échauffement et n'est pas comptée.",
+    "transcriptions": "Transcriptions",
+    "recording": "Enregistrement",
+    "recordingEn": "Anglais, 10,8 s",
+    "recordingRu": "Russe, 11,5 s",
+    "api": "API",
+    "apiAuto": "L'une ou l'autre, selon le moteur",
+    "musicHint": "Des chansons sont produites l'une après l'autre et chronométrées par rapport à la durée obtenue. Une chanson prend d'une douzaine de secondes à quelques minutes ; sur ACE-Step, la première charge les modèles et n'est pas comptée. Les champs vides prennent les valeurs par défaut : une chanson de 30 secondes avec un couplet et un refrain.",
+    "songs": "Chansons",
+    "songSeconds": "Durée de la chanson, secondes",
+    "songStyle": "Style musical",
+    "songStylePlaceholder": "Une chanson pop indé entraînante avec une voix féminine lumineuse",
+    "instrumental": "Instrumental, sans paroles",
+    "decisionHint": "Chaque question embarquée par le plan de contrôle (rédigée pour lui, en anglais et en russe, un tiers chacun de choix, d'affirmations oui/non et de notes) est posée une fois et notée ; des températures sont ajustées sur un quart d'entre elles pour montrer ce que donnerait l'étalonnage, sans modifier l'exécution. Puis des lots de questions sur un même état sont chronométrés pendant au moins dix secondes. Les champs vides prennent les valeurs par défaut.",
+    "questionSet": "Questions posées",
+    "questionSetAll": "Anglais et russe, 160",
+    "questionSetEn": "Anglais, 80",
+    "questionSetRu": "Russe, 80",
+    "questionBatch": "Questions par lot",
+    "runFailed": "Échec du lancement de l'analyse",
+    "delete": "Supprimer",
+    "deleteTitle": "Supprimer ce benchmark ?",
+    "deleteMessage": "« {name} » et ses mesures seront supprimés définitivement. Rien d'autre ne change.",
+    "deleteFailed": "Échec de la suppression de l'analyse",
     "kind": {
       "chat": "Conversation",
       "image": "Images",
@@ -1146,122 +1053,346 @@
       "music": "Musique",
       "decision": "Décisions"
     },
-    "colPerPicture": "Par image",
-    "colRange": "Du plus rapide au plus lent",
-    "colPerMinute": "Par minute",
-    "colMegapixels": "Mégapixels / s",
-    "colPerStep": "Par étape",
-    "colPerClip": "Par clip",
-    "colClipLength": "Durée du clip",
-    "colComputePerSecond": "Calcul par seconde de clip",
-    "colFramesPerSecond": "Images / s",
-    "colRequestsPerSecond": "Requêtes / s",
-    "colTokensPerSecond": "Jetons / s",
-    "colPerRequest": "Par requête",
-    "colPeakMemory": "Pic de mémoire du nœud",
-    "colGpuMemory": "Pic de mémoire GPU",
-    "colDimensions": "Taille du vecteur",
-    "colGpuBusy": "GPU occupé",
-    "colGpuPower": "Puissance GPU",
-    "colEnergyRun": "Énergie GPU / analyse",
-    "colEnergyPicture": "Énergie GPU / image",
-    "colEnergyClip": "Énergie GPU / clip",
-    "colEnergyRequest": "Énergie GPU / requête",
-    "colReady": "Délai avant prêt",
-    "compareKinds": "Ces analyses ont mesuré des travaux de nature différente — chat, images, vidéo ou plongements — et leurs chiffres ne se comparent pas. Sélectionnez des analyses d'une même nature.",
-    "metric": {
-      "seconds_per_item": "Secondes pour un",
-      "seconds_min": "Le plus rapide, secondes",
-      "seconds_max": "Le plus lent, secondes",
-      "items_per_minute": "Par minute",
-      "items": "Mesurés",
-      "warmup_seconds": "Échauffement, secondes",
-      "requests_per_second": "Requêtes par seconde",
-      "texts_per_second": "Textes par seconde",
-      "tokens_per_second": "Jetons par seconde",
-      "seconds_per_request": "Secondes par requête",
-      "requests": "Requêtes",
-      "texts": "Textes",
-      "tokens": "Jetons",
-      "dimensions": "Taille du vecteur",
-      "megapixels_per_second": "Mégapixels par seconde",
-      "seconds_per_step": "Secondes par étape",
-      "clip_seconds": "Durée du clip, secondes",
-      "clip_frames": "Durée du clip, images",
-      "compute_seconds_per_clip_second": "Secondes de calcul par seconde de clip",
-      "frames_per_second": "Images par seconde",
-      "node_memory_peak_gb": "Pic de mémoire du nœud, Go",
-      "node_memory_rise_gb": "Hausse de mémoire du nœud, Go",
-      "gpu_memory_peak_gb": "Pic de mémoire GPU, Go",
-      "gpu_utilization_mean": "GPU occupé, moyenne %",
-      "gpu_utilization_peak": "GPU occupé, pic %",
-      "gpu_power_mean_w": "Puissance GPU, moyenne W",
-      "gpu_energy_wh_per_item": "Énergie GPU pour un, Wh",
-      "host_samples": "Relevés du nœud",
-      "ready_seconds": "Délai avant prêt, secondes",
-      "audio_seconds": "Audio, secondes",
-      "compute_seconds_per_audio_second": "Secondes de travail par seconde d'audio",
-      "first_audio_seconds": "Premier son, secondes",
-      "sample_rate": "Fréquence d'échantillonnage, Hz",
-      "word_error_rate": "Taux d'erreur par mot",
-      "accuracy": "Exactitude",
-      "accuracy_choice": "Exactitude sur les choix",
-      "accuracy_noul": "Exactitude sur oui/non",
-      "accuracy_score": "Exactitude sur les notes",
-      "brier": "Score de Brier",
-      "brier_calibrated": "Score de Brier après ajustement",
-      "ece": "Erreur d'étalonnage (ECE)",
-      "ece_calibrated": "Erreur d'étalonnage après ajustement",
-      "question_seconds_p50": "Une question, secondes (p50)",
-      "question_seconds_p95": "Une question, secondes (p95)",
-      "batch_seconds_p50": "Un lot, secondes (p50)",
-      "batch_seconds_p95": "Un lot, secondes (p95)"
+    "title": "Benchmarks",
+    "newBenchmark": "Nouveau benchmark",
+    "count": "{count} benchmarks",
+    "search": "Chercher un benchmark",
+    "allKinds": "Tous",
+    "allResults": "Tous les résultats",
+    "latestOnly": "Dernier par modèle",
+    "empty": "Aucun benchmark pour l'instant",
+    "emptyHint": "Lancez-en un sur un run actif pour voir sa vitesse.",
+    "noMatch": "Aucun benchmark ne correspond",
+    "noMatchHint": "Changez la recherche ou le filtre.",
+    "nodes": {
+      "one": "{count} nœud",
+      "other": "{count} nœuds"
     },
-    "speechHint": "Des phrases sont prononcées l'une après l'autre et chronométrées par rapport à la durée de la parole produite ; la première sert d'échauffement et n'est pas comptée, et une de plus est demandée en flux pour chronométrer le premier son. Les champs vides prennent les valeurs par défaut : huit phrases, en anglais et en russe, avec la première voix du serveur.",
-    "transcriptionHint": "Un enregistrement fourni avec le plan de contrôle (FLEURS, CC BY 4.0) est transcrit plusieurs fois de suite et chronométré ; ce qui a été entendu est comparé à ce qui a été dit. La première fois sert d'échauffement et n'est pas comptée.",
-    "phrases": "Phrases",
-    "voice": "Voix",
-    "voiceCloned": "clonée",
-    "language": "Langue",
-    "phrase": "Texte à dire",
-    "phrasePlaceholder": "Deux phrases intégrées, en anglais et en russe",
-    "transcriptions": "Transcriptions",
-    "recording": "Enregistrement",
-    "recordingEn": "Anglais, 10,8 s",
-    "recordingRu": "Russe, 11,5 s",
-    "api": "API",
-    "apiAuto": "L'une ou l'autre, selon le moteur",
-    "colAudioPerRequest": "Audio par requête",
-    "colWorkPerAudioSecond": "Travail par seconde d'audio",
-    "colFirstAudio": "Premier son",
-    "colWordErrorRate": "Taux d'erreur par mot",
-    "musicHint": "Des chansons sont produites l'une après l'autre et chronométrées par rapport à la durée obtenue. Une chanson prend d'une douzaine de secondes à quelques minutes ; sur ACE-Step, la première charge les modèles et n'est pas comptée. Les champs vides prennent les valeurs par défaut : une chanson de 30 secondes avec un couplet et un refrain.",
-    "songs": "Chansons",
-    "songSeconds": "Durée de la chanson, secondes",
-    "songStyle": "Style musical",
-    "songStylePlaceholder": "Une chanson pop indé entraînante avec une voix féminine lumineuse",
-    "instrumental": "Instrumental, sans paroles",
-    "colPerTrack": "Par morceau",
-    "colTrackLength": "Durée du morceau",
-    "colWorkPerTrackSecond": "Travail par seconde de morceau",
-    "colEnergyTrack": "Énergie GPU / morceau",
-    "decisionHint": "Chaque question embarquée par le plan de contrôle (rédigée pour lui, en anglais et en russe, un tiers chacun de choix, d'affirmations oui/non et de notes) est posée une fois et notée ; des températures sont ajustées sur un quart d'entre elles pour montrer ce que donnerait l'étalonnage, sans modifier l'exécution. Puis des lots de questions sur un même état sont chronométrés pendant au moins dix secondes. Les champs vides prennent les valeurs par défaut.",
-    "questionSet": "Questions posées",
-    "questionSetAll": "Anglais et russe, 160",
-    "questionSetEn": "Anglais, 80",
-    "questionSetRu": "Russe, 80",
-    "questionBatch": "Questions par lot",
-    "colAccuracy": "Exactitude",
-    "colAccuracyChoice": "Choix",
-    "colAccuracyNoul": "Oui/non",
-    "colAccuracyScore": "Note",
-    "colBrier": "Brier (brut → ajusté)",
-    "colEce": "ECE (brut → ajusté)",
-    "colQuestionP50": "Une question, p50",
-    "colQuestionP95": "Une question, p95",
-    "colBatchP50": "Lot, p50",
-    "colQuestionsPerMinute": "Questions / min",
-    "colEnergyQuestion": "Énergie GPU / question"
+    "measuring": "Mesure en cours",
+    "measuringPercent": "Mesure en cours, {percent} %",
+    "failedRow": "Échec : {reason}",
+    "failedNoReason": "Échec",
+    "nothingRow": "N'a rien mesuré",
+    "selectForCompare": "Sélectionner {name} pour comparer",
+    "compareSelected": "Comparer {count}",
+    "clearSelection": "Effacer la sélection",
+    "pickRun": {
+      "title": "Nouveau benchmark",
+      "body": "Choisissez le run à mesurer. Il continue de servir pendant la mesure.",
+      "none": "Aucun run n'est actif. Démarrez-en un, puis mesurez-le ici.",
+      "next": "Continuer"
+    },
+    "back": "Benchmarks",
+    "runAgain": "Relancer",
+    "openRun": "Ouvrir le run",
+    "compareWith": "Comparer avec",
+    "compareWithNone": "Comparer avec…",
+    "ranAt": "Mesuré {when}",
+    "changeFrom": "{change} que le précédent ({when})",
+    "changeFromNeutral": "Précédent : {when}",
+    "noPrevious": "Aucun benchmark antérieur de cette recette avec le même moteur, les mêmes nœuds et les mêmes réglages.",
+    "viewPrevious": "Ouvrir le précédent",
+    "measuredNothing": "Ce benchmark n'a rien mesuré : aucune requête n'a rendu de chiffre. Ce n'est pas un résultat et rien ne le compte.",
+    "failedWhy": "Il a échoué : {reason}",
+    "sectionCharts": "Comment il évolue",
+    "sectionTests": "Chaque test",
+    "sectionNode": "Ce qu'a fait le nœud",
+    "sectionSettings": "Réglages utilisés",
+    "sectionRaw": "Résultat brut",
+    "moreFigures": "Autres chiffres",
+    "chartUsers": "Vitesse selon les utilisateurs en parallèle",
+    "chartUsersX": "Utilisateurs en parallèle",
+    "chartUsersUnit": "jetons/s",
+    "lineTotal": "Tous ensemble",
+    "linePer": "Chaque utilisateur",
+    "chartContext": "Premier mot selon la longueur de la question",
+    "chartContextX": "Question, jetons",
+    "chartContextUnit": "s",
+    "lineFirst": "Premier mot",
+    "colUsers": "Utilisateurs",
+    "colPrompt": "Question, jetons",
+    "colReply": "Réponse, jetons",
+    "colRead": "Lecture, jetons/s",
+    "colTotal": "Vitesse, jetons/s",
+    "colPeak": "Pic, jetons/s",
+    "colFirst": "Premier mot, s",
+    "setting": {
+      "users": "Utilisateurs en parallèle",
+      "context_tokens": "Question, jetons",
+      "reply_tokens": "Réponse, jetons",
+      "engine": "Moteur",
+      "nodes": "Nœuds",
+      "size": "Taille",
+      "steps": "Étapes",
+      "seconds": "Durée, secondes",
+      "batch_size": "Textes par requête",
+      "words": "Mots par texte",
+      "language": "Langue",
+      "api": "API",
+      "min_seconds": "Au moins, secondes",
+      "latency_requests": "Lots chronométrés",
+      "instrumental": "Instrumental",
+      "num_frames": "Images",
+      "fps": "Images par seconde",
+      "guidance_scale": "Guidage",
+      "tokens": "Compté d'après",
+      "response_format": "Format",
+      "stream": "En flux",
+      "voice": "Voix"
+    },
+    "tokenCounting": {
+      "token_ids": "Les identifiants de jetons du moteur",
+      "usage": "Le compte d'usage du moteur",
+      "tokenizer": "Un tokeniseur local",
+      "chunks": "Un jeton par morceau, environ"
+    },
+    "yes": "Oui",
+    "rawHint": "Le rapport de l'outil, tel qu'il est stocké.",
+    "direction": {
+      "higher": "Plus haut, c'est mieux",
+      "lower": "Plus bas, c'est mieux",
+      "neutral": "Ni l'un ni l'autre n'est mieux"
+    },
+    "say": {
+      "chat": "{value} jetons/s pour un utilisateur",
+      "chatUsers": "{value} jetons/s pour {users} utilisateurs",
+      "image": "{value} s par image",
+      "imageAt": "{value} s par image, {size}",
+      "video": "{value} s par clip",
+      "embedding": "{value} textes par seconde",
+      "speech": "{value} s de travail par seconde de parole",
+      "transcription": "{value} s de travail par seconde d'audio",
+      "music": "{value} s de travail par seconde de musique",
+      "decision": "{value} % de questions réussies"
+    },
+    "sayBeside": {
+      "first_token_seconds": "premier mot en {value} s",
+      "word_error_rate": "{value} % de mots faux",
+      "first_audio_seconds": "premier son en {value} s"
+    },
+    "change": {
+      "faster": "plus rapide",
+      "slower": "plus lent",
+      "better": "mieux",
+      "worse": "moins bien",
+      "same": "à peu près pareil"
+    },
+    "compare": {
+      "title": "Comparer des benchmarks",
+      "need": "Choisissez au moins deux benchmarks du même type à comparer.",
+      "base": "Comparé à",
+      "baseTag": "référence",
+      "figure": "Chiffre",
+      "differ": "Ils ont tourné avec des réglages différents : les chiffres ne se comparent pas à l'identique :",
+      "noFigures": "Ces benchmarks n'ont aucun chiffre en commun.",
+      "failed": "Comparaison impossible : {error}",
+      "kinds": "Ces benchmarks ont mesuré des travaux de types différents. Leurs chiffres ne se comparent pas ; choisissez des benchmarks du même type.",
+      "empty": "L'un d'eux n'a rien mesuré : il n'y a rien à comparer.",
+      "running": "L'un d'eux est encore en cours de mesure. Comparez-les une fois terminé.",
+      "failedRun": "L'un d'eux a échoué : il n'y a rien à comparer.",
+      "and": "{first} et {second}"
+    },
+    "preset": {
+      "heading": "Que voulez-vous savoir ?",
+      "quick": {
+        "title": "Contrôle rapide",
+        "says": "À quelle vitesse répond-il pour une personne ?"
+      },
+      "users": {
+        "title": "Plusieurs utilisateurs",
+        "says": "Comment tient-il quand plusieurs personnes demandent en même temps ?"
+      },
+      "context": {
+        "title": "Long contexte",
+        "says": "De combien une longue question le ralentit-elle ?"
+      }
+    },
+    "contextUnknown": "La recette n'indique pas de limite de contexte : une longue question ne peut pas être dimensionnée sans risque.",
+    "takes": "Jusqu'à environ {time}",
+    "takesUnknown": "Aucun benchmark antérieur de cette recette pour estimer la durée.",
+    "advanced": "Avancé",
+    "advancedHint": "Ce qui est donné à l'outil. Les listes sont séparées par des virgules.",
+    "advPrompt": "Tailles de question, jetons",
+    "advReply": "Tailles de réponse, jetons",
+    "advDepth": "Contexte avant la question, jetons",
+    "advUsers": "Utilisateurs en parallèle",
+    "advRuns": "Passes par test",
+    "advInvalid": "Chaque liste prend des entiers positifs séparés par des virgules.",
+    "warnShared": "Un benchmark envoie de vraies requêtes à un run que d'autres personnes utilisent peut-être. Elles le verront ralentir pendant la mesure.",
+    "metric": {
+      "single_user_tps": {
+        "label": "Vitesse pour un utilisateur",
+        "help": "Combien de jetons par seconde il écrit quand une seule personne demande."
+      },
+      "base_tps": {
+        "label": "Vitesse",
+        "help": "Jetons par seconde avec le moins d'utilisateurs mesuré."
+      },
+      "best_total_tps": {
+        "label": "Meilleure vitesse totale",
+        "help": "Le plus de jetons par seconde écrits pour tout le monde ensemble, et avec combien d'utilisateurs."
+      },
+      "prefill_tps": {
+        "label": "Vitesse de lecture",
+        "help": "La vitesse à laquelle il lit la question, en jetons par seconde."
+      },
+      "first_token_seconds": {
+        "label": "Premier mot",
+        "help": "Le temps avant l'apparition du premier mot de la réponse."
+      },
+      "seconds_per_item": {
+        "label": "Durée d'un élément",
+        "help": "Le temps que prend une image, un clip, une phrase, un morceau ou une question."
+      },
+      "items_per_minute": {
+        "label": "Par minute",
+        "help": "Combien il en produit par minute, l'un après l'autre."
+      },
+      "megapixels_per_second": {
+        "label": "Pixels par seconde",
+        "help": "Millions de pixels dessinés chaque seconde, pour comparer des tailles."
+      },
+      "seconds_per_step": {
+        "label": "Durée d'une étape",
+        "help": "Le temps d'une étape de génération."
+      },
+      "compute_seconds_per_clip_second": {
+        "label": "Travail par seconde de clip",
+        "help": "Secondes de travail pour chaque seconde de vidéo produite. Sous 1, c'est plus rapide que le temps réel."
+      },
+      "frames_per_second": {
+        "label": "Images par seconde",
+        "help": "Images vidéo produites chaque seconde."
+      },
+      "compute_seconds_per_audio_second": {
+        "label": "Travail par seconde de son",
+        "help": "Secondes de travail pour chaque seconde de son. Sous 1, c'est plus rapide que le temps réel."
+      },
+      "first_audio_seconds": {
+        "label": "Premier son",
+        "help": "Le temps avant d'entendre le premier son."
+      },
+      "warmup_seconds": {
+        "label": "Première requête",
+        "help": "Le temps en plus de la toute première requête, pendant que le moteur charge ce qu'il lui faut."
+      },
+      "texts_per_second": {
+        "label": "Textes par seconde",
+        "help": "Combien de textes il transforme en vecteurs chaque seconde."
+      },
+      "requests_per_second": {
+        "label": "Requêtes par seconde",
+        "help": "Combien de requêtes il traite chaque seconde."
+      },
+      "tokens_per_second": {
+        "label": "Jetons par seconde",
+        "help": "Combien de jetons de texte il lit chaque seconde."
+      },
+      "seconds_per_request": {
+        "label": "Durée d'une requête",
+        "help": "Le temps d'une requête."
+      },
+      "word_error_rate": {
+        "label": "Mots faux",
+        "help": "La part des mots qu'il a mal compris."
+      },
+      "accuracy": {
+        "label": "Questions réussies",
+        "help": "La part des questions du test auxquelles il a bien répondu."
+      },
+      "accuracy_choice": {
+        "label": "Réussies, à choix",
+        "help": "Bonnes réponses parmi les questions à choix."
+      },
+      "accuracy_noul": {
+        "label": "Réussies, oui ou non",
+        "help": "Bonnes réponses parmi les affirmations à oui ou non."
+      },
+      "accuracy_score": {
+        "label": "Réussies, notes",
+        "help": "Bonnes réponses parmi les questions demandant une note."
+      },
+      "brier": {
+        "label": "Score de Brier",
+        "help": "L'écart entre sa confiance et la vérité. 0 est parfait."
+      },
+      "brier_calibrated": {
+        "label": "Score de Brier, ajusté",
+        "help": "Le même après avoir recalé sa confiance sur les réponses."
+      },
+      "ece": {
+        "label": "Erreur de calibration",
+        "help": "L'écart entre la confiance annoncée et la fréquence des bonnes réponses."
+      },
+      "ece_calibrated": {
+        "label": "Erreur de calibration, ajustée",
+        "help": "La même après avoir recalé sa confiance."
+      },
+      "question_seconds_p95": {
+        "label": "Question lente",
+        "help": "Le temps des questions les plus lentes, 1 sur 20."
+      },
+      "batch_seconds_p50": {
+        "label": "Un lot, en général",
+        "help": "Le temps habituel d'un lot de questions."
+      },
+      "batch_seconds_p95": {
+        "label": "Un lot, lent",
+        "help": "Le temps des lots les plus lents, 1 sur 20."
+      },
+      "gpu_power_mean_w": {
+        "label": "Puissance du GPU",
+        "help": "La puissance moyenne du GPU pendant la mesure."
+      },
+      "gpu_utilization_mean": {
+        "label": "GPU occupé",
+        "help": "À quel point le GPU était occupé en moyenne pendant la mesure."
+      },
+      "node_memory_peak_gb": {
+        "label": "Mémoire, pic",
+        "help": "Le maximum de mémoire utilisé par le nœud."
+      },
+      "node_memory_rise_gb": {
+        "label": "Mémoire ajoutée",
+        "help": "La mémoire utilisée en plus par le nœud par rapport au début."
+      },
+      "gpu_memory_peak_gb": {
+        "label": "Mémoire GPU, pic",
+        "help": "Le maximum de mémoire tenu par le GPU."
+      },
+      "ready_seconds": {
+        "label": "Temps de démarrage",
+        "help": "Le temps que le run a mis à commencer à répondre."
+      }
+    },
+    "atUsers": "Atteint avec {users} utilisateurs.",
+    "group": {
+      "speed": "Vitesse",
+      "wait": "Attente",
+      "quality": "Qualité",
+      "node": "Nœud"
+    },
+    "energyFor": {
+      "chat": "Énergie, benchmark entier",
+      "image": "Énergie par image",
+      "video": "Énergie par clip",
+      "embedding": "Énergie par requête",
+      "speech": "Énergie par requête",
+      "transcription": "Énergie par requête",
+      "music": "Énergie par morceau",
+      "decision": "Énergie par question"
+    },
+    "energyHelp": {
+      "chat": "Ce que le GPU a consommé sur tout le benchmark, en wattheures.",
+      "image": "Ce que le GPU a consommé pour produire une image, en wattheures.",
+      "video": "Ce que le GPU a consommé pour produire un clip, en wattheures.",
+      "embedding": "Ce que le GPU a consommé pour une requête, en wattheures.",
+      "speech": "Ce que le GPU a consommé pour une requête, en wattheures.",
+      "transcription": "Ce que le GPU a consommé pour une requête, en wattheures.",
+      "music": "Ce que le GPU a consommé pour produire un morceau, en wattheures.",
+      "decision": "Ce que le GPU a consommé pour répondre à une question, en wattheures."
+    },
+    "takesBasis": "Les durées sont des plafonds, estimés d'après le dernier benchmark de cette recette."
   },
   "oci": {
     "noRegistries": "Aucun registre configuré",
@@ -1342,7 +1473,6 @@
     "heading": "Exécutions",
     "tabLive": "En cours",
     "tabFinished": "Terminées",
-    "tabBenchmarks": "Analyses",
     "empty": "Aucune exécution — déployez une recette.",
     "emptyHint": "Les recettes sont sur la page Déployer.",
     "noneLive": "Rien ne tourne.",
@@ -1351,8 +1481,8 @@
     "noneFinishedHint": "Une exécution arrêtée reste ici, avec ses journaux.",
     "seeAll": "Voir les exécutions.",
     "thisNode": "ce nœud",
-    "throughput": "Débit",
-    "firstToken": "Premier jeton",
+    "throughput": "Dernier benchmark",
+    "firstToken": "Premier mot",
     "serving": "En service",
     "ended": "Fin",
     "uptime": "depuis {duration}",
@@ -1384,10 +1514,6 @@
     "noLogs": "Aucun journal pour l'instant…",
     "vsBaseline": "vs référence",
     "compare": "Comparer la sélection",
-    "selected": {
-      "one": "{count} exécution sélectionnée",
-      "other": "{count} exécutions sélectionnées"
-    },
     "head": "tête",
     "rank": "rang {rank}",
     "orphanRank": "Le rang {rank} n'a pas pu être confirmé arrêté",
@@ -1460,10 +1586,6 @@
       "net_rdma_reg_mr_failed": "Enregistrement RDMA",
       "other": "Événement de l'hôte"
     },
-    "secondsPerPicture": "{seconds} s / image",
-    "secondsPerClip": "{seconds} s par clip",
-    "textsPerSecond": "{texts} textes/s",
-    "secondsPerAudioSecond": "{seconds} s / seconde d'audio",
     "speechText": "Voici une chose surprenante à propos de {topic}.",
     "songLyrics": "[verse]\nOn m'a conté une histoire sur {topic}\nEt je l'ai chantée jusqu'à la maison",
     "songStyle": "Une chanson pop acoustique et lumineuse, voix féminine chaleureuse, 100 BPM",
@@ -1482,7 +1604,8 @@
     "copyCurlDecision": "Copier un curl qui pose deux questions sur un message à cette exécution",
     "copyCurlDecisionTitle": "Copier un curl prêt à lancer : un choix et une question oui/non sur un message au support, avec des probabilités en réponse",
     "copyCurlSongJobTitle": "Copier un extrait prêt à lancer : une tâche de chanson de 30 s lancée, suivie jusqu'à la fin et enregistrée dans song.wav (nécessite jq ; la première chanson charge les modèles et prend plus de temps)",
-    "details": "Détails"
+    "details": "Détails",
+    "tryIt": "Essayer"
   },
   "library": {
     "cacheUnreachable": "Injoignable",
@@ -1584,10 +1707,6 @@
     "killError": "Impossible d'arrêter le PID {pid}"
   },
   "settingsPage": {
-    "tabMcp": "MCP",
-    "shmHelp": "/dev/shm. Les travailleurs en parallélisme de tenseurs y font transiter les tenseurs ; trop petit, cela se manifeste par un blocage et non par une erreur.",
-    "pidsHelp": "Processus et fils qu'un conteneur peut détenir. Un moteur à nombreux travailleurs en exige plus que la valeur Docker par défaut.",
-    "nofileHelp": "Descripteurs de fichiers ouverts qu'un conteneur peut détenir. Un gros modèle représente des milliers de fragments.",
     "defaultEngineHint": "Utilisé par une recette qui n'en nomme aucun.",
     "indexTtlHint": "Durée de réutilisation d'un index récupéré avant qu'il soit relu.",
     "sourcesHint": "D'où un modèle est téléchargé. Un nom inscrit ici est ce que sélectionnent le formulaire de téléchargement et le champ source d'une recette.",
@@ -1597,22 +1716,15 @@
     "runNow": "Lancer maintenant",
     "autoUpdateSkipped": "Ignoré.",
     "autoUpdateDone": "{count} recette(s) mise(s) à jour.",
-    "mcpSameOrigin": "Cette page est servie par le serveur dorsal : {endpoint} est donc la même origine.",
     "mcpDevServer": "Cette page est le serveur de développement Vite sur le port {devPort} ; MCP réside sur le serveur dorsal, à {endpoint}.",
-    "mcpOffHint": "Ce serveur a démarré avec MCP désactivé.",
     "mcpNotMountedBody": "Rien n'écoute à /mcp — un client pointé là serait refusé. Aucun point de terminaison n'est affiché tant qu'il n'est pas réactivé.",
     "envVarLabel": "variable d'environnement",
-    "callToolLabel": "appeler get_memory",
-    "toolsHeading": "Outils ({count})",
-    "toolsHint": "Ce que le point de terminaison offre à un client, lu sur le serveur — pas une liste tenue à la main ici.",
     "toolsFailed": "Impossible de lire la liste des outils depuis {endpoint}.",
-    "guidesHint": "Chaque extrait porte le point de terminaison ci-dessus : il n'y a rien à compléter.",
     "indexesFromEnv": "Défini par SPARK_PULSE_ENGINE_INDEXES dans l'environnement du processus ; modifiez-le là.",
     "useDefaultIndex": "Utiliser l'index par défaut",
     "indexFetched": "· {count} moteurs, récupéré le {time}",
     "indexNeverFetched": "· pas encore récupéré",
-    "addServerLabel": "ajouter le serveur",
-    "discoverLabel": "découvrir le serveur"
+    "addServerLabel": "ajouter le serveur"
   },
   "deployPort": {
     "label": "Port de l'API",
@@ -1684,9 +1796,11 @@
     "freeOf": "libres sur {total}",
     "memSystem": "Système et autres processus",
     "memOther": "Processus GPU non lancés par Spark Pulse",
+    "memoryRunningOut": "La mémoire est bientôt épuisée",
     "memoryUnknown": "Mémoire non signalée",
     "agentOutdated": "Agent obsolète",
     "gpu": "GPU",
+    "cpu": "CPU",
     "temp": "Temp.",
     "power": "Puissance",
     "liveRuns": "Exécutions actives",
@@ -1805,6 +1919,12 @@
     "runChecksAgain": "Relancer",
     "checksIdle": "Les vérifications se connectent au nœud. Lancez-les au besoin.",
     "noGpu": "Aucun GPU signalé.",
+    "cpu": "CPU",
+    "cpuBusiestCore": "cœur le plus chargé {percent} %",
+    "cpuUse": "Utilisation du CPU",
+    "cpuBusiestCoreSeries": "Cœur le plus chargé",
+    "hottestSensorValue": "capteur le plus chaud {celsius} °C",
+    "hottestSensor": "Capteur le plus chaud",
     "memoryShape": "Libre contigu",
     "memoryShapeDetail": "{contiguous} sur {free} en blocs de 2 Mio ou plus · le plus grand {largest}",
     "memoryShapeFragmented": "Fragmentée. Compactez-la avant la prochaine exécution.",
@@ -1835,25 +1955,11 @@
     "historyCaption": "Lu sur le nœud toutes les dix secondes et gardé uniquement dans la mémoire du plan de contrôle. Redémarrer Spark Pulse le vide."
   },
   "memorySettings": {
-    "tab": "Mémoire",
-    "title": "Mémoire",
-    "hint": "Comment la mémoire libre est préparée avant le démarrage d'une exécution.",
     "enableAll": "Tout activer",
-    "compact": "Compacter avant le lancement",
-    "compactHelp": "Vide les caches et compacte la mémoire de chaque nœud inactif avant le démarrage. Exige la règle sudoers de l'agent.",
-    "lazyNccl": "Communicateurs NCCL paresseux",
-    "lazyNcclHelp": "Expérimental, torch 2.16 et suivants. Les rangs multi-nœuds créent leurs communicateurs NCCL au premier usage.",
-    "previewCompact": "La mémoire est compactée sur chaque nœud inactif avant le lancement.",
-    "checkLaunch": "Vérifier la mémoire avant le lancement",
-    "checkLaunchHelp": "Attend de la mémoire libre, en vidant les caches au besoin, avant le démarrage d'une exécution.",
-    "launchWait": "Attente de mémoire",
-    "launchWaitHelp": "Secondes qu'un lancement attend la mémoire avant d'échouer. 0 vérifie une seule fois.",
-    "stallEvent": "Seuil d'événement de blocage",
-    "stallEventHelp": "Un blocage de récupération ou de compaction d'au moins cette durée est enregistré comme événement du nœud. Les plus courts ne comptent que dans les totaux."
+    "previewCompact": "La mémoire est compactée sur chaque nœud inactif avant le lancement."
   },
   "nodeCleanup": {
     "title": "Nettoyage du nœud",
-    "settingsHint": "Vérifié par le médecin de chaque nœud. Rien n'est appliqué d'ici.",
     "items": {
       "desktop": {
         "name": "Session de bureau",
@@ -1890,6 +1996,10 @@
       "splash": {
         "name": "Écran de démarrage",
         "help": "Lit la ligne de commande du noyau. Indicatif : une modification de GRUB et un redémarrage, à la main."
+      },
+      "display_memory": {
+        "name": "Mémoire d'affichage",
+        "help": "Un conseil : aucun bureau ne tourne, ce qui n'est pas la même chose qu'aucun écran connecté. Sans écran, le menu du firmware peut rendre la mémoire d'affichage. Un redémarrage est nécessaire."
       }
     },
     "doctor": {
@@ -1901,7 +2011,8 @@
         "applied": "Appliqué",
         "notApplied": "Non appliqué",
         "notPresent": "Absent de ce nœud",
-        "unknown": "Non lu"
+        "unknown": "Non lu",
+        "tip": "À régler dans le firmware"
       },
       "holds": "Occupe {size}",
       "apply": "Appliquer",
@@ -2000,6 +2111,83 @@
       "sweep": "balayage"
     }
   },
+  "gpuClock": {
+    "title": "Limite d'horloge du GPU",
+    "subtitle": "Garde le GPU à cette horloge ou en dessous.",
+    "aboutLabel": "À propos de la limite d'horloge du GPU",
+    "about": "Plafonne la vitesse de l'horloge du GPU (nvidia-smi -lgc) et garde le plafond après un redémarrage. Un autre utilisateur a mesuré moins de chaleur et de consommation pour environ 1 % de vitesse ; rien ici ne l'a mesuré sur votre nœud. Une limite posée à la main ne peut pas être relue, et Réinitialiser les horloges efface toute limite, y compris celle posée à la main. Retirez-la avant de retirer l'assistant, qui la laisse en place : sudo systemctl disable --now spark-pulse-gpu-clock.service, puis sudo rm /etc/systemd/system/spark-pulse-gpu-clock.service et sudo nvidia-smi -rgc.",
+    "none": "Aucune limite posée par Spark Pulse",
+    "limited": "Limité à {mhz} MHz",
+    "kept": "Conservée après un redémarrage",
+    "applyRecommended": "Limiter à {mhz} MHz (suggéré)",
+    "other": "Autre valeur",
+    "remove": "Retirer la limite",
+    "apply": "Appliquer",
+    "mhz": "MHz",
+    "mhzLabel": "Limite en MHz",
+    "range": "De {min} à {max} MHz.",
+    "effect": {
+      "wait": "À vérifier à la prochaine charge.",
+      "in": "En vigueur : {mhz} MHz en charge.",
+      "not": "Pas en vigueur : {mhz} MHz en charge, au-dessus de la limite."
+    },
+    "reason": {
+      "no_helper": "Ce nœud n'a pas d'assistant, qui pose la limite.",
+      "helper_down": "L'assistant de ce nœud ne tourne pas.",
+      "helper_old": "L'assistant de ce nœud est trop ancien pour cela. Mettez-le à jour.",
+      "no_gpu": "Ce nœud n'a pas de pilote NVIDIA.",
+      "unreachable": "Le nœud n'a pas répondu.",
+      "failed": "La limite n'a pas pu être lue : {detail}"
+    },
+    "peerAt": "{name} est à {mhz} MHz",
+    "peerNone": "{name} n'a pas de limite",
+    "differ": "Un run sur plusieurs nœuds va à la vitesse du plus lent : {nodes}.",
+    "notApplied": "Fixée à {mhz} MHz, mais pas appliquée depuis le dernier démarrage",
+    "applyAgain": "Appliquer de nouveau",
+    "reset": "Réinitialiser les horloges",
+    "resetNote": "Efface toute limite, y compris celle posée à la main.",
+    "trial": {
+      "noLimit": "aucune limite",
+      "running": "Mesure de {run} : étape {step} sur {total}",
+      "realUsers": "Les vrais utilisateurs de ce run le remarqueront.",
+      "cancel": "Annuler et remettre",
+      "runLabel": "Run à mesurer",
+      "start": "Mesurer {mhz} MHz contre l'état actuel (environ {minutes} min)",
+      "noRun": "Mesurer demande un run de chat déjà en service sur ce nœud. Rien n'est démarré pour vous.",
+      "speed": {
+        "change": "vitesse {percent} % (entre {low} % et {high} %)"
+      },
+      "temperature": {
+        "change": "{delta} °C"
+      },
+      "power": {
+        "change": "{percent} % de puissance"
+      },
+      "verdict": "À {mhz} MHz sur {nodes} : {parts}.",
+      "noDifference": "Aucune différence mesurable de vitesse à {mhz} MHz sur {nodes} ; un écart de {detectable} % aurait été vu.",
+      "keep": "Garder {mhz} MHz",
+      "undo": "Annuler",
+      "undone": "Remis à : {before}.",
+      "compare": "Comparer les mesures",
+      "ended": {
+        "cancelled": "Annulée.",
+        "error": "Elle a échoué.",
+        "interrupted": "Le plan de contrôle s'est arrêté pendant la mesure."
+      },
+      "restored": "Le réglage a été remis comme il était.",
+      "notRestored": "Un nœud n'a pas encore pu être remis ; on réessaie jusqu'à ce que ce soit fait, un jour au plus.",
+      "everyNode": "Change {nodes}, tous.",
+      "traffic": "Trop d'autres requêtes pour conclure.",
+      "unknown": "Pas de réponse : une mesure manque.",
+      "trafficUnchecked": "Les autres requêtes sur le moteur n'ont pas pu être vérifiées.",
+      "indicative": "(indicatif : le GPU met plus longtemps à se stabiliser)",
+      "applyAnyway": "Appliquer {mhz} MHz quand même",
+      "putBack": "Rien n'est resté appliqué : chaque nœud est comme avant.",
+      "owedWhy": "{node} reste à remettre : {why}",
+      "stopTrying": "Arrêter d'essayer"
+    },
+    "measuring": "Une mesure est en cours sur ce nœud : annulez-la d'abord."
+  },
   "nodeGpu": {
     "heading": "GPU",
     "graphicsClock": "Fréquence graphique",
@@ -2034,16 +2222,455 @@
     "wiredLimitDefault": "Choisie par macOS",
     "whyNotNvml": "Pourquoi pas NVML",
     "whyNoClock": "Pourquoi la fréquence manque",
-    "finding": "{gpu} est bridé : {reasons}.",
+    "finding": "{gpu} : {reasons}.",
     "fault": {
-      "powerCap": "Limite de puissance",
-      "thermal": "Thermique",
-      "powerBrake": "Frein de puissance",
-      "hwSlowdown": "Ralentissement matériel"
+      "powerCap": "Tenu à la limite de puissance",
+      "thermal": "Ralenti par la chaleur",
+      "powerBrake": "Ralenti par le frein de puissance",
+      "hwSlowdown": "Ralenti par le matériel"
     }
   },
   "nodeEventSources": {
     "notWatching": "Les erreurs GPU ne sont pas surveillées sur ce nœud.",
     "unknown": "On ne sait pas encore si les erreurs GPU sont surveillées."
+  },
+  "streams": {
+    "logGap": "Des lignes n'ont pas été lues : il en a été écrit plus qu'une lecture n'en contient.",
+    "readingsStale": "Les mesures en direct se sont arrêtées. Ce sont les dernières reçues.",
+    "logRepeated": "Les dernières lignes se répètent : de nouvelles peuvent s'y cacher.",
+    "serverError": "Le flux a signalé : {message}",
+    "lost": "La connexion en direct a été perdue. Dernière mise à jour : {time}.",
+    "reconnecting": "Reconnexion au flux en direct.",
+    "refused": "Le serveur a refusé la connexion en direct."
+  },
+  "settingsConflict": {
+    "changedElsewhere": "Modifié ailleurs depuis le chargement de cette page : {keys}. Rien n'a été enregistré ; vérifiez les valeurs et enregistrez à nouveau."
+  },
+  "readErrors": {
+    "failed": "Impossible de lire {what} : {error}",
+    "engines": "les moteurs",
+    "models": "les modèles",
+    "nodes": "les nœuds",
+    "registry": "la liste des nœuds",
+    "findings": "les constats des nœuds",
+    "events": "les événements du run",
+    "metrics": "les métriques du moteur",
+    "helper": "l'état du helper",
+    "versions": "les versions de la collection",
+    "downloads": "les téléchargements",
+    "scheduled": "les déploiements en attente",
+    "pulls": "les téléchargements d'images",
+    "nodesHeld": "Le déploiement est suspendu tant qu'ils ne sont pas chargés.",
+    "retry": "Réessayer"
+  },
+  "helperUpdate": {
+    "pending": "Une mise à jour du helper est en attente.",
+    "pendingUnits": "Une mise à jour du helper est en attente pour : {units}.",
+    "unavailable": "Les mises à jour du helper sont désactivées ici : {reason}"
+  },
+  "settingsForm": {
+    "sections": {
+      "general": "Général",
+      "runs": "Exécutions",
+      "nodes": "Nœuds",
+      "access": "Accès",
+      "about": "À propos"
+    },
+    "rows": {
+      "theme": {
+        "name": "Thème de couleur",
+        "help": "Système suit votre système d'exploitation."
+      },
+      "language": {
+        "name": "Langue",
+        "help": "Les recettes, les journaux et ce que rapportent les moteurs restent dans la langue où ils ont été écrits."
+      },
+      "hf_token": {
+        "name": "Jeton Hugging Face",
+        "help": "Permet aux exécutions de télécharger des modèles à accès restreint ou privés. Il est gardé sur cette machine dans secrets.json et seuls ses quatre derniers caractères sont affichés."
+      },
+      "benchmarking": {
+        "name": "Page des benchmarks",
+        "help": "Active ou désactive la page des benchmarks et son API."
+      },
+      "playground": {
+        "name": "Page du terrain d'essai",
+        "help": "Active ou désactive la page du terrain d'essai et son API. Elle permet d'essayer une exécution depuis l'application."
+      },
+      "port_range": {
+        "name": "Plage de ports",
+        "help": "Une exécution qui ne demande pas de port en reçoit un libre dans cette plage."
+      },
+      "ready_timeout": {
+        "name": "Délai pour être prête",
+        "help": "Le temps dont une exécution dispose pour répondre à son contrôle de disponibilité avant d'être déclarée en échec. Un gros modèle chargé depuis un disque froid est lent."
+      },
+      "retention": {
+        "name": "Conserver les exécutions terminées",
+        "help": "Les exécutions arrêtées ou en échec plus anciennes que cela sont supprimées. 0 les garde toujours."
+      },
+      "memory_check": {
+        "name": "Vérifier la mémoire avant un démarrage",
+        "help": "Attend de la mémoire libre, en vidant les caches au besoin, avant qu'une exécution démarre."
+      },
+      "launch_wait": {
+        "name": "Attente maximale de mémoire",
+        "help": "Combien de temps un démarrage attend de la mémoire avant d'échouer. 0 vérifie une seule fois."
+      },
+      "compact": {
+        "name": "Compacter la mémoire avant un démarrage",
+        "help": "Vide les caches et compacte la mémoire de chaque nœud inactif d'abord. Le helper s'en charge quand il est installé sur le nœud ; sinon il faut la règle sudo de l'agent."
+      },
+      "mod_policy": {
+        "name": "Mods qui téléchargent depuis le réseau",
+        "help": "Un mod est un script exécuté dans le conteneur avant le moteur. Ce réglage cherche curl, wget et pip dans son run.sh pour le signaler ou le refuser ; il n'arrête pas un mod qui sort du réseau autrement."
+      },
+      "privileged": {
+        "name": "Conteneurs privilégiés",
+        "help": "Donne aux conteneurs de chaque exécution tous les périphériques de l'hôte, dont le GPU a besoin. Ne le désactivez que pour des moteurs qui fonctionnent sans."
+      },
+      "memory_limit": {
+        "name": "Limite de mémoire",
+        "help": "La mémoire maximale d'un conteneur. Vide signifie aucune limite, ce qui n'est pas la même chose que 0."
+      },
+      "swap_limit": {
+        "name": "Limite de mémoire et de swap",
+        "help": "Égale à la limite de mémoire, elle interdit le swap. Vide signifie aucune limite."
+      },
+      "shm": {
+        "name": "Mémoire partagée",
+        "help": "/dev/shm. Les workers en parallélisme tensoriel y font passer les tenseurs ; trop petite, elle se voit comme un blocage, pas comme une erreur."
+      },
+      "pids": {
+        "name": "Limite de processus",
+        "help": "Processus et threads qu'un conteneur peut détenir. Un moteur avec beaucoup de workers en demande plus que la valeur par défaut de Docker."
+      },
+      "nofile": {
+        "name": "Limite de fichiers ouverts",
+        "help": "Descripteurs de fichiers qu'un conteneur peut détenir. Un gros modèle, ce sont des milliers de fragments."
+      },
+      "cache_dirs": {
+        "name": "Répertoires de cache",
+        "help": "Un par ligne. Montés dans chaque conteneur, pour qu'un noyau compilé survive au conteneur qui l'a construit."
+      },
+      "pull_stall": {
+        "name": "Délai de blocage d'un téléchargement d'image",
+        "help": "Un téléchargement sans progrès pendant ce temps est abandonné. Mesuré depuis le dernier octet, pas depuis le début. 0 le désactive."
+      },
+      "lazy_nccl": {
+        "name": "Communicateurs NCCL paresseux",
+        "help": "Expérimental, torch 2.16 et suivants : les rangs multi-nœuds construisent les communicateurs NCCL à la première utilisation."
+      },
+      "agent_auto_update": {
+        "name": "Mettre à jour les agents automatiquement",
+        "help": "Garde l'agent de chaque nœud à la version que ce plan de contrôle fournit, par sa propre connexion."
+      },
+      "sweep": {
+        "name": "Intervalle des contrôles de santé",
+        "help": "À quelle fréquence les contrôles légers de chaque nœud sont lus. 0 les désactive ; sinon de une minute à un jour. Cela ne répare rien."
+      },
+      "memory_guard": {
+        "name": "Garde mémoire",
+        "help": "L'agent de chaque nœud surveille sa mémoire et le signale quand le nœud va en manquer, avant qu'il se fige. Il n'arrête rien."
+      },
+      "registry_host": {
+        "name": "Registre d'images",
+        "help": "Où les images de moteurs sont gardées pour que les nœuds ne les téléchargent pas chacun depuis Internet. Désactivé : chaque nœud télécharge depuis la source."
+      },
+      "node_cleanup": {
+        "name": "Nettoyage des nœuds",
+        "help": "Des services que le médecin de chaque nœud vérifie et peut libérer. Rien n'est modifié d'ici ; une réparation se choisit sur un nœud."
+      },
+      "stall_event": {
+        "name": "Seuil d'événement de blocage",
+        "help": "Un blocage isolé de récupération ou de compactage d'au moins cette durée est enregistré comme événement du nœud. Les plus courts ne comptent que dans les totaux."
+      },
+      "sign_in": {
+        "name": "Connexion",
+        "help": "Si l'interface et l'API demandent qui vous êtes."
+      },
+      "external_url": {
+        "name": "Adresse externe",
+        "help": "Fixe la redirection de connexion. Vide : elle est déduite de la requête."
+      },
+      "origins": {
+        "name": "Origines autorisées",
+        "help": "Origines de navigateur qui peuvent appeler cette API. Jamais un joker."
+      },
+      "mcp": {
+        "name": "MCP",
+        "help": "Permet à un client MCP de piloter ce plan de contrôle, derrière la même connexion."
+      },
+      "version": {
+        "name": "Version",
+        "help": "Le plan de contrôle que vous utilisez."
+      },
+      "database": {
+        "name": "Base de données",
+        "help": "Exécutions, nœuds, sessions et registre d'enrôlement."
+      },
+      "config_file": {
+        "name": "Fichier de configuration",
+        "help": "Où les réglages de cette page sont enregistrés."
+      },
+      "webui_port": {
+        "name": "Port de l'interface web",
+        "help": "Où ce plan de contrôle écoute."
+      },
+      "control_agent": {
+        "name": "Agent de contrôle",
+        "help": "Si cette machine est un nœud à part entière."
+      },
+      "environment": {
+        "name": "Fixé par l'environnement",
+        "help": "Variables définies pour ce processus. Un réglage qu'elles fixent ne se change pas ici."
+      }
+    },
+    "options": {
+      "memory_guard": {
+        "warn": "Signaler",
+        "off": "Désactivée"
+      },
+      "mod_policy": {
+        "allow": "Autoriser",
+        "warn": "Signaler, et l'exécuter quand même",
+        "deny": "Le refuser"
+      }
+    },
+    "units": {
+      "seconds": "secondes",
+      "minutes": "minutes",
+      "days": "jours",
+      "ms": "ms",
+      "gb": "Go"
+    },
+    "applies": {
+      "nextRun": "S'applique dès la prochaine exécution.",
+      "nextPull": "S'applique dès le prochain téléchargement d'image.",
+      "nextCheck": "S'applique au prochain contrôle de santé.",
+      "nextCleanup": "S'applique au prochain nettoyage des anciennes exécutions.",
+      "now": "S'applique dès l'enregistrement."
+    },
+    "noLimit": "aucune limite",
+    "default": "Par défaut : {value}",
+    "fixedBy": "Fixé par {variable} dans l'environnement de ce processus ; changez-le là.",
+    "resetRow": "Remettre {name} à sa valeur par défaut",
+    "unitOf": "Unité de {name}",
+    "advanced": "Avancé",
+    "advancedChanged": {
+      "one": "{count} modifié",
+      "other": "{count} modifiés"
+    },
+    "registryDefault": "Par défaut ({host})",
+    "registryNow": "Actuellement : {where}",
+    "registryNone": "aucun registre ne tourne",
+    "portStart": "Début de la plage de ports",
+    "portEnd": "Fin de la plage de ports",
+    "thisBrowser": "Ce navigateur",
+    "thisBrowserHint": "Gardé dans ce navigateur, jamais envoyé au plan de contrôle.",
+    "controlPlane": "Plan de contrôle",
+    "theme": {
+      "system": "Système",
+      "light": "Clair",
+      "dark": "Sombre",
+      "systemHint": "Suivre le système d'exploitation",
+      "lightHint": "Toujours clair",
+      "darkHint": "Toujours sombre"
+    },
+    "languageFailed": "La langue n'a pas pu être chargée, rien n'a changé.",
+    "hfNotSet": "Non défini.",
+    "turnAllOff": "Tout désactiver",
+    "runsHint": "Un changement s'applique dès la prochaine exécution, sauf mention contraire sur la ligne.",
+    "nodesHint": "Comment les machines sont entretenues.",
+    "reach": "Qui peut y accéder",
+    "signInOn": "La connexion est activée : l'interface et l'API demandent une session de votre fournisseur d'identité.",
+    "signInOff": "La connexion est désactivée : quiconque atteint cette adresse peut l'utiliser. Un navigateur sur un autre site reste refusé par le contrôle d'origine.",
+    "signInDocs": "Comment fonctionne la connexion",
+    "nothingFixed": "Rien n'est fixé par l'environnement.",
+    "search": "Rechercher un réglage",
+    "noMatch": "Aucun réglage ne correspond à « {query} ».",
+    "unsaved": {
+      "one": "{count} modification non enregistrée sur cette page.",
+      "other": "{count} modifications non enregistrées sur cette page."
+    },
+    "refused": "Non enregistré : un réglage a été refusé.",
+    "leaveTitle": "Quitter sans enregistrer ?",
+    "controlAgentAuto": "Cette machine fait aussi tourner des modèles.",
+    "controlAgentOff": "Contrôle seul : aucun modèle ne tourne sur cette machine.",
+    "leaveBody": {
+      "one": "{count} modification de cette page n'est pas enregistrée et sera perdue.",
+      "other": "{count} modifications de cette page ne sont pas enregistrées et seront perdues."
+    },
+    "leave": "Quitter",
+    "mcp": {
+      "tools": {
+        "one": "{count} outil",
+        "other": "{count} outils"
+      },
+      "filterTools": "Filtrer les outils",
+      "noTool": "Aucun outil ne correspond.",
+      "signedIn": "Les clients se connectent par OAuth.",
+      "open": "Ouvert tant que la connexion est désactivée.",
+      "otherClients": "Autres clients"
+    },
+    "cards": {
+      "runs": "Démarrer une exécution",
+      "nodes": "Entretien",
+      "about": "Cette installation"
+    }
+  },
+  "playground": {
+    "title": "Terrain d'essai",
+    "description": "Essayez un modèle en cours d'exécution, et vérifiez qu'il fonctionne.",
+    "run": "Exécution",
+    "runLabel": "{model} sur {node} ({kind})",
+    "later": "viendra dans une prochaine version",
+    "laterNote": "Les exécutions vidéo et musique sont de longs travaux. Le terrain d'essai ne les prend pas encore en charge.",
+    "kept": "Rien n'est conservé ici : une conversation reste dans cette page et disparaît quand vous la quittez.",
+    "failed": "Impossible de lire les exécutions : {error}",
+    "save": "Enregistrer",
+    "copy": "Copier",
+    "copied": "Copié",
+    "empty": {
+      "title": "Aucune exécution n'est prête à essayer.",
+      "action": "Ouvrir les recettes"
+    },
+    "check": {
+      "button": "Vérifier ce modèle",
+      "works": "Il fonctionne.",
+      "looksWrong": "Il a répondu, mais la réponse semble fausse : {reason}.",
+      "failed": "Il a échoué.",
+      "firstToken": "premier jeton {value}",
+      "total": "durée totale {value}",
+      "rate": "{value} jetons par seconde",
+      "tokens": "{value} jetons",
+      "reason": {
+        "empty_text": "le texte est vide",
+        "zero_vector": "le vecteur ne contient que des zéros",
+        "bad_vector": "le vecteur n'est pas fait de nombres",
+        "no_answers": "aucune probabilité n'est revenue",
+        "bad_picture": "l'image ne peut pas être décodée",
+        "silent_audio": "le son est silencieux",
+        "bad_audio": "le son ne peut pas être décodé",
+        "unknown": "la réponse est inutilisable"
+      },
+      "note": {
+        "only_thought": "Il n'a fait que réfléchir : aucun mot n'est venu dans la limite donnée.",
+        "cut_short": "La réponse a été coupée.",
+        "cloned_sample": "Il faut une voix à copier : il a parlé avec l'échantillon fourni."
+      },
+      "back": {
+        "characters": "{value} caractères",
+        "dimensions": "{value} nombres",
+        "picture": "image de {width}×{height}",
+        "seconds": "{value} de son",
+        "words": "{value} mots",
+        "answers": "{value} réponses"
+      }
+    },
+    "chat": {
+      "system": "Consigne système",
+      "maxTokens": "Jetons max",
+      "temperature": "Température",
+      "modelDefault": "Défaut du modèle",
+      "thinking": "Réflexion",
+      "thinkingHint": "Certains modèles réfléchissent quand même.",
+      "thinkingOff": "Désactivée",
+      "conversation": "Conversation",
+      "pictureSent": "Une image était jointe.",
+      "thought": "Réflexion",
+      "stopped": "Arrêtée.",
+      "message": "Message",
+      "placeholder": "Écrivez un message",
+      "send": "Envoyer",
+      "stop": "Arrêter",
+      "clear": "Effacer",
+      "attach": "Joindre une image",
+      "keys": "Entrée envoie. Maj+Entrée passe à la ligne.",
+      "firstToken": "premier jeton {value}",
+      "rate": "{value} jetons par seconde",
+      "tokensIn": "{value} jetons en entrée",
+      "tokensOut": "{value} jetons en sortie",
+      "took": "durée {value}",
+      "options": "Options",
+      "optionsChanged": "{count} modifiée(s)",
+      "cutShort": "Interrompue : le flux s'est arrêté avant la fin de la réponse.",
+      "thinksAnyway": "Ce modèle réfléchit même avec la réflexion désactivée."
+    },
+    "embedding": {
+      "first": "Texte",
+      "second": "Second texte",
+      "secondHint": "Facultatif. Avec deux textes, vous voyez leur ressemblance.",
+      "embed": "Calculer",
+      "dimensions": "Dimensions",
+      "similarity": "Similarité",
+      "tokens": "Jetons",
+      "preview": "Premières valeurs",
+      "took": "Durée"
+    },
+    "decision": {
+      "state": "Situation",
+      "type": "Type",
+      "choice": "Choix",
+      "yesNo": "Oui ou non",
+      "score": "Échelle",
+      "question": "Question",
+      "options": "Options",
+      "optionsHint": "Séparées par des virgules",
+      "remove": "Retirer la question",
+      "add": "Ajouter une question",
+      "ask": "Demander",
+      "unknown": "inconnu",
+      "took": "durée {value}",
+      "example": {
+        "state": "La commande 4417 est arrivée cassée. J'ai été débité deux fois. Merci de me rembourser aujourd'hui.",
+        "team": "Quelle équipe doit prendre ce ticket ?",
+        "teams": "facturation, assistance technique, livraison",
+        "refund": "Le client demande un remboursement.",
+        "urgent": "Quelle est l'urgence ?",
+        "levels": "faible, normale, haute, critique"
+      },
+      "stateHint": "Ce que le modèle juge : un message, une fiche, un rapport."
+    },
+    "image": {
+      "prompt": "Description",
+      "size": "Taille",
+      "sizeHint": "Largeur x hauteur, par exemple 512x512.",
+      "steps": "Étapes",
+      "seed": "Graine",
+      "engineDefault": "Défaut du moteur",
+      "newEachTime": "Nouvelle à chaque fois",
+      "make": "Créer une image",
+      "undecodable": "Le moteur a répondu, mais l'image est illisible.",
+      "took": "durée {value}, graine {seed}"
+    },
+    "speech": {
+      "text": "Texte à dire",
+      "voice": "Voix",
+      "engineDefault": "Défaut du moteur",
+      "speak": "Dire",
+      "undecodable": "Le moteur a répondu, mais le son est illisible.",
+      "silent": "Le son est silencieux.",
+      "took": "durée {value}, {length} de son",
+      "cloneTitle": "Ce modèle copie une voix",
+      "cloneExplain": "Il n'a pas de voix propre. Donnez-lui un enregistrement et ce qu'on y dit, ou prenez l'échantillon fourni.",
+      "cloneFile": "Enregistrement",
+      "cloneText": "Ce que dit l'enregistrement",
+      "cloneSample": "Utiliser l'échantillon fourni"
+    },
+    "transcription": {
+      "file": "Enregistrement",
+      "language": "Langue",
+      "languageHint": "Facultative, par exemple fr.",
+      "transcribe": "Transcrire",
+      "record": "Enregistrer",
+      "stopRecording": "Arrêter l'enregistrement",
+      "micInsecure": "Le micro ne fonctionne que sur une page sécurisée (https, ou localhost). Cette page est en http simple : choisissez plutôt un fichier.",
+      "micUnsupported": "Ce navigateur ne peut pas enregistrer. Choisissez plutôt un fichier.",
+      "nothingHeard": "Rien n'a été entendu.",
+      "took": "durée {value}"
+    },
+    "runLabelNoNode": "{model} ({kind})",
+    "fileUnreadable": "Ce fichier n'a pas pu être lu."
   }
 }

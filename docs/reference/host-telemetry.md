@@ -1,4 +1,7 @@
-# Host telemetry: NVML and eBPF
+---
+title: 'Host telemetry: NVML and eBPF'
+description: What a node reports about its GPU and kernel, where each reading comes from, and what happens when it cannot be read.
+---
 
 What a node reports about its GPU and its kernel beyond `/proc`, where each reading comes from, and what happens when it cannot be read. The readers are the helper's NVML sensor and its `serve` unit's eBPF probes ([the privileged helper](helper.md)). The agent asks them, and the control plane stores what they say.
 
@@ -19,9 +22,9 @@ Every measurement in the agent protocol is optional, and this rule holds at ever
 
 `spark-pulse-helper gpu-sensor` runs as the agent's own user and loads `libnvidia-ml.so.1` at run time. The agent asks it first on every stats poll and falls back to `nvidia-smi` on any failure (`helper/src/sensor.rs`, `agent/src/executor/gpu_sensor.rs`).
 
-### Support matrix, GB10
+### Support matrix
 
-Measured on both Sparks (driver 580.159.03 and 580.173.02, CUDA 13.0, compute capability 12.1). User and root gave the same answer for every call, so no call the sensor makes needs root. The [NVML support matrix](../research/nvml-support-matrix.md) has the raw record and the fixtures.
+Measured on both Sparks (GB10: driver 580.159.03 and 580.173.02, CUDA 13.0, compute capability 12.1) and on an RTX 4090 laptop (driver 620.70.06, compute capability 8.9), natively and under WSL2 (the Windows driver). On the GB10, user and root gave the same answer for every call, so no call the sensor makes needs root. The [NVML support matrix](../research/nvml-support-matrix.md) has the raw record and the fixtures. A discrete Blackwell card has not been measured, and neither has an RTX 3060.
 
 | Reading | GB10 | What the node page does |
 |---|---|---|
@@ -45,7 +48,23 @@ Measured on both Sparks (driver 580.159.03 and 580.173.02, CUDA 13.0, compute ca
 
 **The RTX 3060 column is pending.** The workstation has not been measured yet, and its fixtures and the `WORKSTATION` simulation profile's NVML fields come with #484.
 
+### CPU use and the hottest sensor
+
+The agent reads both without root, with the `load` and `gpus` sections of `GetNodeStats`.
+
+| Reading | Source | Notes |
+|---|---|---|
+| CPU use, all cores | `/proc/stat` (Linux), `host_processor_info` (macOS) | percent of the time the cores could have worked, over the interval since the agent's previous read |
+| Busiest core | the same counters, per core | the use of the most loaded core over the same interval; the kernel moves work between cores, so it is a reading of the node, not of one program |
+| Hottest sensor, with its zone | `/sys/class/thermal/thermal_zone*/{type,temp}`, and `coretemp`, `k10temp`, `zenpower` and `cpu_thermal` in `/sys/class/hwmon` | the highest of them; a GB10 has seven `acpitz` zones, and its GPU reading is said to sit 7 to 17 C below the hottest. A Mac publishes none a program that is not root can read, so it sends none |
+
+Unknown is never 0. A percentage is absent for the first read, for a counter that went backwards, and when a core appeared or vanished between two reads. A sensor reading of 0, below zero or above 125 C is absent. `iowait` is idle time, so it is not counted as busy; `steal` is. Two reads less than a second apart share one answer, so the live page and the history sampler do not disturb each other. An agent older than the fields leaves them unset and the page shows nothing. `load_average_1m` is absent, not 0, when it could not be read.
+
+The node page's CPU tile shows the total and "busiest core N%"; the Temperature tile keeps the GPU figure and says "hottest sensor N C" beneath it. History keeps both CPU readings and the hottest sensor for the same hour as the GPU.
+
 A steady poll of every field costs 2 to 3 ms on a GB10, against 21 to 25 ms for one `nvidia-smi` fork.
+
+Under WSL2 the driver registers no event type, so the Events list says GPU errors are not being watched, and the process list is empty: per-process GPU memory is not available there.
 
 ### GPU events
 
@@ -63,7 +82,7 @@ The helper's `serve` unit loads three BPF objects with `aya`. They are built in 
 | Reclaim and compaction stalls | `ebpf.reclaim` | `vmscan:mm_vmscan_direct_reclaim_begin`/`_end`, `compaction:mm_compaction_begin`/`_end` and `mm_compaction_try_to_compact_pages` | a per-container histogram read every 5 s into a 60 s window (`ReadStallSummaries`); a single stall of at least `memory.stall_event_ms` is also a `mem.reclaim_stall` event |
 | RDMA registration failure (experimental) | `ebpf.rdma` | kprobe/kretprobe on `ib_umem_get` and `mlx5_ib_reg_user_mr`, only for symbols the kernel's BTF names and only on a host with RoCE links | `net.rdma_reg_mr_failed` with errno and length |
 
-The reclaim probe aggregates in the kernel: it never writes one ring record per stall. `memory.stall_event_ms` (Settings → Memory, default 500, 100 to 60000) is passed into the object at run time. When the compaction tracepoints cannot attach, compaction is reported as unavailable beside real reclaim figures. The RDMA event is the symptom of a `reg_mr` ENOMEM, not its cause. On the cluster that produced it, the cause was a kernel bug, so the event is evidence for the doctor.
+The reclaim probe aggregates in the kernel: it never writes one ring record per stall. `memory.stall_event_ms` (Settings → Nodes → Advanced, default 500, 100 to 60000) is passed into the object at run time. When the compaction tracepoints cannot attach, compaction is reported as unavailable beside real reclaim figures. The RDMA event is the symptom of a `reg_mr` ENOMEM, not its cause. On the cluster that produced it, the cause was a kernel bug, so the event is evidence for the doctor.
 
 Each kill, stall and registration failure that the managed-container list attributes to a run is also published on that run's timeline. Stalls are collapsed to one entry per container per minute.
 
@@ -85,6 +104,30 @@ RDMA bypasses the network stack, so the interface's `statistics/tx_bytes` does n
 
 The control plane differences the counters every ten seconds into Gbit/s, timed by the node's own uptime at the read so a slow answer does not distort the rate. A counter that went backwards, a silence, or a count that could not be read is an unknown rate, never zero. An agent older than the field sends no `fabric`, and the page asks for its update.
 
+## The memory guard
+
+Two threads of the agent (`executor/guard.rs`), and the line between them is the design.
+
+**The guard's thread** keeps `/proc/meminfo`, `/proc/pressure/memory` and `/proc/vmstat` open and reads them with `pread` into buffers allocated once. It samples every second, and five times a second while `MemAvailable` is under 8 GiB. After it has started it allocates nothing, takes no lock, scans no process, logs nothing and writes no file: its state is atomics, and it hands a fixed-size record (one sample a second, and each verdict) to a preallocated ring of atomics. A full ring drops the newest record and counts it; the guard never waits. What it reads and writes (its buffers, the rings, 128 KiB of its stack, pre-faulted) is `mlock`ed, and `locked` in the answer is true only when all of that was. `locked: false` means the kernel refused to lock the guard's pages: the agent raises its soft `RLIMIT_MEMLOCK` to the hard limit's room (1 MiB is enough; about 205 KB are used) and never lowers either, so a hard limit under that is the cause. The agent's unit is left as it is, because `LimitMEMLOCK=1M` would also lower a higher limit the unit inherits; on such a node set `LimitMEMLOCK=infinity` (or at least `1M`) in a drop-in for the agent's unit and restart it. The guard still works unlocked, and says so. The program's code is not locked: under extreme pressure its pages can still be evicted, which is why a thread that stops ticking is reported (`stalled`, after 10 s).
+
+**The writer's thread** is an ordinary one. It keeps the series, builds the events, finds the biggest process, logs and writes the files, and may wait on a disk as long as it likes. Nothing waits for it.
+
+| | |
+|---|---|
+| Floor | 2.5% of `MemTotal`, at least 3 GiB and never more than 10% of it (an 8 GB PC: 0.8 GB) |
+| Warn | `MemAvailable` under the floor for 15 s, at least three observed low samples, and (PSI `full avg10` at least 5, or at least 1000 pages/s read back from swap over the last ~5 s) |
+| Clear | `MemAvailable` at 1.5 times the floor, or nothing pressing for 5 minutes (then the page no longer says memory is short) |
+| Unknown | a late tick keeps the time already counted, counts the gap and adds no evidence; a gap alone never warns. A missed read, no PSI reading, a window under 3 s, a `pswpin` that goes backwards: never a trigger |
+| Not watched | no `/proc/pressure/memory`; a file that stops answering for three ticks (`psi=0` gives `EOPNOTSUPP`), said with the file; macOS. Never `MemAvailable` alone |
+
+Every warn leaves its series on the node. A warn is an event once per 30 minutes of the guard's own clock (a wall clock that steps back cannot silence it), unless it is clearly worse than the one reported (10% less available memory or more: `worse_than_reported_bytes`); the others are counted (`suppressed_warns` in the next event, and `more_warns` with `last_warn_unix_ms` in the fact, which the node page shows as "N more since"). Events come from the source `guard`: `mem.guard_warn` (severity 2, with `avail_bytes`, `total_bytes`, `floor_bytes`, `psi_full_avg10`, `swapin_per_s`, `low_for_s`, `late_ticks`, `record`, and the biggest process by RSS as `pid`, `comm`, `top_rss_bytes`) and `mem.guard_clear` (`reason`: `recovered` or `no_pressure`). The outbox is a ring of 64; what it drops is a gap record. The last warn not yet handed over is kept in `pending-warn.json` and reported (`reported_after_restart`) when the agent is back after a reset.
+
+**Files**, in `memory-guard/` under the agent's identity directory (`~/.config/spark-pulse/agent/`): `mode` (`off` or `warn`; a missing file is `warn`, an empty, unknown or linked one reads as `warn` and the answer says so), `pending-warn.json`, and `records/warn-<number>.csv` (a sequence the guard counts, never a clock) (`t_ms, avail_bytes, total_bytes, psi_full_avg10, pswpin`, one row a second). A record gets the 150 s before the warn written and synced at the warn, then the rows after it appended and synced every 5 s for 150 s, so a machine that freezes and is reset still leaves a file. The ten with the highest numbers are kept. `spark-pulse-agent uninstall` keeps the directory with the identity; `--remove-identity` removes it.
+
+`SetMemoryGuard {mode}` (`off` or `warn`) sets the mode: the agent writes the file only when the mode differs (a unique temp file, synced, renamed, never following a link) and answers with the guard's fact. The control plane compares the mode each node reports with `memory.guard` and sends the command when they differ, so a node that connects, and a change in Settings, are both covered. `include: ["memory_guard"]` returns `NodeStats.memory_guard` (`mode`, `state`, `reason`, `locked`, `more_warns`, `last_warn_unix_ms`, and what the guard had to drop: `dropped_samples`, `dropped_verdicts`, `dropped_events`). `stalled` is also a writer thread that is dead or has not run for 10 s ("events cannot be delivered"), and `not_running` an agent that started no guard (which is not an agent too old to have one). When the verdict ring is nearly full a clear gives way, never the warn; an agent older than the field sends none, which the page shows as "update the agent", never as off. A node that cannot be asked shows the last state with its age.
+
+The fixtures in `agent/tests/guard/` say in their headers which readings are real (the three healthy points, held constant: MemAvailable 6.4 GB with 7.7 GB swap used; 20.9 GB with 8.9 GB swap; 24.5 GB with 8.3 GB swap, `full avg10` 0.00, about 60 swap-ins a second, IO `full avg300` 20.6 from unrelated builds) and which are synthetic. They check that the rules do not fire on those points; they are not evidence for the thresholds.
+
 ## Where it is kept
 
 | Reading | Kept | Lost on |
@@ -92,7 +135,7 @@ The control plane differences the counters every ten seconds into Gbit/s, timed 
 | Every other GPU reading (NVML or `nvidia-smi`) | not kept: read live by `/api/memory` and `/sse/metrics` | nothing to lose |
 | GPU use, temperature, power, memory and fabric traffic over time | in memory, 360 readings per node every 10 s (one hour), read by `GET /api/memory/history` (MCP `get_usage_history`) | a control-plane restart |
 | Memory pressure, vmstat counters, stall series | in memory, 720 readings per node every 5 s (one hour), read by `GET /api/nodes/{id}/signals` (MCP `get_node_signals`) | a control-plane restart (the page says when its window began) |
-| Host events (`gpu.xid`, `gpu.throttle`, `mem.oom_kill`, `mem.reclaim_stall`, `net.rdma_reg_mr_failed`) | the `node_events` table, 1000 rows per node and 30 days, read by `GET /api/nodes/{id}/events` (MCP `get_node_events`) | nothing; agent, helper and control-plane restarts neither lose nor repeat them, and a loss before they were read is stored as a gap |
+| Host events (`gpu.xid`, `gpu.throttle`, `mem.oom_kill`, `mem.reclaim_stall`, `net.rdma_reg_mr_failed`, `mem.guard_warn`, `mem.guard_clear`) | the `node_events` table, 1000 rows per node and 30 days, read by `GET /api/nodes/{id}/events` (MCP `get_node_events`) | nothing; agent, helper and control-plane restarts neither lose nor repeat them, and a loss before they were read is stored as a gap |
 | Events attributed to a run | that run's event timeline, 1000 per run and 30 days | the run's record being deleted |
 
 The helper's own ring holds 1000 events and the sensor's 256. The agent polls both into its own 1000-entry ring, and the control plane polls the agent every 5 s with a cursor. [Monitoring](../guide/monitoring.md#node-events) describes the page.

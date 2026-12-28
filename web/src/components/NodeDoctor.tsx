@@ -229,7 +229,8 @@ function TuningSection({
 }) {
   const { t } = useI18n();
   const [asking, setAsking] = useState<DoctorFinding | null>(null);
-  const present = findings.filter((f) => f.tuning?.present);
+  // A tip has nothing to read back, so it is in neither count.
+  const present = findings.filter((f) => f.tuning?.present && !f.tuning.tip);
   const applied = present.filter((f) => f.tuning?.applied).length;
 
   const confirmBody = (f: DoctorFinding) => {
@@ -266,7 +267,9 @@ function TuningSection({
                   ? "unknown"
                   : !info.present
                     ? "notPresent"
-                    : info.applied
+                    : info.tip
+                      ? "tip"
+                      : info.applied
                       ? "applied"
                       : "notApplied";
               const commands = info.applied ? info.restore_commands : info.apply_commands;
@@ -485,6 +488,9 @@ export default function NodeDoctor({ node, onChanged, onDiagnosed, onInstallHelp
   // deps so a re-render of the page never diagnoses again.
   const diagnosed = useRef(onDiagnosed);
   diagnosed.current = onDiagnosed;
+  // The same for the translator: a language change is no reason to ask the node.
+  const tRef = useRef(t);
+  tRef.current = t;
 
   const diagnose = useCallback(async () => {
     const mine = ++latestDiagnose.current;
@@ -500,7 +506,7 @@ export default function NodeDoctor({ node, onChanged, onDiagnosed, onInstallHelp
       diagnosed.current?.();
     } catch (e) {
       if (stale()) return;
-      setError(e instanceof Error ? e.message : t("nodes.doctor.diagnoseFailed"));
+      setError(e instanceof Error ? e.message : tRef.current("nodes.doctor.diagnoseFailed"));
     } finally {
       if (!stale()) {
         diagnoseInFlight.current = false;

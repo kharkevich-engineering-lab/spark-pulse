@@ -23,12 +23,20 @@ modules import it directly.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import tempfile
+import threading
 import time
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
+
+try:  # not on Windows; the lock then holds within one process only
+    import fcntl
+except ImportError:  # pragma: no cover
+    fcntl = None  # type: ignore[assignment]
 
 __all__ = [
     "StateFileError",
@@ -36,7 +44,79 @@ __all__ = [
     "write_text_atomic",
     "read_state_file",
     "quarantine_corrupt",
+    "harden_config_dir",
+    "file_lock",
 ]
+
+_THREAD_LOCKS: dict[str, threading.RLock] = {}
+_THREAD_LOCKS_GUARD = threading.Lock()
+_HELD = threading.local()
+
+
+@contextlib.contextmanager
+def file_lock(path: Path | str) -> Iterator[None]:
+    """Hold the lock for a read-modify-write of one state file.
+
+    Two parts, because there are two kinds of writer. A process-wide lock keeps
+    two threads of this process (the request threadpool) apart; an ``flock`` on
+    a sibling ``<name>.lock`` keeps another process (the CLI, a second replica
+    on the same disk) apart. Both are held across the whole load, change and
+    save, which an atomic write alone does not give: two writers that each
+    load, change and replace lose the other's keys. Re-entrant for the thread
+    that holds it, so a writer may call another that locks the same file.
+    """
+    key = str(Path(path).resolve())
+    with _THREAD_LOCKS_GUARD:
+        thread_lock = _THREAD_LOCKS.setdefault(key, threading.RLock())
+    held: dict[str, int] = _HELD.__dict__.setdefault("paths", {})
+    with thread_lock:
+        depth = held.get(key, 0)
+        fd = None
+        if depth == 0 and fcntl is not None:
+            lock_path = Path(key + ".lock")
+            lock_path.parent.mkdir(parents=True, exist_ok=True)
+            fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        held[key] = depth + 1
+        try:
+            yield
+        finally:
+            held[key] = depth
+            if fd is not None:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+                finally:
+                    os.close(fd)
+
+
+#: Files in the config directory that carry credentials.
+CREDENTIAL_FILES = ("secrets.json", "settings.json", "registries.yaml")
+
+
+def harden_config_dir(directory: Path | str | None = None) -> list[str]:
+    """Make the config directory 0700 and its credential files 0600.
+
+    Installs from earlier versions left them world-readable; this is run at
+    start so an existing install is tightened, not only a new one. Returns
+    what it changed. A path that is missing or not ours to change is skipped.
+    """
+    if directory is None:
+        from spark_pulse import config as config_module
+
+        directory = config_module._SETTINGS_PATH.parent
+    root = Path(directory)
+    changed: list[str] = []
+    targets = [(root, 0o700)] + [(root / name, 0o600) for name in CREDENTIAL_FILES]
+    for target, mode in targets:
+        try:
+            if target.is_symlink() or not target.exists():
+                continue
+            if (target.stat().st_mode & 0o777) != mode:
+                os.chmod(target, mode)
+                changed.append(str(target))
+        except OSError:
+            continue
+    return changed
 
 
 class StateFileError(RuntimeError):
@@ -79,7 +159,9 @@ def _fsync_dir(directory: Path) -> None:
         os.close(dir_fd)
 
 
-def write_text_atomic(path: Path | str, text: str, *, mode: int = 0o644) -> None:
+def write_text_atomic(
+    path: Path | str, text: str, *, mode: int = 0o644, private_dir: bool = False
+) -> None:
     """Write ``text`` to ``path`` atomically and durably.
 
     The sequence is: temp file in the same directory, write, ``flush``,
@@ -97,7 +179,9 @@ def write_text_atomic(path: Path | str, text: str, *, mode: int = 0o644) -> None
     """
     path = Path(path)
     directory = path.parent
-    directory.mkdir(parents=True, exist_ok=True)
+    # ``private_dir``: the config directory, which holds credentials, is 0700
+    # when this write is what creates it. No other directory is touched.
+    directory.mkdir(parents=True, exist_ok=True, mode=0o700 if private_dir else 0o777)
 
     fd, tmp_name = tempfile.mkstemp(
         prefix=f".{path.name}.", suffix=".tmp", dir=str(directory)
@@ -123,6 +207,7 @@ def write_json_atomic(
     mode: int = 0o644,
     indent: int | None = 2,
     default: Any = None,
+    private_dir: bool = False,
 ) -> None:
     """Write ``data`` as JSON to ``path`` atomically and durably.
 
@@ -134,6 +219,7 @@ def write_json_atomic(
         path,
         json.dumps(data, indent=indent, default=default),
         mode=mode,
+        private_dir=private_dir,
     )
 
 

@@ -10,6 +10,7 @@ before the upgrade can still be seen, read, stopped and deleted — see
 from __future__ import annotations
 
 import importlib
+import shutil
 import threading
 from unittest.mock import patch
 
@@ -155,6 +156,97 @@ class TestDispatchRouting:
         assert plan["runtime"] == "native"
         assert plan["engine"] == "vllm"
         assert env["docker"].list_managed_containers() == []
+
+
+class TestModsAreCheckedOncePerDeploy:
+    """A mod is judged when the run is planned: in the preview, and before a
+    create pulls or starts anything."""
+
+    @pytest.fixture
+    def mods(self, env, tmp_path, monkeypatch):
+        root = tmp_path / "custom-mods"
+        root.mkdir()
+        monkeypatch.setattr(tools.custom_files, "_CUSTOM_MODS_DIR", root)
+
+        def add(name, script):
+            (root / name).mkdir()
+            (root / name / "run.sh").write_text(script)
+
+        def recipe(*names):
+            return patch.object(
+                tools.recipes,
+                "get_recipe",
+                side_effect=lambda rid, *a, **kw: {**RECIPE, "mods": list(names)},
+            )
+
+        return add, recipe
+
+    def test_a_dangerous_mod_is_shown_in_the_preview_and_refuses_the_create(
+        self, client, env, mods
+    ):
+        add, recipe = mods
+        add("bad", "#!/bin/sh\nrm -rf /\n")
+        with recipe("bad"):
+            planned = client.post(
+                "/api/deployments/plan", json={"recipe_id": "qwen3-8b"}
+            )
+            created = client.post("/api/deployments", json={"recipe_id": "qwen3-8b"})
+        assert planned.status_code == 200
+        body = planned.json()
+        assert body["mod_errors"] and "refused" in body["mod_errors"][0]
+        assert any("refused" in w for w in body["warnings"])
+        # The pre-flight gate refuses it first, with the same reason.
+        assert created.status_code == 409 and "refused" in created.text
+        assert env["docker"].list_managed_containers() == []
+
+    def test_a_create_that_skips_the_preflight_is_still_refused(
+        self, client, env, mods
+    ):
+        add, recipe = mods
+        add("bad", "#!/bin/sh\nrm -rf /\n")
+        with recipe("bad"):
+            created = client.post(
+                "/api/deployments",
+                json={"recipe_id": "qwen3-8b", "skip_preflight": True},
+            )
+        assert created.status_code == 400 and "refused" in created.text
+        assert env["docker"].list_managed_containers() == []
+
+    def test_the_preflight_answers_blocked_with_the_reason(self, client, mods):
+        add, recipe = mods
+        add("bad", "#!/bin/sh\nrm -rf /\n")
+        with recipe("bad"):
+            report = client.post(
+                "/api/preflight/run", json={"recipe_id": "qwen3-8b"}
+            ).json()
+        assert report["verdict"] == "blocked"
+        [mod_check] = [c for c in report["blocking"] if c["id"] == "mods"]
+        assert "refused" in mod_check["observed"]
+
+    def test_a_run_that_is_up_is_not_touched_when_its_mod_goes(self, client, env, mods):
+        add, recipe = mods
+        add("fix-x", "#!/bin/sh\necho ok\n")
+        with recipe("fix-x"):
+            created = client.post("/api/deployments", json={"recipe_id": "qwen3-8b"})
+            _join_deploy_threads()
+        assert created.status_code == 200
+        shutil.rmtree(tools.custom_files.custom_mods_dir() / "fix-x")
+
+        tools.reconciler.get_reconciler().sweep()
+        tools.reconciler.get_reconciler().check_liveness()
+
+        [record] = client.get("/api/deployments").json()
+        assert record["status"] != "error"
+
+    def test_a_warning_is_in_the_preview(self, client, mods):
+        add, recipe = mods
+        add("fetchy", "#!/bin/sh\ncurl http://example\n")
+        with recipe("fetchy"):
+            planned = client.post(
+                "/api/deployments/plan", json={"recipe_id": "qwen3-8b"}
+            )
+        assert planned.status_code == 200
+        assert any("network" in w for w in planned.json()["warnings"])
 
 
 # ── Router ──────────────────────────────────────────────────────────────────
@@ -401,21 +493,83 @@ class TestLifecycleEndpoints:
 
         Stopping a live deployment ends the containers; the record stays,
         because a finished run is history an operator reads. Clearing that
-        record is a second, separate decision.
+        record is a second, separate decision, and it is asked for by name.
         """
         created = self._create(client)
         client.delete(f"/api/deployments/{created['id']}")
         tools.reconciler.Reconciler().sweep()
         assert client.get("/api/deployments").json() != []
 
-        second = client.delete(f"/api/deployments/{created['id']}")
+        second = client.delete(f"/api/deployments/{created['id']}?remove=true")
 
         assert second.json()["sync"] == "deleting"
         assert second.json()["intent"] == "delete"
         tools.reconciler.Reconciler().sweep()
         assert client.get("/api/deployments").json() == []
 
-    def test_deleting_twice_is_not_an_error(self, client):
+    def test_a_repeated_stop_changes_nothing_and_deletes_no_history(self, client, env):
+        """A retry of a stop that landed must not clear what it left behind."""
+        created = self._create(client)
+        client.delete(f"/api/deployments/{created['id']}")
+        tools.reconciler.Reconciler().sweep()
+        before = client.get(f"/api/deployments/{created['id']}").json()
+        assert before["status"] == "stopped"
+
+        for _ in range(3):
+            again = client.delete(f"/api/deployments/{created['id']}")
+            assert again.status_code == 200
+            assert again.json()["noop"] is True
+            assert again.json()["intent"] == "stop"
+            tools.reconciler.Reconciler().sweep()
+
+        after = client.get(f"/api/deployments/{created['id']}").json()
+        assert after["status"] == "stopped"
+        assert after["sync"] == "in_sync"
+        assert after["stopped_at"] == before["stopped_at"]
+
+    def test_a_stop_of_a_run_that_failed_leaves_the_failure_to_read(self, client, env):
+        created = self._create(client)
+        tools.deployment_records.update(
+            created["id"], status="error", error_message="the engine exited"
+        )
+
+        again = client.delete(f"/api/deployments/{created['id']}")
+
+        assert again.json()["noop"] is True
+        kept = client.get(f"/api/deployments/{created['id']}").json()
+        assert kept["error_message"] == "the engine exited"
+
+    def test_a_stop_does_not_turn_a_removal_under_way_into_a_stop(self, client, env):
+        created = self._create(client)
+        client.delete(f"/api/deployments/{created['id']}?remove=true")
+
+        again = client.delete(f"/api/deployments/{created['id']}")
+
+        assert again.json()["noop"] is True
+        assert again.json()["sync"] == "deleting"
+
+    def test_a_removal_of_a_live_run_stops_it_and_clears_the_record(self, client, env):
+        created = self._create(client)
+
+        client.delete(f"/api/deployments/{created['id']}?remove=true")
+        tools.reconciler.Reconciler().sweep()
+
+        assert client.get("/api/deployments").json() == []
+        assert created["container_name"] not in [
+            c.name for c in env["docker"].list_managed_containers()
+        ]
+
+    def test_removing_a_run_that_is_gone_is_a_404(self, client, env):
+        created = self._create(client)
+        client.delete(f"/api/deployments/{created['id']}?remove=true")
+        tools.reconciler.Reconciler().sweep()
+
+        assert (
+            client.delete(f"/api/deployments/{created['id']}?remove=true").status_code
+            == 404
+        )
+
+    def test_stopping_twice_is_not_an_error(self, client):
         """An operator clicking again, or a retry, must not 500."""
         created = self._create(client)
         client.delete(f"/api/deployments/{created['id']}")
@@ -433,32 +587,12 @@ class TestLifecycleEndpoints:
         assert listed[0]["runtime"] == "native"
 
 
-class TestConfigExposesRuntime:
-    def test_api_config_reports_the_runtime(self, client):
-        assert client.get("/api/config").json()["runtime"] == "native"
+class TestConfigReportsNoRuntime:
+    """There is one runtime, so nothing reports or reads one."""
 
-    def test_settings_report_the_runtime(self, client):
-        data = client.get("/api/settings").json()
-        assert data["runtime"] == "native"
-        assert data["deploy_ready_timeout_seconds"] == 900
-
-
-class TestRuntimeIsAConstant:
-    """``native`` is the only runtime, and it is not a setting.
-
-    It was one once, resolved from settings.json or ``SPARK_PULSE_RUNTIME``
-    with anything unrecognised falling back to ``native``. There is one deploy
-    path, so there is nothing to select: the value is a constant an operator
-    can read and cannot set.
-    """
-
-    def test_nothing_in_the_environment_can_change_it(self):
-        with patch.dict("os.environ", {"SPARK_PULSE_RUNTIME": "nonsense"}):
-            assert config.runtime == "native"
-
-    def test_nothing_in_settings_can_change_it(self):
-        with patch.dict(config._data, {"runtime": "nonsense"}):
-            assert config.runtime == "native"
+    def test_neither_endpoint_carries_it(self, client):
+        assert "runtime" not in client.get("/api/config").json()
+        assert "runtime" not in client.get("/api/settings").json()
 
 
 class TestUnreadableRecordFile:

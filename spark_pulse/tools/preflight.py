@@ -61,6 +61,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Callable
 
+from spark_pulse.agent.errors import agent_too_old
 from spark_pulse import tools
 from spark_pulse.agent import checks as node_checks
 from spark_pulse.tools import backends, discovery
@@ -99,6 +100,7 @@ CHECK_VRAM = "vram"
 CHECK_MEMORY = "memory"
 CHECK_MEMORY_SHAPE = "memory_shape"
 CHECK_AGENT = "agent"
+CHECK_MODS = "mods"
 
 CHECK_ORDER = (
     CHECK_REACHABILITY,
@@ -115,6 +117,7 @@ CHECK_ORDER = (
     CHECK_VRAM,
     CHECK_MEMORY_SHAPE,
     CHECK_AGENT,
+    CHECK_MODS,
 )
 
 #: Headroom demanded beyond the bytes that must actually land, as a multiplier.
@@ -268,7 +271,7 @@ class AgentNodeChecker:
         except NodeOperationError as exc:
             reason = exc.error_message or str(exc) or type(exc).__name__
             raise node_checks.NodeChecksUnavailable(
-                reason, outdated="carries no op" in reason
+                reason, outdated=agent_too_old(exc)
             ) from exc
         except Exception as exc:  # noqa: BLE001 — every transport failure alike
             raise node_checks.NodeChecksUnavailable(
@@ -2925,6 +2928,7 @@ def run(
     extra_args: list[str] | None = None,
     nodes: list[str] | None = None,
     allow_missing_model: bool = True,
+    skip_memory_fit: bool = False,
     plan: dict[str, Any] | None = None,
     targets: list[NodeTarget] | None = None,
     checker_factory: Callable[..., node_checks.Checker] | None = None,
@@ -2965,6 +2969,7 @@ def run(
             extra_args=extra_args or [],
             nodes=nodes or None,
             allow_missing_model=allow_missing_model,
+            skip_memory_fit=skip_memory_fit,
         )
 
     node_targets = targets if targets is not None else targets_for(plan)
@@ -3033,6 +3038,19 @@ def run(
     checks: list[Check] = []
     for target in node_targets:
         checks.extend(checks_for_node(target, ctx))
+    if plan.get("mod_errors") and node_targets:
+        # Not a node's finding but the run's: stated once, on the head.
+        checks.append(
+            _check(
+                CHECK_MODS,
+                "Mods",
+                node_targets[0],
+                STATUS_FAIL,
+                "; ".join(str(e) for e in plan["mod_errors"]),
+                "Fix or remove the mod in custom-mods, or change mod.network_policy, "
+                "then run the pre-flight again.",
+            )
+        )
 
     verdict, summary = verdict_for(checks)
     blocking = [c for c in checks if c.status == STATUS_FAIL]
@@ -3086,6 +3104,7 @@ __all__ = [
     "CHECK_AGENT",
     "CHECK_MEMORY_SHAPE",
     "CHECK_MODEL",
+    "CHECK_MODS",
     "CHECK_ORDER",
     "CHECK_PORTS",
     "CHECK_REACHABILITY",

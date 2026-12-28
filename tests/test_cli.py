@@ -1,6 +1,6 @@
 """Behaviour of the `spark-pulse` Click CLI.
 
-Every external effect is mocked at its boundary: ``os.execvp`` for ``start``,
+Every external effect is mocked at its boundary: ``os.execv`` for ``start``,
 the ``spark_pulse.service`` helpers for the systemd commands, and
 ``spark_pulse.tools.oci_registry`` for the ``recipes``/``oci`` groups. Nothing
 here starts a server, talks to systemd, or reaches the network.
@@ -55,7 +55,7 @@ def _collection(name="spark-recipes", version="1.0.0", **kw):
 
 class TestStart:
     def test_dry_run_prints_the_command_and_does_not_exec(self, runner):
-        with patch.object(cli.os, "execvp") as execvp:
+        with patch.object(cli.os, "execv") as execv:
             result = runner.invoke(
                 main, ["start", "--host", "127.0.0.1", "--port", "9101", "--dry-run"]
             )
@@ -64,10 +64,10 @@ class TestStart:
             "Would run: uvicorn spark_pulse.app:app --host 127.0.0.1 "
             "--port 9101 --workers 1" in result.output
         )
-        execvp.assert_not_called()
+        execv.assert_not_called()
 
     def test_execs_uvicorn_with_the_requested_bind_and_workers(self, runner):
-        with patch.object(cli.os, "execvp") as execvp:
+        with patch.object(cli.os, "execv") as execv:
             result = runner.invoke(
                 main,
                 [
@@ -81,9 +81,11 @@ class TestStart:
                 ],
             )
         assert result.exit_code == 0
-        assert execvp.call_args == call(
-            "uvicorn",
+        assert execv.call_args == call(
+            sys.executable,
             [
+                sys.executable,
+                "-m",
                 "uvicorn",
                 "spark_pulse.app:app",
                 "--host",
@@ -96,32 +98,32 @@ class TestStart:
         )
 
     def test_refuses_more_than_one_worker(self, runner):
-        with patch.object(cli.os, "execvp") as execvp:
+        with patch.object(cli.os, "execv") as execv:
             result = runner.invoke(main, ["start", "--workers", "2"])
         assert result.exit_code == 2
         assert "--workers must be 1" in result.output
-        execvp.assert_not_called()
+        execv.assert_not_called()
 
     def test_refuses_agent_auto_in_ha_mode(self, runner, monkeypatch, tmp_path):
         monkeypatch.setattr("spark_pulse.cluster.ha_mode", lambda: True)
         monkeypatch.setattr(time, "CLOCK_BOOTTIME", 7, raising=False)
         monkeypatch.setenv("SPARK_PULSE_CONTROL_AGENT", "auto")
-        with patch.object(cli.os, "execvp") as execvp:
+        with patch.object(cli.os, "execv") as execv:
             result = runner.invoke(main, ["start", "--dry-run"])
         assert result.exit_code == 2
         assert "loopback agent" in result.output
-        execvp.assert_not_called()
+        execv.assert_not_called()
 
     def test_refuses_an_http_advertise_url_in_ha_mode(self, runner, monkeypatch):
         monkeypatch.setattr("spark_pulse.cluster.ha_mode", lambda: True)
         monkeypatch.setattr(time, "CLOCK_BOOTTIME", 7, raising=False)
         monkeypatch.setenv("SPARK_PULSE_CONTROL_AGENT", "off")
         monkeypatch.setenv("SPARK_PULSE_ADVERTISE_URL", "http://cp-a:8100")
-        with patch.object(cli.os, "execvp") as execvp:
+        with patch.object(cli.os, "execv") as execv:
             result = runner.invoke(main, ["start", "--dry-run"])
         assert result.exit_code == 2
         assert "must be https://" in result.output
-        execvp.assert_not_called()
+        execv.assert_not_called()
 
     def test_refuses_an_empty_advertise_url_in_ha_mode(self, runner, monkeypatch):
         monkeypatch.setattr("spark_pulse.cluster.ha_mode", lambda: True)
@@ -160,7 +162,7 @@ class TestStart:
         fake_env = dict(os.environ)
         monkeypatch.setattr(cli.os, "environ", fake_env)
 
-        with patch.object(cli.os, "execvp") as execvp:
+        with patch.object(cli.os, "execv") as execv:
             result = runner.invoke(
                 main, ["start", "--env-file", str(env_file), "--dry-run"]
             )
@@ -169,18 +171,18 @@ class TestStart:
         assert fake_env["WEBUI_PORT"] == "8123"
         assert fake_env["PADDED"] == "spaced value"
         assert "NO_EQUALS_SIGN" not in fake_env
-        execvp.assert_not_called()
+        execv.assert_not_called()
 
     def test_missing_env_file_warns_but_still_starts(self, runner, tmp_path):
         missing = tmp_path / "nope.env"
-        with patch.object(cli.os, "execvp") as execvp:
+        with patch.object(cli.os, "execv") as execv:
             result = runner.invoke(
                 main, ["start", "--env-file", str(missing), "--dry-run"]
             )
         assert result.exit_code == 0
         assert f"Warning: env file {missing} not found." in result.stderr
         assert "Would run: uvicorn" in result.stdout
-        execvp.assert_not_called()
+        execv.assert_not_called()
 
 
 # ── install / uninstall ──────────────────────────────────────────────────────
@@ -1354,6 +1356,7 @@ class TestNodeJoinToken:
             "preapproved": False,
             "sudoers": True,
             "helper": False,
+            "boot": False,
         }
         assert payload["command"] in result.output
         assert "waits for you to admit" in result.output

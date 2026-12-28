@@ -14,7 +14,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import RecipesPage, { catalogueRows } from "@/pages/RecipesPage";
 import { actionOf, describeOutcome, libraryStateOf } from "@/components/library/recipeCollections";
-import { translatorFor } from "@/lib/i18n";
+import { translatorFor } from "@/tests/translator";
 import type {
   OciCollection,
   OciCollectionApplyResult,
@@ -193,7 +193,7 @@ describe("RecipesPage as a library", () => {
     // Cards by default; a test that wants the table says so.
     Object.defineProperty(window, "innerWidth", { writable: true, configurable: true, value: 1024 });
     vi.mocked(fetchRecipes).mockResolvedValue(INSTALLED);
-    vi.mocked(fetchSettings).mockResolvedValue({ cluster: { available: true, node_count: 2, forced: false } } as Settings);
+    vi.mocked(fetchSettings).mockResolvedValue({ cluster: { available: true, node_count: 2 } } as Settings);
     vi.mocked(fetchOciRegistries).mockResolvedValue([REGISTRY]);
     vi.mocked(fetchOciCollections).mockResolvedValue([COLLECTION]);
     vi.mocked(fetchOciCollectionState).mockResolvedValue(STATE);
@@ -634,6 +634,8 @@ describe("RecipesPage as a library", () => {
       renderPage("/recipes#sources");
 
       expect(await screen.findByTestId("registry-ghcr")).toBeInTheDocument();
+      // ...and says so, rather than showing a registry with no versions.
+      expect(await screen.findByText("Could not read the collection versions: no")).toBeInTheDocument();
     });
 
     it("turns auto-update on", async () => {

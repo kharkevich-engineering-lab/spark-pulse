@@ -1,54 +1,50 @@
-# Spark Pulse
+---
+title: What Spark Pulse is
+description: A control plane that runs inference engines on your own machines, from a browser, the CLI, the HTTP API or MCP.
+---
 
-A control plane for running inference engines on NVIDIA DGX Spark: vLLM, SGLang, llama.cpp, TensorRT-LLM and the rest of the engine index, on one machine or across several, from a browser, the CLI, the HTTP API or MCP.
+Spark Pulse runs inference engines on machines you own: NVIDIA DGX Spark first, then x86-64 Linux PCs with an NVIDIA GPU, and Apple silicon Macs. It starts vLLM, SGLang, llama.cpp and the other engines in the engine index on one machine or on several. You drive it from a browser, the `spark-pulse` command, the HTTP API or MCP.
 
-It reads the formats of [spark-vllm-docker](https://github.com/eugr/spark-vllm-docker): its recipes, mods, engine images and fabric addressing work here unchanged. How the cluster is run is its own ([what is shared and what is not](upstream-cluster-parity.md)).
+It reads the formats of [spark-vllm-docker](https://github.com/eugr/spark-vllm-docker): its recipes, mods, engine images and fabric addressing work here unchanged. How a cluster is run is Spark Pulse's own. [Compatibility](upstream-cluster-parity.md) lists what is shared and what is not.
 
 ![A run's page](assets/screenshots/jobs.png)
 
-> **Not affiliated with NVIDIA.** NVIDIA, DGX and related marks belong to their owners. Spark Pulse is MIT-licensed, © Kharkevich Engineering Lab.
+:::note
+Not affiliated with NVIDIA. NVIDIA, DGX and related marks belong to their owners. Spark Pulse is MIT-licensed, © Kharkevich Engineering Lab.
+:::
 
-## The shape of it
+## What you can do
 
-Three pieces. The **control plane** (Python, FastAPI and a React UI) decides. A **node agent** (one static Rust binary per node) executes: Docker, GPU readings, model files, the fabric. It dials the control plane over gRPC with mutual TLS. The optional **helper**, a second binary beside the agent, does what a static, unprivileged binary cannot: NVML readings, and as root services eBPF probes, kernel knobs and repairs. A node runs without the helper; what needs it says so.
+| | |
+|---|---|
+| **Run a model** | Pick a [recipe](guide/recipes.md): a model, an engine and its arguments in one file. A pre-flight check says whether the run is ready, slow or blocked before anything starts. [Deploying](guide/deploying.md) |
+| **Try it** | Chat with the run, embed text, draw a picture or transcribe a recording, and check that the model answers. [Playground](guide/playground.md) |
+| **Measure it** | Speed, first-word time, scaling with users, and what the node did meanwhile, compared across runs. [Benchmarks](guide/benchmarks.md) |
+| **Keep the models** | Download from Hugging Face, see which node holds a verified copy, copy to other nodes, delete. [Models](guide/models.md) |
+| **Choose engines** | See which engine images each node holds, pull and remove them. [Engines](guide/engines.md) |
+| **Watch the machines** | Memory, GPU, pressure, the fabric and the events each node reports. [Monitoring](guide/monitoring.md) |
+
+## How it is built
+
+A **control plane** (Python, with a web UI) decides. A **node agent**, one static binary per node, executes: containers, GPU readings, model files, the network fabric. Agents dial the control plane over gRPC with mutual TLS. An optional **helper** on each node does the few things that need root. A node works without it, and what needs it says so.
 
 ```mermaid
 flowchart LR
   UI["Browser · CLI · MCP"] --> CP["Control plane"]
-  A1["Agent, spark-a"] -->|"gRPC, mTLS"| CP
-  A2["Agent, spark-b"] -->|"gRPC, mTLS"| CP
+  A1["Agent, spark-01"] -->|"gRPC, mTLS"| CP
+  A2["Agent, spark-02"] -->|"gRPC, mTLS"| CP
   A1 --- H1["Helper (optional)"]
   A2 --- H2["Helper (optional)"]
-  A1 --> D1[("Docker · GPU · disk")]
-  A2 --> D2[("Docker · GPU · disk")]
 ```
 
-The control plane never touches a node directly, including the machine it runs on: its own agent is reached over loopback like any other. So one rank on one box and one rank of a four-node run are the same code path.
+The control plane reaches its own machine through that machine's agent, like any other node. One run on one box and a run across four nodes take the same path.
 
-## What it does
+You can run Spark Pulse three ways: on a single box (the default), as a control plane with agent-only nodes, or as several control planes on one PostgreSQL database. [Topologies](guide/topologies.md) compares them.
 
-| | |
-|---|---|
-| **Recipes** | A model, an engine and its arguments in one file. Bundled, your own, or installed from an OCI collection. Each says whether it fits this fleet. |
-| **Deploy** | One form for one node or four. A pre-flight checks images, ports, memory and the fabric first, and answers *ready*, *slow* or *blocked*. |
-| **Runs** | Per-rank state, the engine's own metrics, logs, the event history and benchmarks. Chat, embeddings, image, video, speech, transcription, music and decision models. |
-| **Nodes** | GPU, memory, pressure and disk per node, the processes on each GPU, the ConnectX fabric, and the doctor, which diagnoses a node and repairs what it can. |
-| **Models** | Download from Hugging Face, see each node's copy as verified, partial or absent, replicate over the fabric, delete. |
-| **Engines** | The engine index, which nodes hold each image, pull and remove. A new engine is an index change, not a release. |
+## Where to start
 
-## Topologies
+- [Getting started](guide/getting-started.md): install it and get a first answer from a model. Simulation mode needs no GPU.
+- [A tour of the UI](guide/tour.md): every page in a few lines.
+- [Joining a node](guide/joining.md): add a second Spark, a PC or a Mac.
 
-- **A single box.** One process, SQLite, and its own agent. The default.
-- **A control plane plus agent-only nodes.** The control plane on a machine with no GPU, every Spark joining with a token.
-- **HA.** Several control planes on PostgreSQL; one leads, the others stand by.
-
-[Topologies](guide/topologies.md) compares them.
-
-## Start here
-
-- [Getting started](guide/getting-started.md): install, run, deploy something. Simulation mode needs no Spark.
-- [Joining a node](guide/joining.md): add a second Spark.
-- [A tour of the UI](guide/tour.md): every page.
-- [Architecture](architecture/overview.md): how the pieces fit.
-
-Multi-node has run on two DGX Sparks with vLLM, SGLang and llama.cpp. Three and four nodes and the fabric's full bandwidth have not been measured; [the compatibility page](upstream-cluster-parity.md) lists what is still open.
+Multi-node runs have been measured on two DGX Sparks with vLLM, SGLang and llama.cpp. Three and four nodes, a discrete Blackwell card and several Macs together have not been measured.

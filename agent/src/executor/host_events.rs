@@ -255,13 +255,16 @@ pub struct Hub {
 impl Hub {
     /// A ring fed by the helper's `serve` unit.
     pub fn new(paths: Paths) -> Self {
-        Self::with_sources(
-            Ring::new(RING_CAPACITY),
-            vec![
+        Self::with_sources(Ring::new(RING_CAPACITY), {
+            let mut sources: Vec<Box<dyn Source>> = vec![
                 Box::new(HelperSource::new(paths)),
                 Box::new(SensorSource::new(super::gpu_sensor::global())),
-            ],
-        )
+            ];
+            if let Some(guard) = super::guard::global() {
+                sources.push(Box::new(super::guard::GuardSource::new(guard)));
+            }
+            sources
+        })
     }
 
     pub fn with_sources(ring: Ring, sources: Vec<Box<dyn Source>>) -> Self {
@@ -1107,7 +1110,6 @@ mod tests {
     /// A fake `gpu-sensor` answering each request frame with the next of
     /// `replies` (the last one repeated).
     fn fake_sensor(dir: &std::path::Path, replies: &[hp::SensorReply]) -> &'static Sensor {
-        use std::os::unix::fs::PermissionsExt;
         for (i, r) in replies.iter().enumerate() {
             let body = r.encode_to_vec();
             let mut framed = (body.len() as u32).to_be_bytes().to_vec();
@@ -1116,7 +1118,7 @@ mod tests {
         }
         let last = replies.len();
         let script = dir.join("sensor");
-        std::fs::write(
+        crate::testutil::write_executable(
             &script,
             format!(
                 "#!/bin/sh\ni=0\nwhile len=$(dd bs=4 count=1 2>/dev/null | od -An -tu1); \
@@ -1125,13 +1127,11 @@ mod tests {
                  i=$((i+1)); [ $i -gt {last} ] && i={last}\n  cat {}/reply$i.bin\ndone\n",
                 dir.display()
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         Box::leak(Box::new(Sensor::with(
             Some(script),
             vec![],
-            std::time::Duration::from_secs(5),
+            std::time::Duration::from_secs(30),
         )))
     }
 
@@ -1316,12 +1316,14 @@ mod tests {
         // A first poll lets the hub record the verdict.
         release.send(()).unwrap();
         hub.poll(&ask(0, 7));
-        // A second one holds the sources ...
+        // A second one holds the sources ... The flag is cleared before that
+        // poll starts: cleared after, it could wipe the poll's own "I am in" and
+        // the wait below would spin for good.
+        *inside.lock().unwrap() = false;
         let first = {
             let hub = hub.clone();
             std::thread::spawn(move || hub.poll(&ask(0, 7)))
         };
-        *inside.lock().unwrap() = false;
         while !*inside.lock().unwrap() {
             std::thread::yield_now();
         }

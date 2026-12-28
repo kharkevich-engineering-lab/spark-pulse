@@ -1,6 +1,6 @@
 """The contract between every ``tools/`` module and its ``mock/`` twin.
 
-`CLAUDE.md`: "Each module in `tools/` needs a same-named twin in `mock/`."
+`AGENTS.md`: "Each module in `tools/` needs a same-named twin in `mock/`."
 What that has meant in practice is a file with the same *name*, not the same
 *API* — and because consumers reach these modules through the switch
 (`tools.<name>.<thing>`), a name the mock does not have is not a type error, it

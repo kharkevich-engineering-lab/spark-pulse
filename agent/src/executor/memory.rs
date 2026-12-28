@@ -100,11 +100,16 @@ fn privileged_write(value: &str, path: &str) -> Write {
     classify_failure(&String::from_utf8_lossy(&output.stderr))
 }
 
+/// What a write that the sudoers drop-in does not allow says. The control
+/// plane reads it to name the remedy (`compaction.py`): changing it changes
+/// that, and `the_words_the_control_plane_reads_are_pinned` says so.
+pub const SUDO_RULE_MISSING: &str = "sudo rule missing";
+
 fn describe(what: &str, outcome: &Write) -> Option<String> {
     match outcome {
         Write::Done => None,
         Write::NoSudoRule => Some(format!(
-            "{what}: sudo rule missing; reinstall the agent to add it"
+            "{what}: {SUDO_RULE_MISSING}; reinstall the agent to add it"
         )),
         Write::Failed(reason) => Some(format!("{what}: {reason}")),
     }
@@ -676,12 +681,25 @@ mod tests {
     }
 
     #[test]
-    fn a_helper_that_went_away_mid_request_falls_back_to_sudo() {
+    fn a_helper_that_hung_up_after_the_write_was_sent_is_unknown_not_sudo() {
+        // It is alive (it answers a Hello) and dropped the connection with the
+        // request written: the knobs may have been written, so nothing is
+        // claimed and sudo does not write them a second time.
         let (_dir, paths) = scratch();
-        unit_for(&paths.actions, Unit::Closing);
-        let result = compact_with(&asked(true, false), &paths, &|_, _| Write::Done);
-        assert_eq!(result.via, VIA_SUDO, "{}", result.detail);
-        assert!(result.dropped_caches && result.compacted);
+        let writes = unit_for(&paths.actions, Unit::Closing);
+        let sudo = Arc::new(Mutex::new(0));
+        let counted = sudo.clone();
+        let result = compact_with(&asked(true, false), &paths, &move |_, _| {
+            *counted.lock().unwrap() += 1;
+            Write::Done
+        });
+        assert_eq!(result.via, VIA_UNKNOWN, "{}", result.detail);
+        assert_eq!(
+            *sudo.lock().unwrap(),
+            0,
+            "sudo wrote behind an unknown outcome"
+        );
+        assert_eq!(writes.lock().unwrap().len(), 1);
     }
 
     #[test]

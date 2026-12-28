@@ -1,8 +1,8 @@
 /** Formatting helpers. These render into the UI verbatim, so the rounding and
  *  the unit are the behaviour, not an implementation detail. */
 
-import { describe, it, expect, afterEach, vi } from "vitest";
-import { cn, formatDuration, formatSize, timeAgo } from "@/lib/utils";
+import { describe, it, expect } from "vitest";
+import { cn, formatDuration, formatSize } from "@/lib/utils";
 
 describe("cn", () => {
   it("joins the classes that apply and drops the ones that do not", () => {
@@ -49,17 +49,5 @@ describe("formatDuration", () => {
   it("splits into hours and minutes above that, dropping the seconds", () => {
     expect(formatDuration(3600)).toBe("1h 0m");
     expect(formatDuration(7_265)).toBe("2h 1m");
-  });
-});
-
-describe("timeAgo", () => {
-  afterEach(() => {
-    vi.useRealTimers();
-  });
-
-  it("reads a timestamp as an elapsed duration", () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date("2026-09-04T12:00:00Z"));
-    expect(timeAgo("2026-09-04T11:58:30Z")).toBe("1m 30s ago");
   });
 });

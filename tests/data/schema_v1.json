@@ -1,0 +1,1654 @@
+{
+  "schema_version": 1,
+  "tables": {
+    "auth_pending": {
+      "columns": {
+        "expires_at": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "FLOAT"
+        },
+        "nonce": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "VARCHAR(128)"
+        },
+        "return_to": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "TEXT"
+        },
+        "state_hash": {
+          "default": null,
+          "nullable": false,
+          "primary_key": true,
+          "type": "VARCHAR(64)"
+        }
+      },
+      "constraints": [],
+      "indexes": [
+        {
+          "columns": [
+            "expires_at"
+          ],
+          "name": "ix_auth_pending_expires_at",
+          "unique": false
+        }
+      ]
+    },
+    "benchmarks": {
+      "columns": {
+        "benchmark_id": {
+          "default": null,
+          "nullable": false,
+          "primary_key": true,
+          "type": "VARCHAR(128)"
+        },
+        "record": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "JSON"
+        }
+      },
+      "constraints": [],
+      "indexes": []
+    },
+    "blobs": {
+      "columns": {
+        "content": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "BLOB"
+        },
+        "digest": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "VARCHAR(64)"
+        },
+        "mode": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "INTEGER"
+        },
+        "path": {
+          "default": null,
+          "nullable": false,
+          "primary_key": true,
+          "type": "VARCHAR(2048)"
+        },
+        "scope": {
+          "default": null,
+          "nullable": false,
+          "primary_key": true,
+          "type": "VARCHAR(255)"
+        }
+      },
+      "constraints": [],
+      "indexes": [
+        {
+          "columns": [
+            "digest"
+          ],
+          "name": "ix_blobs_digest",
+          "unique": false
+        }
+      ]
+    },
+    "cluster_ca": {
+      "columns": {
+        "cert_pem": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "TEXT"
+        },
+        "created_at": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "FLOAT"
+        },
+        "key_sealed": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "TEXT"
+        },
+        "name": {
+          "default": null,
+          "nullable": false,
+          "primary_key": true,
+          "type": "VARCHAR(32)"
+        }
+      },
+      "constraints": [],
+      "indexes": []
+    },
+    "cluster_known_hosts": {
+      "columns": {
+        "algorithm": {
+          "default": null,
+          "nullable": false,
+          "primary_key": true,
+          "type": "VARCHAR(64)"
+        },
+        "entry": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "TEXT"
+        },
+        "pattern": {
+          "default": null,
+          "nullable": false,
+          "primary_key": true,
+          "type": "VARCHAR(300)"
+        },
+        "updated_at": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "FLOAT"
+        }
+      },
+      "constraints": [],
+      "indexes": []
+    },
+    "cluster_library_files": {
+      "columns": {
+        "content": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "BLOB"
+        },
+        "kind": {
+          "default": null,
+          "nullable": false,
+          "primary_key": true,
+          "type": "VARCHAR(32)"
+        },
+        "path": {
+          "default": null,
+          "nullable": false,
+          "primary_key": true,
+          "type": "VARCHAR(400)"
+        },
+        "sha256": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "VARCHAR(64)"
+        },
+        "updated_at": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "FLOAT"
+        }
+      },
+      "constraints": [],
+      "indexes": []
+    },
+    "cluster_secrets": {
+      "columns": {
+        "name": {
+          "default": null,
+          "nullable": false,
+          "primary_key": true,
+          "type": "VARCHAR(32)"
+        },
+        "sealed": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "TEXT"
+        },
+        "updated_at": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "FLOAT"
+        },
+        "version": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "INTEGER"
+        }
+      },
+      "constraints": [],
+      "indexes": []
+    },
+    "cluster_settings": {
+      "columns": {
+        "body": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "TEXT"
+        },
+        "name": {
+          "default": null,
+          "nullable": false,
+          "primary_key": true,
+          "type": "VARCHAR(32)"
+        },
+        "updated_at": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "FLOAT"
+        },
+        "version": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "INTEGER"
+        }
+      },
+      "constraints": [],
+      "indexes": []
+    },
+    "cluster_ssh_identity": {
+      "columns": {
+        "created_at": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "FLOAT"
+        },
+        "name": {
+          "default": null,
+          "nullable": false,
+          "primary_key": true,
+          "type": "VARCHAR(32)"
+        },
+        "private_sealed": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "TEXT"
+        },
+        "public": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "TEXT"
+        }
+      },
+      "constraints": [],
+      "indexes": []
+    },
+    "container_runs": {
+      "columns": {
+        "container_id": {
+          "default": null,
+          "nullable": false,
+          "primary_key": true,
+          "type": "VARCHAR(12)"
+        },
+        "deployment_id": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "VARCHAR(128)"
+        },
+        "recorded_at": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "FLOAT"
+        }
+      },
+      "constraints": [],
+      "indexes": [
+        {
+          "columns": [
+            "deployment_id"
+          ],
+          "name": "ix_container_runs_deployment_id",
+          "unique": false
+        },
+        {
+          "columns": [
+            "recorded_at"
+          ],
+          "name": "ix_container_runs_recorded_at",
+          "unique": false
+        }
+      ]
+    },
+    "control_lease": {
+      "columns": {
+        "agent_port": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "INTEGER"
+        },
+        "expires_at": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "FLOAT"
+        },
+        "holder": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "VARCHAR(255)"
+        },
+        "name": {
+          "default": null,
+          "nullable": false,
+          "primary_key": true,
+          "type": "VARCHAR(64)"
+        },
+        "term": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "BIGINT"
+        },
+        "url": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "VARCHAR(512)"
+        }
+      },
+      "constraints": [],
+      "indexes": []
+    },
+    "deployment_events": {
+      "columns": {
+        "event_id": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "VARCHAR(64)"
+        },
+        "event_type": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "VARCHAR(64)"
+        },
+        "message": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "TEXT"
+        },
+        "node": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "VARCHAR(255)"
+        },
+        "recorded_at": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "FLOAT"
+        },
+        "resource": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "VARCHAR(128)"
+        },
+        "resource_type": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "VARCHAR(32)"
+        },
+        "seq": {
+          "default": null,
+          "nullable": false,
+          "primary_key": true,
+          "type": "INTEGER"
+        },
+        "severity": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "VARCHAR(16)"
+        },
+        "timestamp": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "VARCHAR(64)"
+        }
+      },
+      "constraints": [],
+      "indexes": [
+        {
+          "columns": [
+            "event_id"
+          ],
+          "name": "ix_deployment_events_event_id",
+          "unique": true
+        },
+        {
+          "columns": [
+            "event_type"
+          ],
+          "name": "ix_deployment_events_event_type",
+          "unique": false
+        },
+        {
+          "columns": [
+            "recorded_at"
+          ],
+          "name": "ix_deployment_events_recorded_at",
+          "unique": false
+        },
+        {
+          "columns": [
+            "resource"
+          ],
+          "name": "ix_deployment_events_resource",
+          "unique": false
+        },
+        {
+          "columns": [
+            "resource",
+            "recorded_at"
+          ],
+          "name": "ix_deployment_events_resource_recorded",
+          "unique": false
+        }
+      ]
+    },
+    "deployments": {
+      "columns": {
+        "created_at": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "VARCHAR(64)"
+        },
+        "id": {
+          "default": null,
+          "nullable": false,
+          "primary_key": true,
+          "type": "VARCHAR(128)"
+        },
+        "record": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "JSON"
+        },
+        "runtime": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "VARCHAR(32)"
+        },
+        "status": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "VARCHAR(32)"
+        }
+      },
+      "constraints": [],
+      "indexes": [
+        {
+          "columns": [
+            "runtime"
+          ],
+          "name": "ix_deployments_runtime",
+          "unique": false
+        },
+        {
+          "columns": [
+            "status"
+          ],
+          "name": "ix_deployments_status",
+          "unique": false
+        }
+      ]
+    },
+    "doctor_events": {
+      "columns": {
+        "action": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "TEXT"
+        },
+        "applied": {
+          "default": null,
+          "nullable": true,
+          "primary_key": false,
+          "type": "BOOLEAN"
+        },
+        "check": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "VARCHAR(128)"
+        },
+        "detail": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "TEXT"
+        },
+        "event_id": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "VARCHAR(64)"
+        },
+        "kind": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "VARCHAR(16)"
+        },
+        "node_id": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "VARCHAR(128)"
+        },
+        "principal": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "VARCHAR(255)"
+        },
+        "recorded_at": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "FLOAT"
+        },
+        "report": {
+          "default": null,
+          "nullable": true,
+          "primary_key": false,
+          "type": "JSON"
+        },
+        "seq": {
+          "default": null,
+          "nullable": false,
+          "primary_key": true,
+          "type": "INTEGER"
+        },
+        "status_from": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "VARCHAR(16)"
+        },
+        "status_to": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "VARCHAR(16)"
+        },
+        "trigger": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "VARCHAR(16)"
+        },
+        "ts": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "VARCHAR(64)"
+        },
+        "via": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "VARCHAR(16)"
+        }
+      },
+      "constraints": [],
+      "indexes": [
+        {
+          "columns": [
+            "event_id"
+          ],
+          "name": "ix_doctor_events_event_id",
+          "unique": true
+        },
+        {
+          "columns": [
+            "node_id"
+          ],
+          "name": "ix_doctor_events_node_id",
+          "unique": false
+        },
+        {
+          "columns": [
+            "node_id",
+            "recorded_at"
+          ],
+          "name": "ix_doctor_events_node_recorded",
+          "unique": false
+        },
+        {
+          "columns": [
+            "recorded_at"
+          ],
+          "name": "ix_doctor_events_recorded_at",
+          "unique": false
+        }
+      ]
+    },
+    "enrollment_nodes": {
+      "columns": {
+        "entry": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "JSON"
+        },
+        "node_id": {
+          "default": null,
+          "nullable": false,
+          "primary_key": true,
+          "type": "VARCHAR(128)"
+        },
+        "state": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "VARCHAR(32)"
+        }
+      },
+      "constraints": [],
+      "indexes": [
+        {
+          "columns": [
+            "state"
+          ],
+          "name": "ix_enrollment_nodes_state",
+          "unique": false
+        }
+      ]
+    },
+    "enrollment_tokens": {
+      "columns": {
+        "grant": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "JSON"
+        },
+        "token_hash": {
+          "default": null,
+          "nullable": false,
+          "primary_key": true,
+          "type": "VARCHAR(128)"
+        }
+      },
+      "constraints": [],
+      "indexes": []
+    },
+    "issued_certificates": {
+      "columns": {
+        "node_id": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "VARCHAR(128)"
+        },
+        "not_after": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "FLOAT"
+        },
+        "sealed": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "TEXT"
+        },
+        "serial": {
+          "default": null,
+          "nullable": false,
+          "primary_key": true,
+          "type": "VARCHAR(64)"
+        }
+      },
+      "constraints": [],
+      "indexes": [
+        {
+          "columns": [
+            "node_id"
+          ],
+          "name": "ix_issued_certificates_node_id",
+          "unique": false
+        }
+      ]
+    },
+    "mcp_confirm_used": {
+      "columns": {
+        "digest": {
+          "default": null,
+          "nullable": false,
+          "primary_key": true,
+          "type": "VARCHAR(64)"
+        },
+        "expires_at": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "FLOAT"
+        }
+      },
+      "constraints": [],
+      "indexes": [
+        {
+          "columns": [
+            "expires_at"
+          ],
+          "name": "ix_mcp_confirm_used_expires_at",
+          "unique": false
+        }
+      ]
+    },
+    "mcp_tasks": {
+      "columns": {
+        "created_at": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "VARCHAR(40)"
+        },
+        "error": {
+          "default": null,
+          "nullable": true,
+          "primary_key": false,
+          "type": "JSON"
+        },
+        "finished": {
+          "default": null,
+          "nullable": true,
+          "primary_key": false,
+          "type": "FLOAT"
+        },
+        "last_updated_at": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "VARCHAR(40)"
+        },
+        "result": {
+          "default": null,
+          "nullable": true,
+          "primary_key": false,
+          "type": "JSON"
+        },
+        "status": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "VARCHAR(16)"
+        },
+        "status_message": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "TEXT"
+        },
+        "subject": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "VARCHAR(512)"
+        },
+        "task_id": {
+          "default": null,
+          "nullable": false,
+          "primary_key": true,
+          "type": "VARCHAR(64)"
+        },
+        "term": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "BIGINT"
+        }
+      },
+      "constraints": [],
+      "indexes": [
+        {
+          "columns": [
+            "finished"
+          ],
+          "name": "ix_mcp_tasks_finished",
+          "unique": false
+        }
+      ]
+    },
+    "meta": {
+      "columns": {
+        "key": {
+          "default": null,
+          "nullable": false,
+          "primary_key": true,
+          "type": "VARCHAR(128)"
+        },
+        "value": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "TEXT"
+        }
+      },
+      "constraints": [],
+      "indexes": []
+    },
+    "node_event_cursors": {
+      "columns": {
+        "boot_epoch": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "BIGINT"
+        },
+        "node_id": {
+          "default": null,
+          "nullable": false,
+          "primary_key": true,
+          "type": "VARCHAR(128)"
+        },
+        "seq": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "BIGINT"
+        }
+      },
+      "constraints": [],
+      "indexes": []
+    },
+    "node_event_marks": {
+      "columns": {
+        "max_seq": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "BIGINT"
+        },
+        "node_id": {
+          "default": null,
+          "nullable": false,
+          "primary_key": true,
+          "type": "VARCHAR(128)"
+        },
+        "origin": {
+          "default": null,
+          "nullable": false,
+          "primary_key": true,
+          "type": "VARCHAR(32)"
+        },
+        "origin_epoch": {
+          "default": null,
+          "nullable": false,
+          "primary_key": true,
+          "type": "BIGINT"
+        }
+      },
+      "constraints": [],
+      "indexes": []
+    },
+    "node_events": {
+      "columns": {
+        "boot_epoch": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "BIGINT"
+        },
+        "cgroup_id": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "BIGINT"
+        },
+        "comm": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "VARCHAR(64)"
+        },
+        "container_id": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "VARCHAR(128)"
+        },
+        "detail": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "TEXT"
+        },
+        "id": {
+          "default": null,
+          "nullable": false,
+          "primary_key": true,
+          "type": "INTEGER"
+        },
+        "kind": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "VARCHAR(64)"
+        },
+        "node_id": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "VARCHAR(128)"
+        },
+        "origin": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "VARCHAR(32)"
+        },
+        "origin_epoch": {
+          "default": null,
+          "nullable": true,
+          "primary_key": false,
+          "type": "BIGINT"
+        },
+        "origin_seq": {
+          "default": null,
+          "nullable": true,
+          "primary_key": false,
+          "type": "BIGINT"
+        },
+        "pid": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "INTEGER"
+        },
+        "recorded_at": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "FLOAT"
+        },
+        "run_id": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "VARCHAR(128)"
+        },
+        "seq": {
+          "default": null,
+          "nullable": true,
+          "primary_key": false,
+          "type": "BIGINT"
+        },
+        "severity": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "INTEGER"
+        },
+        "source": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "VARCHAR(32)"
+        },
+        "time_unix_ms": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "BIGINT"
+        }
+      },
+      "constraints": [
+        {
+          "columns": [
+            "node_id",
+            "origin",
+            "origin_epoch",
+            "origin_seq"
+          ],
+          "kind": "UniqueConstraint"
+        }
+      ],
+      "indexes": [
+        {
+          "columns": [
+            "kind"
+          ],
+          "name": "ix_node_events_kind",
+          "unique": false
+        },
+        {
+          "columns": [
+            "node_id",
+            "id"
+          ],
+          "name": "ix_node_events_node_id_id",
+          "unique": false
+        },
+        {
+          "columns": [
+            "recorded_at"
+          ],
+          "name": "ix_node_events_recorded_at",
+          "unique": false
+        }
+      ]
+    },
+    "node_health": {
+      "columns": {
+        "checked_at": {
+          "default": null,
+          "nullable": true,
+          "primary_key": false,
+          "type": "FLOAT"
+        },
+        "findings": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "JSON"
+        },
+        "node_id": {
+          "default": null,
+          "nullable": false,
+          "primary_key": true,
+          "type": "VARCHAR(64)"
+        },
+        "readings": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "JSON"
+        },
+        "readings_at": {
+          "default": null,
+          "nullable": true,
+          "primary_key": false,
+          "type": "FLOAT"
+        },
+        "stale": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "BOOLEAN"
+        },
+        "stale_reason": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "TEXT"
+        },
+        "updated_at": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "FLOAT"
+        }
+      },
+      "constraints": [],
+      "indexes": []
+    },
+    "nodes": {
+      "columns": {
+        "address": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "VARCHAR(255)"
+        },
+        "id": {
+          "default": null,
+          "nullable": false,
+          "primary_key": true,
+          "type": "VARCHAR(128)"
+        },
+        "is_control_plane": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "BOOLEAN"
+        },
+        "record": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "JSON"
+        }
+      },
+      "constraints": [],
+      "indexes": [
+        {
+          "columns": [
+            "address"
+          ],
+          "name": "ix_nodes_address",
+          "unique": false
+        },
+        {
+          "columns": [
+            "is_control_plane"
+          ],
+          "name": "ix_nodes_is_control_plane",
+          "unique": false
+        }
+      ]
+    },
+    "oauth_clients": {
+      "columns": {
+        "client_id": {
+          "default": null,
+          "nullable": false,
+          "primary_key": true,
+          "type": "VARCHAR(512)"
+        },
+        "client_name": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "TEXT"
+        },
+        "client_secret_hash": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "VARCHAR(64)"
+        },
+        "created_at": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "FLOAT"
+        },
+        "kind": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "VARCHAR(16)"
+        },
+        "metadata": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "JSON"
+        },
+        "redirect_uris": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "JSON"
+        },
+        "token_endpoint_auth_method": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "VARCHAR(32)"
+        }
+      },
+      "constraints": [],
+      "indexes": []
+    },
+    "oauth_codes": {
+      "columns": {
+        "client_id": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "VARCHAR(512)"
+        },
+        "code_challenge": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "VARCHAR(128)"
+        },
+        "code_hash": {
+          "default": null,
+          "nullable": false,
+          "primary_key": true,
+          "type": "VARCHAR(64)"
+        },
+        "expires_at": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "FLOAT"
+        },
+        "redirect_uri": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "TEXT"
+        },
+        "resource": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "TEXT"
+        },
+        "scope": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "TEXT"
+        },
+        "user": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "JSON"
+        }
+      },
+      "constraints": [],
+      "indexes": [
+        {
+          "columns": [
+            "expires_at"
+          ],
+          "name": "ix_oauth_codes_expires_at",
+          "unique": false
+        }
+      ]
+    },
+    "oauth_pending": {
+      "columns": {
+        "expires_at": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "FLOAT"
+        },
+        "key_hash": {
+          "default": null,
+          "nullable": false,
+          "primary_key": true,
+          "type": "VARCHAR(64)"
+        },
+        "payload": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "JSON"
+        },
+        "session_hash": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "VARCHAR(64)"
+        }
+      },
+      "constraints": [],
+      "indexes": [
+        {
+          "columns": [
+            "expires_at"
+          ],
+          "name": "ix_oauth_pending_expires_at",
+          "unique": false
+        }
+      ]
+    },
+    "oauth_tokens": {
+      "columns": {
+        "client_id": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "VARCHAR(512)"
+        },
+        "created_at": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "FLOAT"
+        },
+        "expires_at": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "FLOAT"
+        },
+        "family": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "VARCHAR(64)"
+        },
+        "kind": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "VARCHAR(16)"
+        },
+        "resource": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "TEXT"
+        },
+        "revoked": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "BOOLEAN"
+        },
+        "scope": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "TEXT"
+        },
+        "token_hash": {
+          "default": null,
+          "nullable": false,
+          "primary_key": true,
+          "type": "VARCHAR(64)"
+        },
+        "user": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "JSON"
+        }
+      },
+      "constraints": [],
+      "indexes": [
+        {
+          "columns": [
+            "client_id"
+          ],
+          "name": "ix_oauth_tokens_client_id",
+          "unique": false
+        },
+        {
+          "columns": [
+            "expires_at"
+          ],
+          "name": "ix_oauth_tokens_expires_at",
+          "unique": false
+        },
+        {
+          "columns": [
+            "family"
+          ],
+          "name": "ix_oauth_tokens_family",
+          "unique": false
+        }
+      ]
+    },
+    "recipe_customizations": {
+      "columns": {
+        "overrides": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "JSON"
+        },
+        "recipe_id": {
+          "default": null,
+          "nullable": false,
+          "primary_key": true,
+          "type": "VARCHAR(255)"
+        }
+      },
+      "constraints": [],
+      "indexes": []
+    },
+    "run_footprints": {
+      "columns": {
+        "deployment_id": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "VARCHAR(64)"
+        },
+        "intent_hash": {
+          "default": null,
+          "nullable": false,
+          "primary_key": true,
+          "type": "VARCHAR(64)"
+        },
+        "node_gib": {
+          "default": null,
+          "nullable": false,
+          "primary_key": true,
+          "type": "INTEGER"
+        },
+        "peak_bytes": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "BIGINT"
+        },
+        "samples": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "INTEGER"
+        },
+        "updated_at": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "FLOAT"
+        }
+      },
+      "constraints": [],
+      "indexes": []
+    },
+    "scheduled_deploys": {
+      "columns": {
+        "created_at": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "VARCHAR(64)"
+        },
+        "deployment_id": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "VARCHAR(128)"
+        },
+        "download_job_id": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "VARCHAR(64)"
+        },
+        "error": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "VARCHAR(2048)"
+        },
+        "finished_at": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "VARCHAR(64)"
+        },
+        "id": {
+          "default": null,
+          "nullable": false,
+          "primary_key": true,
+          "type": "VARCHAR(64)"
+        },
+        "model": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "VARCHAR(512)"
+        },
+        "name": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "VARCHAR(255)"
+        },
+        "recipe_id": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "VARCHAR(255)"
+        },
+        "request": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "JSON"
+        },
+        "status": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "VARCHAR(32)"
+        }
+      },
+      "constraints": [],
+      "indexes": [
+        {
+          "columns": [
+            "download_job_id"
+          ],
+          "name": "ix_scheduled_deploys_download_job_id",
+          "unique": false
+        },
+        {
+          "columns": [
+            "model"
+          ],
+          "name": "ix_scheduled_deploys_model",
+          "unique": false
+        },
+        {
+          "columns": [
+            "status"
+          ],
+          "name": "ix_scheduled_deploys_status",
+          "unique": false
+        }
+      ]
+    },
+    "sessions": {
+      "columns": {
+        "access_token": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "TEXT"
+        },
+        "created_at": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "VARCHAR(64)"
+        },
+        "expires_at": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "FLOAT"
+        },
+        "refresh_token": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "TEXT"
+        },
+        "token": {
+          "default": null,
+          "nullable": false,
+          "primary_key": true,
+          "type": "VARCHAR(128)"
+        },
+        "user": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "JSON"
+        }
+      },
+      "constraints": [],
+      "indexes": [
+        {
+          "columns": [
+            "expires_at"
+          ],
+          "name": "ix_sessions_expires_at",
+          "unique": false
+        }
+      ]
+    },
+    "setting_trial_keys": {
+      "columns": {
+        "key": {
+          "default": null,
+          "nullable": false,
+          "primary_key": true,
+          "type": "VARCHAR(160)"
+        },
+        "trial_id": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "VARCHAR(64)"
+        }
+      },
+      "constraints": [],
+      "indexes": [
+        {
+          "columns": [
+            "trial_id"
+          ],
+          "name": "ix_setting_trial_keys_trial_id",
+          "unique": false
+        }
+      ]
+    },
+    "setting_trials": {
+      "columns": {
+        "id": {
+          "default": null,
+          "nullable": false,
+          "primary_key": true,
+          "type": "VARCHAR(64)"
+        },
+        "record": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "JSON"
+        }
+      },
+      "constraints": [],
+      "indexes": []
+    }
+  }
+}

@@ -26,9 +26,7 @@
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
-use std::time::Duration;
-#[cfg(target_os = "macos")]
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use super::bounded;
 use std::collections::HashMap;
@@ -96,6 +94,18 @@ fn wants(include: &[String], section: &str) -> bool {
 /// control plane reads as unknown and never as a quiet node.
 pub fn collect_with_stalls(request: &GetNodeStats, paths: &super::helper::Paths) -> NodeStats {
     let mut stats = collect(&request.include);
+    if request.include.iter().any(|s| s == "memory_guard") {
+        // A guard that is not running is said so: an agent that sends nothing
+        // at all is the one the control plane calls too old.
+        stats.memory_guard = Some(match super::guard::global() {
+            Some(guard) => guard.fact(None),
+            None => crate::proto::MemoryGuard {
+                state: "not_running".into(),
+                reason: "this agent started no memory guard".into(),
+                ..Default::default()
+            },
+        });
+    }
     if request.include.iter().any(|s| s == "stalls") {
         apply_stalls(
             &mut stats,
@@ -219,6 +229,14 @@ pub fn collect(include: &[String]) -> NodeStats {
         (None, HashMap::new())
     };
 
+    let load = wants(include, "load");
+    // Read only with `load`, and only when asked for: the first read of a fresh
+    // agent has nothing to compare with and says so by saying nothing.
+    let cpu = if load {
+        super::cpu::read()
+    } else {
+        super::cpu::Use::default()
+    };
     let (disks, cpu_count, load_average_1m) = (
         if wants(include, "disks") {
             disks()
@@ -230,14 +248,20 @@ pub fn collect(include: &[String]) -> NodeStats {
         } else {
             0
         },
-        if wants(include, "load") {
-            load_average().unwrap_or(0.0)
-        } else {
-            0.0
-        },
+        // Absent when unread or not asked for, never 0.
+        if load { load_average() } else { None },
     );
 
+    // With the GPUs: the hottest sensor beside the GPU's own temperature.
+    let hottest = if wants(include, "gpus") {
+        super::thermal::read()
+    } else {
+        None
+    };
+
     NodeStats {
+        hottest_sensor_name: hottest.as_ref().map(|h| h.name.clone()).unwrap_or_default(),
+        hottest_sensor_celsius: hottest.map(|h| h.celsius),
         gpu_source,
         gpu_source_detail,
         gpus,
@@ -247,6 +271,8 @@ pub fn collect(include: &[String]) -> NodeStats {
         processes,
         cpu_count,
         load_average_1m,
+        cpu_percent: cpu.total_percent,
+        cpu_busiest_core_percent: cpu.busiest_core_percent,
         pressure,
         vm_counters,
         unavailable,
@@ -272,6 +298,7 @@ pub fn collect(include: &[String]) -> NodeStats {
         } else {
             None
         },
+        memory_guard: None,
     }
 }
 
@@ -451,17 +478,61 @@ pub(crate) fn parse_vmstat(text: &str) -> HashMap<String, u64> {
 /// machines that run this agent have no NVIDIA driver, and they still have
 /// memory and disks worth reporting.
 fn nvidia_smi(args: &[&str]) -> Result<Vec<Vec<String>>, String> {
+    let key = args.join(" ");
+    let asked = Instant::now();
+    let _flight = SMI_GATE.enter(asked, NVIDIA_SMI_TIMEOUT)?;
+    // A caller that waited for a run of the same question has its answer: the
+    // one that ended after it asked is shared, not run again.
+    if let Some(answer) = SMI_SHARE.reuse(&key, asked) {
+        return answer;
+    }
+    let answer = run_nvidia_smi(args);
+    SMI_SHARE.store(key, answer.clone());
+    answer
+}
+
+type SmiRows = Result<Vec<Vec<String>>, String>;
+
+/// The last answer, for those who waited for it.
+struct SmiShare(std::sync::Mutex<Option<(String, Instant, SmiRows)>>);
+
+impl SmiShare {
+    const fn new() -> Self {
+        SmiShare(std::sync::Mutex::new(None))
+    }
+
+    fn reuse(&self, key: &str, asked: Instant) -> Option<SmiRows> {
+        let held = self.0.lock().ok()?;
+        match held.as_ref() {
+            Some((k, at, answer)) if k == key && *at >= asked => Some(answer.clone()),
+            _ => None,
+        }
+    }
+
+    fn store(&self, key: String, answer: SmiRows) {
+        if let Ok(mut held) = self.0.lock() {
+            *held = Some((key, Instant::now(), answer));
+        }
+    }
+}
+
+static SMI_SHARE: SmiShare = SmiShare::new();
+
+fn run_nvidia_smi(args: &[&str]) -> SmiRows {
     let mut command = Command::new("nvidia-smi");
     command.args(args).arg("--format=csv,noheader,nounits");
     let output = bounded::run(command, NVIDIA_SMI_TIMEOUT)
         .map_err(|error| format!("nvidia-smi could not be run ({error})"))?;
 
     if output.timed_out() {
-        return Err(format!(
+        let why = format!(
             "nvidia-smi timed out after {}s (the driver may be wedged)",
             NVIDIA_SMI_TIMEOUT.as_secs()
-        ));
+        );
+        SMI_GATE.remember_failure(Instant::now(), &why);
+        return Err(why);
     }
+    SMI_GATE.forget_failure();
     if !output.status.map(|s| s.success()).unwrap_or(false) {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let first = stderr.lines().next().unwrap_or("no output").trim();
@@ -474,6 +545,103 @@ fn nvidia_smi(args: &[&str]) -> Result<Vec<Vec<String>>, String> {
         .map(|line| line.split(',').map(|f| f.trim().to_string()).collect())
         .collect())
 }
+
+/// How long a timed-out `nvidia-smi` is not asked again: every poll that
+/// followed it would otherwise spend another `NVIDIA_SMI_TIMEOUT` on a wedged
+/// driver and leave an abandoned process each time.
+const SMI_BACKOFF: Duration = Duration::from_secs(60);
+
+/// One `nvidia-smi` at a time, and none for a while after one hung. The
+/// stats are asked every few seconds by several callers; the fallback must
+/// not stack processes on a driver that does not answer. A caller that finds
+/// one running **waits** for it (within the time one is allowed to take) and
+/// then asks its own question; only the back-off after a timeout refuses at
+/// once.
+struct SmiGate {
+    state: std::sync::Mutex<SmiState>,
+    freed: std::sync::Condvar,
+}
+
+#[derive(Default)]
+struct SmiState {
+    running: bool,
+    failed: Option<(Instant, String)>,
+}
+
+/// Held while one `nvidia-smi` runs.
+struct SmiFlight<'a>(&'a SmiGate);
+
+impl Drop for SmiFlight<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut state) = self.0.state.lock() {
+            state.running = false;
+        }
+        self.0.freed.notify_all();
+    }
+}
+
+impl SmiGate {
+    const fn new() -> Self {
+        SmiGate {
+            state: std::sync::Mutex::new(SmiState {
+                running: false,
+                failed: None,
+            }),
+            freed: std::sync::Condvar::new(),
+        }
+    }
+
+    /// Permission to run one, or why not (said as the reading's reason).
+    /// Waits up to `wait` for one that is running; the back-off refuses
+    /// immediately, and again if the one waited for is what failed.
+    fn enter(&self, now: Instant, wait: Duration) -> Result<SmiFlight<'_>, String> {
+        let give_up = Instant::now() + wait;
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| "nvidia-smi is not asked".to_string())?;
+        let mut at = now;
+        loop {
+            if let Some((failed_at, why)) = &state.failed {
+                let age = at.saturating_duration_since(*failed_at);
+                if age < SMI_BACKOFF {
+                    return Err(format!(
+                        "{why}; not asked again for {}s",
+                        (SMI_BACKOFF - age).as_secs() + 1
+                    ));
+                }
+            }
+            if !state.running {
+                state.running = true;
+                return Ok(SmiFlight(self));
+            }
+            let left = give_up.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err("nvidia-smi from an earlier poll is still running".to_string());
+            }
+            state = self
+                .freed
+                .wait_timeout(state, left)
+                .map_err(|_| "nvidia-smi is not asked".to_string())?
+                .0;
+            at = Instant::now();
+        }
+    }
+
+    fn remember_failure(&self, now: Instant, why: &str) {
+        if let Ok(mut state) = self.state.lock() {
+            state.failed = Some((now, why.to_string()));
+        }
+    }
+
+    fn forget_failure(&self) {
+        if let Ok(mut state) = self.state.lock() {
+            state.failed = None;
+        }
+    }
+}
+
+static SMI_GATE: SmiGate = SmiGate::new();
 
 /// `[N/A]`, `[Not Supported]` and an empty field all mean "no measurement".
 fn measured(field: Option<&String>) -> Option<&str> {
@@ -855,6 +1023,80 @@ mod tests {
     use super::*;
 
     #[test]
+    fn nvidia_smi_runs_one_at_a_time_and_not_again_soon_after_a_hang() {
+        let gate = SmiGate::new();
+        let now = Instant::now();
+        let none = Duration::ZERO;
+        let first = gate.enter(now, none).unwrap();
+        let busy = gate.enter(now, none).err().unwrap();
+        assert!(busy.contains("still running"), "{busy}");
+        drop(first);
+        assert!(gate.enter(now, none).is_ok());
+        gate.remember_failure(now, "nvidia-smi timed out after 8s");
+        let held = gate
+            .enter(now + Duration::from_secs(5), none)
+            .err()
+            .unwrap();
+        assert!(
+            held.contains("timed out") && held.contains("not asked again"),
+            "{held}"
+        );
+        assert!(gate.enter(now + SMI_BACKOFF, none).is_ok());
+        gate.forget_failure();
+        assert!(gate.enter(now + Duration::from_secs(5), none).is_ok());
+    }
+
+    #[test]
+    fn a_waiter_for_the_same_question_shares_the_answer_and_others_ask_their_own() {
+        let share = SmiShare::new();
+        let asked = Instant::now();
+        assert!(share.reuse("q", asked).is_none());
+        std::thread::sleep(Duration::from_millis(5));
+        share.store("q".into(), Ok(vec![vec!["1".into()]]));
+        assert_eq!(share.reuse("q", asked), Some(Ok(vec![vec!["1".into()]])));
+        // A different question, or one asked after that answer, runs its own.
+        assert!(share.reuse("other", asked).is_none());
+        std::thread::sleep(Duration::from_millis(5));
+        assert!(share.reuse("q", Instant::now()).is_none());
+        share.store("q".into(), Err("failed".into()));
+        assert_eq!(share.reuse("q", asked), Some(Err("failed".into())));
+    }
+
+    #[test]
+    fn an_overlapping_call_waits_for_the_one_running_and_then_asks_its_own() {
+        let gate = std::sync::Arc::new(SmiGate::new());
+        let first = gate.enter(Instant::now(), Duration::ZERO).unwrap();
+        let waiter = {
+            let gate = gate.clone();
+            std::thread::spawn(move || {
+                gate.enter(Instant::now(), Duration::from_secs(5))
+                    .map(|_flight| ())
+            })
+        };
+        std::thread::sleep(Duration::from_millis(150));
+        drop(first);
+        assert!(waiter.join().unwrap().is_ok(), "the waiter was refused");
+    }
+
+    #[test]
+    fn a_waiter_is_refused_at_once_when_the_one_it_waited_for_timed_out() {
+        let gate = std::sync::Arc::new(SmiGate::new());
+        let first = gate.enter(Instant::now(), Duration::ZERO).unwrap();
+        let waiter = {
+            let gate = gate.clone();
+            std::thread::spawn(move || {
+                gate.enter(Instant::now(), Duration::from_secs(5))
+                    .map(|_flight| ())
+            })
+        };
+        std::thread::sleep(Duration::from_millis(100));
+        gate.remember_failure(Instant::now(), "nvidia-smi timed out after 8s");
+        drop(first);
+        let refused = waiter.join().unwrap().unwrap_err();
+        assert!(refused.contains("not asked again"), "{refused}");
+    }
+
+    #[test]
     fn a_run_on_a_mac_is_listed_with_what_it_holds() {
         let gpu_user = |pid, name: &str| GpuProcess {
             pid,
@@ -1032,6 +1274,10 @@ mod tests {
         assert!(stats.memory.is_none() && stats.buddy.is_none());
         assert!(stats.disks.is_empty());
         assert_eq!(stats.cpu_count, 0);
+        // Not asked for is not 0: the load and the CPU use are absent.
+        assert!(stats.load_average_1m.is_none());
+        assert!(stats.hottest_sensor_celsius.is_none() && stats.hottest_sensor_name.is_empty());
+        assert!(stats.cpu_percent.is_none() && stats.cpu_busiest_core_percent.is_none());
         assert!(!stats.unavailable.iter().any(|u| u.starts_with("GPUs")));
     }
 

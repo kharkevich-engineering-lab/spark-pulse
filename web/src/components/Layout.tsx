@@ -28,6 +28,7 @@ import {
   BookOpen,
   Box,
   Cpu,
+  FlaskConical,
   Gauge,
   LayoutDashboard,
   LogOut,
@@ -59,7 +60,7 @@ export interface NavGroup {
   routes: string[];
   icon: LucideIcon;
   section: "operate" | "library" | "system";
-  flag?: "benchmarking_enabled";
+  flag?: "benchmarking_enabled" | "playground_enabled";
 }
 
 export const NAV_GROUPS: NavGroup[] = [
@@ -72,6 +73,14 @@ export const NAV_GROUPS: NavGroup[] = [
     icon: Gauge,
     section: "operate",
     flag: "benchmarking_enabled",
+  },
+  {
+    href: "/playground",
+    labelKey: "nav.playground",
+    routes: ["/playground"],
+    icon: FlaskConical,
+    section: "operate",
+    flag: "playground_enabled",
   },
   { href: "/cluster", labelKey: "nav.nodes", routes: ["/cluster", "/monitoring"], icon: Server, section: "operate" },
   { href: "/recipes", labelKey: "nav.recipes", routes: ["/recipes", "/oci"], icon: BookOpen, section: "library" },
@@ -87,9 +96,11 @@ const SECTIONS: { id: NavGroup["section"]; labelKey: string }[] = [
   { id: "system", labelKey: "nav.sectionSystem" },
 ];
 
-/** Which entry a path belongs to, or "" for a path no entry claims. */
+/** Which entry a path belongs to, or "" for a path no entry claims. A page
+ *  under a route (a run, a node, a benchmark) belongs to its list's entry. */
 export function activeGroup(pathname: string): string {
-  return NAV_GROUPS.find((g) => g.routes.includes(pathname))?.href ?? "";
+  const claims = (route: string) => pathname === route || (route !== "/" && pathname.startsWith(`${route}/`));
+  return NAV_GROUPS.find((g) => g.routes.some(claims))?.href ?? "";
 }
 
 /** The header's hover wash, the hub's `color-mix(in srgb, var(--text) 7%)`. */
@@ -130,7 +141,7 @@ function UserChip({ className, rail = false }: { className?: string; rail?: bool
 }
 
 const AGENT_LAYER_REPAIR_URL =
-  "https://kharkevich-engineering-lab.github.io/spark-pulse/#/architecture/control-plane-ha";
+  "https://spark-pulse.kharkevich.com/docs/architecture/control-plane-ha/";
 
 export default function Layout({ children }: { children: React.ReactNode }) {
   const t = useT();

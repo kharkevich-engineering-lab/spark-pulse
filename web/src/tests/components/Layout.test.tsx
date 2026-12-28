@@ -36,10 +36,9 @@ function withAuth(overrides: Partial<AppConfig> = {}): AppConfig {
   return {
     auth_enabled: false,
     mcp_enabled: true,
-    cluster_enabled: true,
     benchmarking_enabled: false,
+    playground_enabled: false,
     simulation_mode: true,
-    runtime: "native",
     ...overrides,
   };
 }
@@ -143,6 +142,13 @@ describe("the sidebar", () => {
     }
   });
 
+  it("lists Playground only while the feature is on, and marks it on its own route", () => {
+    config = withAuth({ playground_enabled: true });
+    renderLayout("/playground");
+    const link = primaryNav().getByRole("link", { name: "Playground" });
+    expect(link).toHaveAttribute("aria-current", "page");
+  });
+
   /** A route without an entry of its own still belongs to one: `/mcp` is
    *  Settings, `/cache` is Models, and reading either with nothing lit is how
    *  an operator loses track of where they are. */
@@ -225,7 +231,7 @@ describe("the header actions", () => {
   it("leaves the theme and the language to Settings", () => {
     renderLayout();
     // Both are preferences set once, not controls used while reading a page;
-    // they live on Settings → Preferences and nowhere in the shell.
+    // they live on Settings → General and nowhere in the shell.
     expect(screen.queryByRole("button", { name: /Colour theme/ })).toBeNull();
     expect(screen.queryByRole("button", { name: /Language/ })).toBeNull();
   });
@@ -321,5 +327,16 @@ describe("the mobile menu", () => {
 
     await user.keyboard("{Escape}");
     expect(document.body.style.overflow).not.toBe("hidden");
+  });
+});
+
+describe("activeGroup", () => {
+  it("keeps a page under a list on that list's entry", () => {
+    expect(activeGroup("/benchmarking")).toBe("/benchmarking");
+    expect(activeGroup("/benchmarking/abc")).toBe("/benchmarking");
+    expect(activeGroup("/benchmarking/compare")).toBe("/benchmarking");
+    expect(activeGroup("/jobs/run1")).toBe("/jobs");
+    expect(activeGroup("/")).toBe("/");
+    expect(activeGroup("/nowhere")).toBe("");
   });
 });

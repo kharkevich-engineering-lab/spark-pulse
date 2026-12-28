@@ -444,6 +444,14 @@ impl Agent {
             .keep_alive_while_idle(true)
             .connect()
             .await
+            .inspect(|_| crate::executor::selfupdate::dialed())
+            .inspect_err(|_| {
+                // The dial itself failed: the control plane (or the route to
+                // it) is the problem, not this version. A start that never
+                // dialled successfully does not count against an update on
+                // trial; one that did always does.
+                crate::executor::selfupdate::forgive_failed_dial();
+            })
             .with_context(|| format!("dialling {target}"))
     }
 
@@ -617,6 +625,9 @@ impl Agent {
                         node = %self.node_id,
                         "session established"
                     );
+                    // The first Welcome of a freshly installed version is what
+                    // confirms it; until then it can be rolled back.
+                    crate::executor::selfupdate::confirm();
                     _outbound_task = AbortOnDrop(self.start_outbound(&welcome));
                 }
                 Some(ControlBody::Command(command)) => {
@@ -707,6 +718,7 @@ impl Agent {
         };
         tokio::spawn(async move {
             let result = answered(&id, executor.execute(command, context)).await;
+            let result = fit_result(&id, result);
             lock(&running).remove(&id);
             // A closed outbox means the stream went away while we worked. The
             // result is dropped rather than logged as an error: the caller has
@@ -723,6 +735,36 @@ impl Agent {
         });
     }
 }
+
+/// Room kept for the message around a result (its envelope and framing).
+const RESULT_HEADROOM: usize = 4096;
+
+/// A result that fits in one message, or a typed failure that says it did not.
+///
+/// A message over [`MAX_MESSAGE_BYTES`] is refused by the control plane's
+/// server as a protocol error, which ends the stream and abandons every other
+/// command running on it: one oversized answer would take a deploy down with
+/// it. The command is answered instead, with the size, so the caller can ask
+/// for less.
+fn fit_result(id: &str, result: crate::proto::CommandResult) -> crate::proto::CommandResult {
+    use prost::Message;
+    let size = result.encoded_len();
+    if size + RESULT_HEADROOM <= MAX_MESSAGE_BYTES {
+        return result;
+    }
+    tracing::warn!(command = %id, size, "a result is over the message limit; answering with a failure");
+    crate::executor::failure(
+        id.to_string(),
+        RESULT_TOO_LARGE,
+        format!(
+            "the result is {size} bytes, over the {MAX_MESSAGE_BYTES} byte limit of one \
+             message; ask for less (a shorter tail, a narrower listing)"
+        ),
+    )
+}
+
+/// The `CommandFailure.type` of a result too large to send.
+pub const RESULT_TOO_LARGE: &str = "ResultTooLarge";
 
 /// A command's result, whatever happened to it. One that panicked is a failed
 /// command with a reason: the control plane would otherwise wait out its whole
@@ -944,6 +986,36 @@ fn apply_cancel(
 #[cfg(test)]
 mod tests {
     use super::Standing;
+
+    #[test]
+    fn a_result_over_the_message_limit_is_a_typed_failure_not_a_session_reset() {
+        use crate::proto::command_result::Outcome;
+        let huge = crate::proto::CommandResult {
+            command_id: "c9".into(),
+            outcome: Some(Outcome::Text(crate::proto::StringValue {
+                value: "x".repeat(super::MAX_MESSAGE_BYTES),
+            })),
+        };
+        let fitted = super::fit_result("c9", huge);
+        assert_eq!(fitted.command_id, "c9");
+        let Some(Outcome::Failure(failure)) = fitted.outcome else {
+            panic!("an oversized result must become a failure");
+        };
+        assert_eq!(failure.r#type, super::RESULT_TOO_LARGE);
+        assert!(
+            failure.message.contains("ask for less"),
+            "{}",
+            failure.message
+        );
+        // One that fits passes through untouched.
+        let small = crate::proto::CommandResult {
+            command_id: "c1".into(),
+            outcome: Some(Outcome::Text(crate::proto::StringValue {
+                value: "ok".into(),
+            })),
+        };
+        assert_eq!(super::fit_result("c1", small.clone()), small);
+    }
 
     #[tokio::test]
     async fn a_command_that_panics_is_a_failed_command_with_the_reason() {

@@ -280,7 +280,7 @@ describe("NodeRegistry", () => {
     await screen.findByRole("row", { name: /spark-02/ });
 
     await user.click(screen.getByRole("button", { name: "Forget spark-02" }));
-    expect(screen.getByText(/does not touch the node itself/i)).toBeInTheDocument();
+    expect(screen.getByText(/ends its identity/i)).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Forget" }));
 
     await waitFor(() => expect(removeNode).toHaveBeenCalledWith("peer"));
@@ -375,6 +375,13 @@ describe("NodeRegistry", () => {
     vi.mocked(fetchNodes).mockRejectedValue(new Error("API 500: unreadable state file"));
     render(<NodeRegistry />);
     expect(await screen.findByRole("alert")).toHaveTextContent("unreadable state file");
+  });
+
+  it("says when the findings could not be read, instead of showing none", async () => {
+    vi.mocked(fetchNodeDiagnostics).mockRejectedValue(new Error("diagnostics down"));
+    render(<NodeRegistry />);
+    await screen.findByRole("row", { name: /spark-02/ });
+    expect(await screen.findByText("Could not read the node findings: diagnostics down")).toBeInTheDocument();
   });
 
   /** A forget that failed silently is the worst outcome: the row disappears

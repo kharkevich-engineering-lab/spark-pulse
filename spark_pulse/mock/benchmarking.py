@@ -2,7 +2,12 @@
 
 import json
 import logging
+import os
 import random
+import re
+import sys
+import threading
+import time
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -11,12 +16,15 @@ from typing import Any
 
 from filelock import FileLock
 
+from spark_pulse.tools import benchmark_figures
 from spark_pulse.tools.benchmarking import (  # noqa: F401 — re-exported, not re-implemented
     ACTIVE_STATUSES,
+    BENCHY_DEFAULTS,
     BenchmarkBusy,
     DECISION_DEFAULTS,
     EMBEDDING_DEFAULTS,
     ENERGY_ITEM,
+    INTERRUPTED_REASON,
     MEDIA_DEFAULTS,
     MEDIA_KINDS,
     MIN_HOST_SAMPLES,
@@ -25,6 +33,9 @@ from spark_pulse.tools.benchmarking import (  # noqa: F401 — re-exported, not 
     SPEECH_TEXTS,
     TRANSCRIPTION_DEFAULTS,
     _media_speeds,
+    _refuses_token_ids,
+    _summarize_benchy,
+    build_comparison,
     bench_audio,
     bench_decisions,
     benchmark_kind,
@@ -52,33 +63,24 @@ _BENCHMARKS_PATH: Path = (
 )
 _BENCHMARKS_LOCK = FileLock(f"{_BENCHMARKS_PATH}.lock", timeout=30)
 
-# Realistic pre-canned benchmark results keyed by model family
-_BENCHMARK_MODELS: dict[str, dict] = {
-    "qwen": {
-        "throughput": 45.2,
-        "latency_ms": 12.3,
-        "decode_latency_ms": 7.1,
-        "prefill_speed": 320.5,
-    },
-    "gpt": {
-        "throughput": 52.8,
-        "latency_ms": 10.1,
-        "decode_latency_ms": 5.9,
-        "prefill_speed": 385.2,
-    },
-    "minimax": {
-        "throughput": 38.5,
-        "latency_ms": 14.7,
-        "decode_latency_ms": 8.3,
-        "prefill_speed": 290.1,
-    },
-    "glm": {
-        "throughput": 41.3,
-        "latency_ms": 13.2,
-        "decode_latency_ms": 7.8,
-        "prefill_speed": 310.4,
-    },
+#: What a model family does on one GB10, one user: tokens a second generating
+#: and reading a prompt. A chat benchmark in simulation is a llama-benchy report
+#: made from these and read by the real `_summarize_benchy`, so what the page
+#: shows follows the real path from the tool's report on.
+_FAMILY_SPEED: dict[str, tuple[float, float]] = {
+    "gemma": (64.0, 4300.0),
+    "nemotron": (47.5, 3400.0),
+    "llama": (33.0, 2600.0),
+    "mistral": (58.0, 4100.0),
+    "qwen": (52.8, 3900.0),
+    "gpt": (61.5, 4600.0),
+    "minimax": (38.5, 2900.0),
+    "glm": (41.3, 3100.0),
 }
+
+#: How many users the engine takes before a user's own speed falls: total speed
+#: grows with users, less than in step.
+_SCALING = 0.78
 
 
 def _host_results(kind: str, seconds: float) -> dict[str, Any]:
@@ -107,7 +109,7 @@ def tool_status() -> dict[str, Any]:
     return {
         "available": True,
         "reason": "",
-        "install": "pip install 'spark-pulse[benchmarking]'",
+        "install": f"{sys.executable} -m pip install 'spark-pulse[benchmarking]'",
     }
 
 
@@ -116,9 +118,25 @@ def _load() -> list[dict]:
         return []
     try:
         with open(_BENCHMARKS_PATH) as f:
-            return json.load(f)
+            data = json.load(f)
     except (json.JSONDecodeError, OSError):
         return []
+    return [_expired(record) for record in data]
+
+
+def _expired(record: dict) -> dict:
+    """A benchmark left measuring (``simulate: measuring``) past the stale limit ends.
+
+    As the real sweeper ends one nothing is running any more: an error that says
+    so, which can be deleted and no longer holds its run.
+    """
+    if not is_stale(record):
+        return record
+    done = {k: v for k, v in record.items() if k != "progress"}
+    done["status"] = "error"
+    done["completed_at"] = datetime.now(timezone.utc).isoformat()
+    done["results"] = {"error": INTERRUPTED_REASON}
+    return done
 
 
 def _save(data: list[dict]) -> None:
@@ -138,67 +156,138 @@ def _atomic_benchmarks():
         _save(data)
 
 
-def _pick_model_name(recipe_id: str, recipe_name: str) -> dict:
-    """Pick canned results based on recipe model name."""
+def _family_speed(recipe_id: str, recipe_name: str) -> tuple[float, float]:
+    """Decode and prompt speed for a recipe's model family."""
     text = (recipe_id + " " + recipe_name).lower()
-    for key, result in _BENCHMARK_MODELS.items():
+    for key, speeds in _FAMILY_SPEED.items():
         if key in text:
-            return result
-    return _BENCHMARK_MODELS["qwen"]
+            return speeds
+    # An unnamed family reads at what a model of its size does on a GB10:
+    # decode is bound by reading the weights, so it falls with their number.
+    size = re.search(r"(\d+(?:\.\d+)?)\s*b\b", text)
+    if size and float(size.group(1)) > 0:
+        decode = round(700 / float(size.group(1)) ** 0.85, 1)
+        return decode, round(decode * 70, 0)
+    return _FAMILY_SPEED["qwen"]
 
 
-def _chat_results(recipe_id: str, recipe_name: str) -> dict:
-    """Canned figures of a chat benchmark, by the recipe's model family."""
-    model_results = _pick_model_name(recipe_id, recipe_name)
-    variation = 0.95 + random.random() * 0.1
+def _clock_speed(deployment_id: str) -> float:
+    """What a graphics clock limit on the run's node does to its speed: about
+    1% at 2200 of 3003 MHz, and nothing without one."""
+    from spark_pulse.mock import helper_sim, profiles  # noqa: PLC0415
+
+    deployment = _deployment(deployment_id)
+    nodes = deployment.get("nodes") or []
+    if not nodes:
+        return 1.0
+    address = str(nodes[0])
+    held = helper_sim.clock_reduction(
+        address, profiles.profile_for(address).gpu_graphics_clock_max_mhz
+    )
+    return 1.0 - 0.04 * held
+
+
+def _levels(params: dict, key: str) -> list[int]:
+    value = params.get(key, BENCHY_DEFAULTS[key])
+    return [int(v) for v in (value if isinstance(value, (list, tuple)) else [value])]
+
+
+def _stat(mean: float) -> dict[str, Any]:
+    return {"mean": mean, "std": round(mean * 0.02, 3), "values": [mean]}
+
+
+def _benchy_report(
+    params: dict, recipe_id: str, recipe_name: str, deployment_id: str = ""
+) -> dict:
+    """A llama-benchy 0.4 report for the grid ``params`` asks for.
+
+    Decode speed falls a little with context and total speed grows with users
+    by `_SCALING`; the first token waits for the whole prompt to be read.
+    """
+    decode, prompt_speed = _family_speed(recipe_id, recipe_name)
+    noise = (0.97 + random.random() * 0.06) * _clock_speed(deployment_id)
+    entries = []
+    for depth in _levels(params, "depth"):
+        for pp in _levels(params, "pp"):
+            for tg in _levels(params, "tg"):
+                for users in _levels(params, "concurrency"):
+                    tokens = depth + pp
+                    reads = prompt_speed / (1 + tokens / 60000) * noise
+                    total = decode * users**_SCALING / (1 + depth / 90000) * noise
+                    entries.append(
+                        {
+                            "concurrency": users,
+                            "context_size": depth,
+                            "prompt_size": pp,
+                            "response_size": tg,
+                            "is_context_prefill_phase": False,
+                            "pp_throughput": _stat(round(reads * users**0.6, 2)),
+                            "pp_req_throughput": _stat(round(reads, 2)),
+                            "tg_throughput": _stat(round(total, 2)),
+                            "tg_req_throughput": _stat(round(total / users, 2)),
+                            "peak_throughput": _stat(round(total * 1.12, 2)),
+                            "e2e_ttft": _stat(
+                                round(45 + tokens / reads * 1000 * users**0.5, 1)
+                            ),
+                        }
+                    )
     return {
-        "throughput": round(model_results["throughput"] * variation, 2),
-        "latency_ms": round(model_results["latency_ms"] * variation, 2),
-        "decode_latency_ms": round(model_results["decode_latency_ms"] * variation, 2),
-        "prefill_speed": round(model_results["prefill_speed"] * variation, 1),
+        "version": "0.4.0",
+        "latency_mode": "api",
+        "latency_ms": 2.5,
+        "model": "simulated",
+        "prefix_caching_enabled": False,
+        "max_concurrency": max(_levels(params, "concurrency")),
+        "benchmarks": entries,
+    }
+
+
+def _chat_results(
+    params: dict, recipe_id: str, recipe_name: str, deployment_id: str = ""
+) -> dict:
+    """The stored shape of a chat benchmark: the real summary of a simulated report."""
+    return {
+        **_summarize_benchy(
+            _benchy_report(params, recipe_id, recipe_name, deployment_id)
+        ),
         "kind": "chat",
+        "token_counting": "token_ids",
         **_host_results("chat", 120.0),
     }
 
 
-def run_benchmark(
-    deployment_id: str,
-    baseline_id: str | None = None,
-    params: dict | None = None,
-    recipe_id: str = "",
-    recipe_name: str = "",
-) -> dict:
-    """Run a mock benchmark — returns completed results immediately."""
-    params = params or {}
-    benchmark_id = str(uuid.uuid4())
-    now = datetime.now(timezone.utc).isoformat()
+#: What the engine said when a simulated benchmark is asked to fail: the answer
+#: an engine gives to a field it does not know, as SGLang did to llama-benchy.
+_SIMULATED_REFUSAL = (
+    "every request failed, so nothing was measured: HTTP 400: "
+    "return_token_ids is not a supported field"
+)
 
-    benchmark_record: dict = {
-        "benchmark_id": benchmark_id,
-        "deployment_id": deployment_id,
-        "recipe_id": recipe_id,
-        "recipe_name": recipe_name,
-        "baseline_id": baseline_id,
-        "status": "completed",
-        "started_at": now,
-        "completed_at": now,
-        "params": params,
-        "results": _chat_results(recipe_id, recipe_name),
+
+def _empty_results(kind: str) -> dict:
+    """What a benchmark from before an empty result was refused left behind."""
+    return {
+        "tool": "llama-benchy",
+        "kind": kind,
+        "model": "simulated",
+        "tests": [
+            {
+                "concurrency": 1,
+                "prompt_size": 512,
+                "response_size": 128,
+                "context_size": 0,
+                "prefill_phase": False,
+                "pp_tps": None,
+                "tg_tps": None,
+                "peak_tps": None,
+                "ttft_ms": None,
+            }
+        ],
     }
-    _name_engine(benchmark_record["results"], deployment_id)
-
-    with _atomic_benchmarks() as benchmarks:
-        benchmarks.append(benchmark_record)
-        logger.info(
-            "Mock benchmark %s completed for deployment %s", benchmark_id, deployment_id
-        )
-
-    return benchmark_record
 
 
 def create_benchmark(
     deployment_id: str,
-    baseline_id: str | None = None,
     params: dict | None = None,
     recipe_id: str = "",
     recipe_name: str = "",
@@ -212,7 +301,6 @@ def create_benchmark(
         "deployment_id": deployment_id,
         "recipe_id": recipe_id,
         "recipe_name": recipe_name,
-        "baseline_id": baseline_id,
         "status": "running",
         "started_at": now,
         "completed_at": None,
@@ -231,6 +319,15 @@ def create_benchmark(
                 )
         benchmarks.append(record)
     return record
+
+
+class BenchmarkCancelled(RuntimeError):
+    """A benchmark was asked to stop and did."""
+
+
+def cancel_benchmark(benchmark_id: str) -> bool:
+    """Mock: a simulated benchmark finishes at once, so there is never one to stop."""
+    return False
 
 
 def sweep_interrupted() -> int:
@@ -273,10 +370,13 @@ def _canned_kind(deployment_id: str) -> str | None:
 
 
 def _name_engine(results: dict, deployment_id: str) -> dict:
-    """``results`` with the run's engine in it, as the real module records it."""
-    engine = str(_deployment(deployment_id).get("engine") or "")
-    if engine:
-        results.setdefault("engine", engine)
+    """``results`` with what the run was, as the real module records it."""
+    for fact, value in benchmark_figures.run_facts(_deployment(deployment_id)).items():
+        results.setdefault(fact, value)
+    if "token_counting" in results and _refuses_token_ids(results.get("engine")):
+        # The real driver tells SGLang not to ask for token ids and the tool then
+        # counts from the stream's usage: the twin takes the same decision.
+        results["token_counting"] = "usage"
     return results
 
 
@@ -568,69 +668,95 @@ _AUDIO_RESULTS = {
 }
 
 
+#: What ``params["simulate"]`` can ask of a simulated benchmark, so the page can
+#: be seen in every state it has: the launcher never sends it.
+SIMULATED_ENDINGS = ("failed", "empty", "measuring")
+
+
+#: How long a simulated benchmark takes when ``SPARK_PULSE_SIM_TIME_SCALE`` is
+#: set (a scale of 1 is this many seconds; the end-to-end suite uses a small
+#: one, so a trial of nine legs is over in seconds). Unset, a simulated
+#: benchmark is instant, as it always was.
+SIM_LEG_SECONDS = 40.0
+_busy: dict[str, int] = {}
+_busy_lock = threading.Lock()
+
+
+def running_requests(deployment_id: str) -> int:
+    """Requests the simulated engine of this deployment has running: one per
+    benchmark in flight on it (a benchmark sends one at a time), none otherwise.
+    The simulated engine's request gauge reads this."""
+    with _busy_lock:
+        return _busy.get(deployment_id, 0)
+
+
+def _leg_seconds() -> float:
+    try:
+        scale = float(os.environ.get("SPARK_PULSE_SIM_TIME_SCALE", "0") or 0)
+    except ValueError:
+        return 0.0
+    return SIM_LEG_SECONDS * scale if scale > 0 else 0.0
+
+
 def execute_benchmark(benchmark_id: str) -> None:
-    """Mock: completes a running benchmark, mimicking llama_benchy behavior."""
+    """Mock: runs a benchmark for as long as the simulation's clock says, with
+    the deployment's engine showing one request running meanwhile."""
+    deployment_id = next(
+        (
+            str(b.get("deployment_id") or "")
+            for b in list_benchmarks()
+            if b.get("benchmark_id") == benchmark_id
+        ),
+        "",
+    )
+    with _busy_lock:
+        _busy[deployment_id] = _busy.get(deployment_id, 0) + 1
+    try:
+        time.sleep(_leg_seconds())
+        _finish_benchmark(benchmark_id)
+    finally:
+        with _busy_lock:
+            _busy[deployment_id] = max(0, _busy.get(deployment_id, 1) - 1)
+
+
+def _finish_benchmark(benchmark_id: str) -> None:
+    """Mock: finishes a running benchmark with the figures the real driver would store."""
     with _atomic_benchmarks() as benchmarks:
         for b in benchmarks:
-            if b["benchmark_id"] == benchmark_id and b.get("status") == "running":
-                params = b.get("params", {})
-                canned = _canned_kind(b.get("deployment_id", ""))
-                if canned:
-                    b["status"] = "completed"
-                    b["completed_at"] = datetime.now(timezone.utc).isoformat()
-                    b["results"] = _name_engine(
-                        (
-                            _embedding_results(params)
-                            if canned == "embedding"
-                            else (
-                                _AUDIO_RESULTS[canned](params)
-                                if canned in _AUDIO_RESULTS
-                                else _media_results(canned, params)
-                            )
-                        ),
-                        b.get("deployment_id", ""),
-                    )
-                    return
-                try:
-                    try:
-                        # Try to use llama_benchy if available (mimics real behavior)
-                        import llama_benchy  # noqa: F401
-                    except ImportError:
-                        # `tool_status` says the tool is never missing in
-                        # simulation, and the router believed it: a chat
-                        # benchmark that then failed as "not installed" left
-                        # a simulated Summary with no chat row at all. The
-                        # canned figures instead, as for every other kind.
-                        b["status"] = "completed"
-                        b["completed_at"] = datetime.now(timezone.utc).isoformat()
-                        b["results"] = _name_engine(
-                            _chat_results(
-                                b.get("recipe_id", ""), b.get("recipe_name", "")
-                            ),
-                            b.get("deployment_id", ""),
-                        )
-                        return
-
-                    bench_results = llama_benchy.run(
-                        target=f"http://localhost:{params.get('port', 8000)}",
-                        model_name=params.get("model", "unknown"),
-                        benchmarks=params.get("benchmarks", ["throughput", "latency"]),
-                        context_length=params.get("context_length", 4096),
-                    )
-                    now = datetime.now(timezone.utc).isoformat()
-                    b["status"] = "completed"
-                    b["completed_at"] = now
-                    b["results"] = _name_engine(
-                        bench_results, b.get("deployment_id", "")
-                    )
-                except (KeyboardInterrupt, SystemExit):
-                    raise
-                except Exception as e:
-                    now = datetime.now(timezone.utc).isoformat()
-                    b["status"] = "error"
-                    b["completed_at"] = now
-                    b["results"] = {"error": str(e)}
+            if b["benchmark_id"] != benchmark_id or b.get("status") != "running":
+                continue
+            params = b.get("params", {})
+            deployment_id = b.get("deployment_id", "")
+            if params.get("simulate") == "measuring":
+                # Never finishes: the page that shows progress is seen as it is
+                # a third of the way, and stays there.
+                b["progress"] = {"done": 4, "total": 12}
                 return
+            b["completed_at"] = datetime.now(timezone.utc).isoformat()
+            ending = params.get("simulate")
+            if ending == "failed":
+                b["status"] = "error"
+                b["results"] = {"error": _SIMULATED_REFUSAL}
+                return
+            b["status"] = "completed"
+            canned = _canned_kind(deployment_id)
+            if ending == "empty":
+                results = _empty_results(canned or "chat")
+            elif canned == "embedding":
+                results = _embedding_results(params)
+            elif canned in _AUDIO_RESULTS:
+                results = _AUDIO_RESULTS[canned](params)
+            elif canned:
+                results = _media_results(canned, params)
+            else:
+                results = _chat_results(
+                    params,
+                    b.get("recipe_id", ""),
+                    b.get("recipe_name", ""),
+                    deployment_id,
+                )
+            b["results"] = _name_engine(results, deployment_id)
+            return
 
 
 def list_benchmarks() -> list[dict]:
@@ -696,92 +822,17 @@ def get_latest_by_recipe() -> dict[str, dict]:
     return latest_rows(list_benchmarks())
 
 
-def compare_runs(ids: list[str]) -> dict | None:
-    """Compare multiple benchmark runs against each other."""
+def compare_runs(ids: list[str], base_id: str | None = None) -> dict | None:
+    """Compare benchmarks by the real module's rule (`build_comparison`)."""
     runs: dict[str, dict] = {}
     for bid in ids:
         b = get_benchmark(bid)
-        if b is None or not b.get("results"):
+        if b is None:
             return None
         runs[bid] = b
-
     if len(runs) < 2:
         return None
-    reason = mixed_kinds_reason(runs.values())
-    if reason:
-        raise ValueError(reason)
-
-    comparison: dict[str, dict[str, Any]] = {}
-    all_metric_keys: set[str] = set()
-    for b in runs.values():
-        if b.get("results"):
-            all_metric_keys.update(b["results"].keys())
-
-    for metric in all_metric_keys:
-        if metric == "error":
-            continue
-        values: dict[str, dict] = {}
-        for bid, b in runs.items():
-            val = b.get("results", {}).get(metric)
-            if isinstance(val, (int, float)):
-                values[bid] = {
-                    "value": val,
-                    "recipe_name": b.get("recipe_name", ""),
-                    "started_at": b["started_at"],
-                }
-
-        if len(values) >= 2:
-            ids_list = list(values.keys())
-            differences: dict[str, dict[str, float]] = {}
-            for i in range(len(ids_list)):
-                for j in range(i + 1, len(ids_list)):
-                    a, b = ids_list[i], ids_list[j]
-                    v_a = values[a]["value"]
-                    v_b = values[b]["value"]
-                    if v_b != 0:
-                        diff_pct = ((v_a - v_b) / v_b) * 100
-                        differences[f"{a}_vs_{b}"] = {
-                            "difference_pct": round(diff_pct, 2),
-                        }
-            comparison[metric] = {"values": values, "differences": differences}
-
-    return {
-        "runs": runs,
-        "comparison": comparison,
-        "run_ids": list(runs.keys()),
-    }
-
-
-def get_baseline_comparison(benchmark_id: str) -> dict | None:
-    """Compute baseline comparison for a mock benchmark."""
-    benchmark = get_benchmark(benchmark_id)
-    if not benchmark or not benchmark.get("baseline_id"):
-        return None
-
-    baseline = get_benchmark(benchmark["baseline_id"])
-    if not baseline or not baseline.get("results"):
-        return None
-
-    results = benchmark.get("results") or {}
-    baseline_results = baseline.get("results") or {}
-
-    comparison: dict[str, dict] = {}
-    for key in set(list(results.keys()) + list(baseline_results.keys())):
-        current_val = results.get(key)
-        baseline_val = baseline_results.get(key)
-        if (
-            isinstance(current_val, (int, float))
-            and isinstance(baseline_val, (int, float))
-            and baseline_val != 0
-        ):
-            diff_pct = ((current_val - baseline_val) / baseline_val) * 100
-            comparison[key] = {
-                "current": current_val,
-                "baseline": baseline_val,
-                "difference_pct": round(diff_pct, 2),
-            }
-
-    return comparison
+    return build_comparison(runs, list_benchmarks(), base_id)
 
 
 # ── Test helpers ──────────────────────────────────────────────────────────────

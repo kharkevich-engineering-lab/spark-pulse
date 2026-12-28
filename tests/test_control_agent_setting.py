@@ -114,7 +114,7 @@ class TestTheSetting:
 
     def test_the_flag_is_the_same_as_off(self, monkeypatch):
         monkeypatch.setenv("SPARK_PULSE_CONTROL_AGENT", "auto")
-        monkeypatch.setattr(cli.os, "execvp", lambda *a: None)
+        monkeypatch.setattr(cli.os, "execv", lambda *a: None)
         result = CliRunner().invoke(cli.main, ["start", "--control-only"])
         assert result.exit_code == 0
         assert os.environ["SPARK_PULSE_CONTROL_AGENT"] == "off"
@@ -319,7 +319,11 @@ class TestControlOnlyDetails:
         monkeypatch.setattr(service, "_run_cmd", lambda *a, **k: None)
         service.install_systemd(scope="user", start=False, control_only=True)
         assert "SPARK_PULSE_CONTROL_AGENT=off" in env.read_text()
+        # A reinstall that does not change the role leaves the line alone ...
         service.install_systemd(scope="user", start=False)
+        assert "SPARK_PULSE_CONTROL_AGENT=off" in env.read_text()
+        # ... and one that explicitly does removes it.
+        service.install_systemd(scope="user", start=False, role_changed=True)
         assert "CONTROL_AGENT" not in env.read_text()
 
 

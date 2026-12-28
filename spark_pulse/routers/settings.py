@@ -8,33 +8,36 @@ is where ``auth_enabled`` and ``oidc_client_secret`` are read from. Without the 
 turns authentication off, which would make this endpoint the way past every
 other check in the system.
 
-**Reported but not editable** — the ``environment`` and ``cluster`` blocks, and
-``runtime``. An operator has to be able to *see* how the process is configured
+**Reported but not editable** — the ``environment`` and ``cluster`` blocks. An operator has to be able to *see* how the process is configured
 to make sense of anything else: which database it is on, whether authentication
-is active, which origins may call it, whether this control plane has a second
-node to deploy across, and how a run is launched. Showing that is not the same
-as letting the browser change it, and the ones that would be dangerous — or, in
-``runtime``'s case, meaningless — to change are exactly the ones worth showing.
+is active, which origins may call it and whether this control plane has a second
+node to deploy across. Showing that is not the same as letting the browser
+change it, and the ones that would be dangerous to change are exactly the ones
+worth showing.
 
 **Secret** — never reported at all, only replaced. ``hf_token`` comes back
 masked; the raw value leaves this process only in a deployment's environment.
 """
 
 import threading
+from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, HTTPException
 
 from spark_pulse import cluster, tools
 from spark_pulse.agent.node_tuning import TUNING_IDS
 from spark_pulse.config import (
+    MEMORY_GUARD_MODES,
     STALL_EVENT_MS_MAX,
     STALL_EVENT_MS_MIN,
     SWEEP_INTERVAL_MAX,
     SWEEP_INTERVAL_MIN,
+    _SETTINGS_PATH,
     config,
 )
+from spark_pulse.version import get_version
 from spark_pulse.engines import reset_registry
 
 router = APIRouter(prefix="/api/settings", tags=["settings"])
@@ -43,23 +46,23 @@ _ALLOWED_SECRET_KEYS = {"hf_token"}
 
 #: The settings this endpoint may change.
 #:
-#: ``env_managed``, ``environment``, ``cluster`` and ``runtime`` are absent on
-#: purpose: the first is a report of which fields the environment owns, the
-#: second a report of how the process is configured, the third a report of what
-#: the registry actually holds, and the fourth a constant — there is one
-#: deployment runtime, so a value written here would select nothing. All four
-#: are reported and none of them is a field.
+#: ``env_managed``, ``environment`` and ``cluster`` are absent on purpose: they
+#: are reports (which fields the environment owns, how the process is
+#: configured, what the registry actually holds), none of them a field.
+#:
+#: A nested block (``docker`` ...) is merged onto the stored block and
+#: ``unset`` removes stored keys: see ``Config.apply``.
 _ALLOWED_SETTING_KEYS = frozenset(
     {
         "default_port_range_start",
         "default_port_range_end",
         "webui_port",
-        "cluster_enabled",
         "agent_auto_update",
         "job_retention_days",
         "deploy_ready_timeout_seconds",
         "docker_pull_stall_timeout_seconds",
         "benchmarking_enabled",
+        "playground_enabled",
         "default_engine",
         "engine_indexes",
         "engine_index_cache_ttl_seconds",
@@ -162,34 +165,53 @@ _ALLOWED_MEMORY_KEYS = frozenset(
         "lazy_nccl_communicators",
         "node_tuning",
         "stall_event_ms",
+        "guard",
     }
 )
 
 
-def _redacted(url: str) -> str:
-    """A database URL with any password removed.
+UNPARSEABLE = "(unparseable)"
 
-    ``postgresql+psycopg://user:secret@host/db`` is configuration an operator
-    needs to see and a credential they must not be shown by a page anyone
-    looking over their shoulder can read. The host and database are the part
-    that answers "which database am I on".
+
+def _redacted(url: str) -> str:
+    """A database URL as it is shown: where it points, never who it signs in as.
+
+    ``postgresql+psycopg://user:secret@host/db?password=x`` is configuration an
+    operator needs to see and a credential a page anyone can look over must not
+    show. The user, the password and the query (where a driver takes a
+    ``password=``) are dropped, leaving the scheme, host, port and database; a
+    file database is its path with the home directory as ``~``, like the
+    configuration file's.
     """
     if not url:
         return ""
     try:
         parts = urlsplit(url)
-    except ValueError:  # pragma: no cover - defensive
-        return "(unparseable)"
-    if not parts.password:
-        return url
+        port = parts.port
+    except ValueError:
+        return UNPARSEABLE
+    backend = parts.scheme.split("+", 1)[0].lower()
+    if backend == "sqlite" and not parts.netloc:
+        # `sqlite:////abs/path` parses to `//abs/path`; `sqlite:///rel` to `/rel`.
+        path = parts.path[1:] if parts.path.startswith("//") else parts.path
+        home = str(Path.home())
+        if path.startswith(home + "/"):
+            return f"{parts.scheme}:///~{path[len(home):]}"
+        return url.split("?", 1)[0]
+    # Anything else is shown only when it parses into a known scheme with a
+    # host part: `postgresql:user:pw@host/db` (no `//`) leaves the credentials
+    # in the path, where nothing can tell them from a database name.
+    if backend not in ("postgresql", "postgres") or not parts.netloc:
+        return UNPARSEABLE
     host = parts.hostname or ""
-    if parts.port:
-        host = f"{host}:{parts.port}"
-    netloc = f"{parts.username}:***@{host}" if parts.username else host
-    return urlunsplit((parts.scheme, netloc, parts.path, parts.query, parts.fragment))
+    if ":" in host:
+        host = f"[{host}]"
+    if port:
+        host = f"{host}:{port}"
+    return f"{parts.scheme}://{host}{parts.path}"
 
 
-def _docker_block() -> dict:
+def _docker_block(src: Any = config) -> dict:
     """The ``docker:`` block, allowlisted keys only, defaults filled in.
 
     Defaults come from ``config``, not from the form: a field showing 110 GB
@@ -198,14 +220,14 @@ def _docker_block() -> dict:
     file carrying a stale one does not fail its own round trip.
     """
     return {
-        "privileged": config.docker_privileged,
-        "memory_limit_gb": config.docker_memory_limit_gb,
-        "memory_swap_limit_gb": config.docker_memory_swap_limit_gb,
-        "shm_size_gb": config.docker_shm_size_gb,
-        "pids_limit": config.docker_pids_limit,
-        "nofile_limit": config.docker_nofile_limit,
-        "cache_dirs": config.docker_cache_dirs,
-        "keep_entrypoint": config.docker_keep_entrypoint,
+        "privileged": src.docker_privileged,
+        "memory_limit_gb": src.docker_memory_limit_gb,
+        "memory_swap_limit_gb": src.docker_memory_swap_limit_gb,
+        "shm_size_gb": src.docker_shm_size_gb,
+        "pids_limit": src.docker_pids_limit,
+        "nofile_limit": src.docker_nofile_limit,
+        "cache_dirs": src.docker_cache_dirs,
+        "keep_entrypoint": src.docker_keep_entrypoint,
     }
 
 
@@ -242,7 +264,11 @@ def _environment_block() -> dict:
         "env_overrides": config.env_managed,
         "mcp_enabled": config.mcp_enabled,
         "mcp_path": config.mcp_path,
-        "thread_pool_size": config.thread_pool_size,
+        "version": get_version(),
+        "settings_path": str(_SETTINGS_PATH).replace(str(Path.home()), "~", 1),
+        # What this process's environment decides, whatever the page can edit:
+        # a field and the variable behind it.
+        "environment_decides": _environment_decides(),
         # The control node's own image registry: how a worker node gets an
         # engine image without every node pulling from the internet. It had no
         # UI at all, so "why is this node still pulling" had no answer on any
@@ -251,6 +277,24 @@ def _environment_block() -> dict:
         # a form field should imply it did.
         "image_registry": _image_registry(),
     }
+
+
+def _environment_decides() -> dict[str, str]:
+    """Every value this process's environment fixes, by the variable that does:
+    the editable fields, and the few read-only ones an operator also sets there."""
+    import os
+
+    fixed = dict(config.env_fixed)
+    for field, var in (
+        ("database", "SPARK_PULSE_DATABASE_URL"),
+        ("control_agent", "SPARK_PULSE_CONTROL_AGENT"),
+        ("engine_indexes", "SPARK_PULSE_ENGINE_INDEXES"),
+        ("mcp_enabled", "SPARK_PULSE_MCP_ENABLED"),
+        ("auth_enabled", "SPARK_PULSE_AUTH_ENABLED"),
+    ):
+        if os.environ.get(var) is not None:
+            fixed[field] = var
+    return fixed
 
 
 def _leader_block() -> dict:
@@ -308,9 +352,9 @@ def _cluster_block() -> dict:
     The condition is the cluster, not the switch. An operator who enrolled a
     second Spark has a cluster; the recipes page calling every multi-node
     recipe "unavailable" until they find a toggle on another page is the
-    defect this block exists to remove. ``cluster_enabled`` survives as an
-    override — force the recipes on below two nodes — and says so in
-    ``forced``.
+    defect this block exists to remove. There is no switch to force them on:
+    a recipe that needs more nodes than there are says so and points at joining
+    one.
 
     A peer that is merely out of contact still counts. Availability that
     flickers with a heartbeat would fold the recipes away mid-session, and
@@ -340,9 +384,8 @@ def _cluster_block() -> dict:
     )
     node_count = len(peers) + (1 if control_counts else 0)
     return {
-        "available": node_count >= 2 or config.cluster_enabled,
+        "available": node_count >= 2,
         "node_count": node_count,
-        "forced": config.cluster_enabled,
     }
 
 
@@ -372,44 +415,84 @@ def _checked_download_on(value: Any) -> str:
     return f"node:{node_id}" if mode == "node" else mode
 
 
-def _settings_response() -> dict:
+def _editable(src: Any) -> dict:
+    """The editable settings as ``src`` holds them: the live config, or the
+    packaged defaults, through the same properties."""
     return {
-        "default_port_range_start": config.default_port_range_start,
-        "default_port_range_end": config.default_port_range_end,
-        "webui_port": config.webui_port,
-        "cluster_enabled": config.cluster_enabled,
-        "agent_auto_update": config.agent_auto_update,
-        "job_retention_days": config.job_retention_days,
-        "runtime": config.runtime,
-        "deploy_ready_timeout_seconds": config.deploy_ready_timeout_seconds,
-        "docker_pull_stall_timeout_seconds": config.docker_pull_stall_timeout_seconds,
-        "benchmarking_enabled": config.benchmarking_enabled,
-        "default_engine": config.default_engine,
-        "engine_indexes": config.engine_indexes,
-        "engine_index_cache_ttl_seconds": config.engine_index_cache_ttl_seconds,
-        "engines": config.engines,
-        "docker": _docker_block(),
-        "mod": {"network_policy": config.mod_network_policy},
+        "default_port_range_start": src.default_port_range_start,
+        "default_port_range_end": src.default_port_range_end,
+        "webui_port": src.webui_port,
+        "agent_auto_update": src.agent_auto_update,
+        "job_retention_days": src.job_retention_days,
+        "deploy_ready_timeout_seconds": src.deploy_ready_timeout_seconds,
+        "docker_pull_stall_timeout_seconds": src.docker_pull_stall_timeout_seconds,
+        "benchmarking_enabled": src.benchmarking_enabled,
+        "playground_enabled": src.playground_enabled,
+        "default_engine": src.default_engine,
+        "engine_indexes": src.engine_indexes,
+        "engine_index_cache_ttl_seconds": src.engine_index_cache_ttl_seconds,
+        "engines": src.engines,
+        "docker": _docker_block(src),
+        "mod": {"network_policy": src.mod_network_policy},
         "models": {
-            "download_on": config.models_download_on,
-            "replicate_via": config.models_replicate_via,
-            "narrow_after_start": config.models_narrow_after_start,
+            "download_on": src.models_download_on,
+            "replicate_via": src.models_replicate_via,
+            "narrow_after_start": src.models_narrow_after_start,
         },
         "memory": {
-            "compact_before_launch": config.memory_compact_before_launch,
-            "check_before_launch": config.memory_check_before_launch,
-            "launch_wait_seconds": config.memory_launch_wait_seconds,
-            "lazy_nccl_communicators": config.memory_lazy_nccl_communicators,
-            "node_tuning": config.memory_node_tuning,
-            "stall_event_ms": config.memory_stall_event_ms,
+            "compact_before_launch": src.memory_compact_before_launch,
+            "check_before_launch": src.memory_check_before_launch,
+            "launch_wait_seconds": src.memory_launch_wait_seconds,
+            "lazy_nccl_communicators": src.memory_lazy_nccl_communicators,
+            "node_tuning": src.memory_node_tuning,
+            "stall_event_ms": src.memory_stall_event_ms,
+            "guard": src.memory_guard,
         },
         "doctor": {
-            "sweep_interval_seconds": config.doctor_sweep_interval_seconds,
+            "sweep_interval_seconds": src.doctor_sweep_interval_seconds,
         },
+    }
+
+
+def _defaults() -> dict:
+    """What the page's editable settings are before anyone changes them.
+
+    Read from the packaged file through the same properties. The two that a
+    process's environment can decide are read from the file itself, so a
+    variable set here is never reported as the default.
+    """
+    fresh = type(config).packaged()
+    out = _editable(fresh)
+    out["agent_auto_update"] = bool(fresh._data.get("agent_auto_update", True))
+    out["benchmarking_enabled"] = bool(fresh._data.get("benchmarking_enabled", False))
+    out["playground_enabled"] = bool(fresh._data.get("playground_enabled", True))
+    for key in (
+        "default_engine",
+        "engine_indexes",
+        "engine_index_cache_ttl_seconds",
+        "engines",
+        "models",
+        "webui_port",
+    ):
+        out.pop(key, None)
+    return out
+
+
+def _settings_response() -> dict:
+    editable = _editable(config)
+    defaults = _defaults()
+    return {
+        **editable,
         # What is stored, not what resolves: an empty host is "the default for
         # this install", and saving another setting must not pin it.
         "image_registry": {"host": str(config.image_registry.get("host") or "")},
+        # What each editable setting is before anyone changes it, served from
+        # the same properties so the page never keeps a second copy. The
+        # registry host's default is where it resolves for this install.
+        "defaults": {**defaults, "image_registry": {"host": ""}},
         "env_managed": config.env_managed,
+        # The variable that fixes each field it can fix, for the row to name.
+        "env_fixed": config.env_fixed,
         "environment": _environment_block(),
         "cluster": _cluster_block(),
     }
@@ -430,13 +513,21 @@ def _checked_block(name: str, value: object, allowed: frozenset[str]) -> dict:
 
 @router.get("")
 def get_settings():
+    """Every setting: the editable ones, the environment block and the derived cluster block."""
     return _settings_response()
 
 
 @router.put("")
 def update_settings(req: dict):
-    reported_only = {"env_managed", "environment", "cluster", "runtime"}
-    unknown = sorted(set(req) - _ALLOWED_SETTING_KEYS - reported_only)
+    """Change editable settings; `unset` lists keys to return to their default."""
+    reported_only = {
+        "env_managed",
+        "env_fixed",
+        "defaults",
+        "environment",
+        "cluster",
+    }
+    unknown = sorted(set(req) - _ALLOWED_SETTING_KEYS - reported_only - {"unset"})
     if unknown:
         raise HTTPException(
             status_code=400,
@@ -444,8 +535,11 @@ def update_settings(req: dict):
         )
 
     incoming = {
-        k: v for k, v in req.items() if v is not None and k not in reported_only
+        k: v
+        for k, v in req.items()
+        if v is not None and k not in reported_only and k != "unset"
     }
+    unset = _checked_unset(req.get("unset"))
 
     if "engine_indexes" in incoming and config.engine_indexes_env_managed:
         # The environment decides, so nothing is written either way. The form
@@ -543,10 +637,17 @@ def update_settings(req: dict):
                     detail="memory.stall_event_ms must be whole milliseconds "
                     f"from {STALL_EVENT_MS_MIN} to {STALL_EVENT_MS_MAX}",
                 )
+        if "guard" in block and block["guard"] not in MEMORY_GUARD_MODES:
+            raise HTTPException(
+                status_code=400,
+                detail="memory.guard must be one of "
+                f"{', '.join(MEMORY_GUARD_MODES)}",
+            )
         wrong = sorted(
             k
             for k, v in block.items()
-            if k not in ("node_tuning", "launch_wait_seconds", "stall_event_ms")
+            if k
+            not in ("node_tuning", "launch_wait_seconds", "stall_event_ms", "guard")
             and not isinstance(v, bool)
         )
         if wrong:
@@ -576,20 +677,23 @@ def update_settings(req: dict):
         block = _checked_block(
             "image_registry", incoming["image_registry"], _ALLOWED_IMAGE_REGISTRY_KEYS
         )
-        # The block is replaced whole by `config.update`, so what is not
-        # editable here is carried over from what is stored.
-        merged = dict(config.image_registry)
         if "host" in block:
             host = _checked_registry_host(block["host"])
             if host:
-                merged["host"] = host
+                block = {"host": host}
             else:
-                merged.pop("host", None)
-        incoming["image_registry"] = merged
+                block = {}
+                unset.append("image_registry.host")
+        incoming["image_registry"] = block
+
+    _check_merged(incoming, {b: incoming[b] for b in _NESTED if b in incoming}, unset)
 
     host_before = tools.registry.resolve_host() if "image_registry" in incoming else ""
     before = tools.outbound.current_probe()
-    config.update(**incoming)
+    # Nested blocks are written leaf by leaf onto what is stored; only
+    # whole top-level settings (and lists) are replaced.
+    blocks = {b: incoming.pop(b) for b in _NESTED if b in incoming}
+    config.apply(incoming, blocks, unset)
     if host_before and tools.registry.resolve_host() != host_before:
         # The registry moves in the background: stopping one and starting
         # another pulls an image and can take a while, and the PUT is a form save.
@@ -606,6 +710,110 @@ def update_settings(req: dict):
     if any(k.startswith(("engine", "default_engine")) for k in req):
         reset_registry()
     return _settings_response()
+
+
+_NESTED = {
+    "docker": _ALLOWED_DOCKER_KEYS,
+    "mod": _ALLOWED_MOD_KEYS,
+    "models": _ALLOWED_MODELS_KEYS,
+    "memory": _ALLOWED_MEMORY_KEYS,
+    "doctor": _ALLOWED_DOCTOR_KEYS,
+    "image_registry": _ALLOWED_IMAGE_REGISTRY_KEYS,
+}
+
+
+def _number(value: Any) -> float | None:
+    return (
+        float(value)
+        if isinstance(value, (int, float)) and not isinstance(value, bool)
+        else None
+    )
+
+
+def _check_merged(top: dict, blocks: dict[str, dict], unset: list[str]) -> None:
+    """Refuse a request whose result would contradict itself.
+
+    The page sends single leaves, so a pair that must agree (the end of a port
+    range after its start, a swap limit that includes the memory limit) is
+    judged on the merged values: what the request gives, else what is stored
+    (the packaged default for a key it unsets). Only a pair the request touches
+    is judged, so an install already holding an odd value can still save
+    something else.
+    """
+    both = sorted(
+        path
+        for path in set(unset)
+        if path.partition(".")[2] in blocks.get(path.partition(".")[0], {})
+    )
+    if both:
+        raise HTTPException(
+            status_code=400,
+            detail=f"{', '.join(both)} is both set and unset in one request",
+        )
+    packaged = type(config).packaged()
+
+    def merged(block: str, key: str, attr: str) -> Any:
+        if f"{block}.{key}" in unset:
+            return getattr(packaged, attr)
+        if key in blocks.get(block, {}):
+            return blocks[block][key]
+        return getattr(config, attr)
+
+    if "default_port_range_start" in top or "default_port_range_end" in top:
+        start = _number(
+            top.get("default_port_range_start", config.default_port_range_start)
+        )
+        end = _number(top.get("default_port_range_end", config.default_port_range_end))
+        if start is not None and end is not None and start >= end:
+            field = (
+                "default_port_range_end"
+                if "default_port_range_end" in top
+                else "default_port_range_start"
+            )
+            raise HTTPException(
+                status_code=400,
+                detail=f"{field}: the port range must start below where it ends "
+                f"({int(start)} to {int(end)})",
+            )
+    touched = {"docker.memory_limit_gb", "docker.memory_swap_limit_gb"}
+    if touched & set(unset) or any(
+        k in blocks.get("docker", {})
+        for k in ("memory_limit_gb", "memory_swap_limit_gb")
+    ):
+        limit = _number(merged("docker", "memory_limit_gb", "docker_memory_limit_gb"))
+        swap = _number(
+            merged("docker", "memory_swap_limit_gb", "docker_memory_swap_limit_gb")
+        )
+        if limit is not None and swap is not None and swap < limit:
+            raise HTTPException(
+                status_code=400,
+                detail="docker.memory_swap_limit_gb: the memory and swap limit "
+                f"includes the memory limit, so it cannot be under it "
+                f"({swap:g} against {limit:g})",
+            )
+
+
+def _checked_unset(value: Any) -> list[str]:
+    """``unset``: ``"block.key"`` paths whose stored value is removed.
+
+    A removed key is not written as anything: the packaged default (or, for a
+    docker limit, the engine's own profile) applies again. ``null`` cannot say
+    this because it already is a value for some keys (no limit).
+    """
+    if value is None:
+        return []
+    if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+        raise HTTPException(
+            status_code=400, detail="unset must be a list of 'block.key' paths"
+        )
+    for path in value:
+        block, _, key = path.partition(".")
+        if key not in _NESTED.get(block, ()):
+            raise HTTPException(
+                status_code=400,
+                detail=f"Cannot unset '{path}': not an editable nested setting",
+            )
+    return list(dict.fromkeys(value))
 
 
 def _as_refs(value: Any) -> list[str]:
@@ -653,6 +861,7 @@ def save_secrets(req: dict):
 
 @router.delete("/secrets/{key}")
 def delete_secret(key: str):
+    """Remove one secret."""
     if key not in _ALLOWED_SECRET_KEYS:
         raise HTTPException(status_code=400, detail=f"Unknown secret key: {key}")
     config.delete_secret(key)

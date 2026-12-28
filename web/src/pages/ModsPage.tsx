@@ -194,6 +194,7 @@ export default function ModsPage() {
   useEffect(() => {
     void loadCustom();
     // Read once on arrival; every write below re-reads it.
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- read once on arrival; every write re-reads it
   }, []);
 
   const openCustom = async (mod: CustomModInfo) => {

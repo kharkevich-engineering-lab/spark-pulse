@@ -19,15 +19,18 @@
  * ranks and the events are.
  */
 
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { useT, type Translator } from "@/lib/i18n";
 import { StatusBadge, Button, isSettling } from "@/ui";
+import { formatFigure } from "@/lib/benchmarks";
+import { useConfig } from "@/lib/config";
+import { playable } from "@/lib/playground";
 import { benchmarkKind, formatDuration, formatSize, servesChat } from "@/lib/utils";
 import { cn } from "@/lib/utils";
 import ServesChip from "./ServesChip";
 import { useCopy } from "@/hooks/useCopy";
 import { isLiveRun } from "@/hooks/useDeployments";
-import { Check, Flame, Square, Terminal, Trash2, X } from "lucide-react";
+import { Check, Flame, FlaskConical, Square, Terminal, Trash2, X } from "lucide-react";
 import type { BenchmarkResult, Deployment } from "@/lib/types";
 import type { PullProgress } from "@/lib/operations";
 
@@ -39,37 +42,18 @@ export function secondsBetween(from: string, to: number | string): number {
   return Math.max(0, Math.floor((end - start) / 1000));
 }
 
-/** A number out of a benchmark's result bag, when it is one. */
-export function metric(result: BenchmarkResult | undefined, ...keys: string[]): number | null {
-  const results = result?.results as Record<string, unknown> | null | undefined;
-  if (!results) return null;
-  for (const key of keys) {
-    const value = results[key];
-    if (typeof value === "number" && Number.isFinite(value)) return value;
-  }
-  return null;
+/** The benchmark's headline as the short reading a row shows: "52.8 tok/s",
+ *  "4.8 s". Nothing for one that is not a result (failed, or measured nothing),
+ *  so a row never shows a figure the server does not stand behind. */
+export function benchmarkReading(benchmark: BenchmarkResult | undefined): string | null {
+  const head = benchmark?.view.state === "measured" ? benchmark.view.headline : null;
+  return head ? formatFigure(head) : null;
 }
 
-/** Seconds for one picture or clip, when that is what the benchmark measured.
- *
- * A picture or clip benchmark carries `seconds_per_item` and `kind` and no
- * token figures; said as what one costs, so it is never read as tokens. */
-export function mediaFigure(
-  benchmark: BenchmarkResult | undefined,
-  t: ReturnType<typeof useT>,
-): string | null {
-  // An embedding benchmark: texts a second, which is not tokens either.
-  const texts = metric(benchmark, "texts_per_second");
-  if (texts != null) return t("runs.textsPerSecond", { texts: texts.toFixed(1) });
-  // Speech and transcription: seconds of work for a second of audio.
-  const audio = metric(benchmark, "compute_seconds_per_audio_second");
-  if (audio != null) return t("runs.secondsPerAudioSecond", { seconds: audio.toFixed(2) });
-  const seconds = metric(benchmark, "seconds_per_item");
-  if (seconds == null) return null;
-  const kind = (benchmark?.results as Record<string, unknown> | null | undefined)?.kind;
-  return t(kind === "video" ? "runs.secondsPerClip" : "runs.secondsPerPicture", {
-    seconds: seconds.toFixed(1),
-  });
+/** The time to the first word, when the benchmark measured one. */
+export function firstWordReading(benchmark: BenchmarkResult | undefined): string | null {
+  const first = benchmark?.view.headline?.beside.find((f) => f.key === "first_token_seconds");
+  return first ? formatFigure(first) : null;
 }
 
 /** Where this run's ranks are, named rather than counted.
@@ -393,6 +377,7 @@ export interface RunRowProps {
 const ACTION_COLUMNS: Record<number, string> = {
   1: "grid-cols-1",
   2: "grid-cols-2",
+  3: "grid-cols-3",
 };
 
 export function Chip({ children, title }: { children: React.ReactNode; title?: string }) {
@@ -437,13 +422,8 @@ export default function RunRow({
   // While the latest benchmark runs, the row says so. Why one failed is the
   // launcher's to say, when the operator clicks Benchmark — not the row's.
   const measuring = benchmark?.status === "running";
-  const throughput = metric(benchmark, "throughput");
-  // A picture or clip run was timed, not counted in tokens: seconds for one.
-  const media = mediaFigure(benchmark, t);
-  // No engine publishes a time-to-first-token of its own, so the first-token
-  // figure is the benchmark's own latency — named for what it measures rather
-  // than for what would look better in the column.
-  const latency = metric(benchmark, "ttft_ms", "latency_ms");
+  const reading = benchmarkReading(benchmark);
+  const firstWord = firstWordReading(benchmark);
 
   // Live: how long it has been serving. Finished: when it stopped, and how
   // long it lasted — a run that ran for four seconds and one that ran for four
@@ -467,7 +447,11 @@ export default function RunRow({
   // Shown whether or not the feature is on: off, the launcher says so and
   // where to turn it on, rather than the button vanishing without a word.
   const benchmarkable = live && benchmarkKind(run.serves) !== null;
-  const actionCount = benchmarkable ? 2 : 1;
+  const { config } = useConfig();
+  const navigate = useNavigate();
+  // Try it is offered only while the feature is on, and only for a kind it has a panel for.
+  const tryable = live && Boolean(config?.playground_enabled) && playable(run.serves);
+  const actionCount = 1 + (benchmarkable ? 1 : 0) + (tryable ? 1 : 0);
 
   return (
     <div
@@ -546,13 +530,12 @@ export default function RunRow({
               value={
                 measuring
                   ? t("runs.benchmarkMeasuring")
-                  : (media ??
-                    (throughput != null ? `${throughput.toFixed(1)} tok/s` : "—"))
+                  : (reading ?? "—")
               }
             />
             <Figure
               label={t("runs.firstToken")}
-              value={latency != null ? `${latency.toFixed(1)} ms` : "—"}
+              value={firstWord ?? "—"}
             />
             <Figure label={live ? t("runs.serving") : t("runs.ended")} value={timing} />
           </div>
@@ -560,6 +543,11 @@ export default function RunRow({
             {benchmarkable && (
               <Button size="sm" icon={Flame} onClick={onBenchmark} disabled={run.status !== "running" || measuring} loading={measuring}>
                 {t("runs.benchmark")}
+              </Button>
+            )}
+            {tryable && (
+              <Button size="sm" icon={FlaskConical} onClick={() => navigate(`/playground?run=${encodeURIComponent(run.id)}`)} disabled={run.status !== "running"}>
+                {t("runs.tryIt")}
               </Button>
             )}
             <Button

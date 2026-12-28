@@ -53,7 +53,7 @@ export default function NewModModal({
     } catch (e) {
       onError(e instanceof Error ? e.message : t("newMod.saveFailed"));
     }
-  }, [onSave, onError, onClose]);
+  }, [onSave, onError, onClose, t]);
 
   const handleDragOver = useCallback((e: React.DragEvent) => {
     e.preventDefault();
@@ -74,7 +74,7 @@ export default function NewModModal({
     } else {
       setErrorModal(t("newMod.zipOnly"));
     }
-  }, [handleZipUpload]);
+  }, [handleZipUpload, t]);
 
   const addFile = () => {
     setFiles(prev => [...prev, { name: "", content: "" }]);

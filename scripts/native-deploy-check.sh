@@ -75,15 +75,10 @@ log_tail() {
     echo "-----------------------------------------------------------------"
 }
 
-# ── 0. The server must be there, and on the runtime this script checks ──────
+# ── 0. The server must be there ─────────────────────────────────────────────
 
 echo "==> Checking $base_url"
-runtime=$(api GET "/config" | jq -r '.runtime')
-if [[ "$runtime" != "native" ]]; then
-    echo "error: server reports runtime='$runtime'; this script checks the native path" >&2
-    exit 1
-fi
-echo "    runtime: native"
+curl -fsS "$base_url/health" >/dev/null || { echo "error: no Spark Pulse at $base_url" >&2; exit 1; }
 
 # ── 1. Dry run first — a bad plan should never start a container ────────────
 
@@ -129,7 +124,7 @@ cleanup() {
     fi
     echo "==> Tearing down $id"
     api DELETE "/deployments/$id" >/dev/null 2>&1 || true
-    api DELETE "/deployments/$id" >/dev/null 2>&1 || true
+    api DELETE "/deployments/$id?remove=true" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
 

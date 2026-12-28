@@ -1,130 +1,88 @@
-# A tour of the UI
+---
+title: A tour of the UI
+description: Every page of the app in a few lines, with a link to the guide for each.
+---
 
-Every screenshot here comes out of simulation mode, captured by `web/scripts/capture-screenshots.mjs` against a simulated two-node cluster. Re-run it and you get these images again — a page that changes and a screenshot that does not is documentation that lies.
+The pictures here come from simulation mode, captured by `web/scripts/capture-screenshots.mjs` against a simulated two-node cluster.
 
 ## The shell
 
-A sidebar on the left, in three sections: **Operate** (Overview, Runs, Benchmarks when `benchmarking_enabled` is on, Nodes), **Library** (Recipes, Models, Engines, Mods) and **System** (Settings). An entry is marked for every route it covers, so `/monitoring` marks Nodes. From 900px to 1199px the sidebar is a 64px rail of icons, each keeping its name as a tooltip. Who is signed in, and the way out, sit at its foot when auth is on.
+A sidebar on the left in three sections: **Operate** (Overview, Runs, Benchmarks, Playground, Nodes), **Library** (Recipes, Models, Engines, Mods) and **System** (Settings). Benchmarks appears only when it is turned on, and the Playground when it has not been turned off. A page keeps its sidebar entry marked for every address it covers.
 
-The page header is the top bar: the title, a short description, the search box and the page's own actions. The search box is the command palette (⌘K on a Mac, Ctrl K elsewhere): it deploys a recipe, finds a run, a node or a model, and jumps to a page. Theme and language are in Settings → Preferences.
+The page header is the top bar: the title, a short description, the search box and the page's own actions. The search box is the command palette (⌘K on a Mac, Ctrl K elsewhere). It deploys a recipe, finds a run, a node or a model, and jumps to a page. Theme and language are in **Settings → General**.
 
-Under 900px the sidebar folds into a menu button. The menu opens beneath the bar, closes on Escape or on a choice, and the page header stays in the page.
+From 900 to 1199 px the sidebar is a rail of icons, each with its name as a tooltip. Under 900 px it folds into a menu button that opens beneath the bar.
 
 ![Runs at phone width](../assets/screenshots/mobile-runs.png)
 
 ## Overview
 
-`/` is what the fleet is doing now, on one screen: a card per node with its memory cut by run, the live runs, the recently finished ones and the latest activity. A fleet-level problem is shown once at the top. Everything links to the page that acts on it; the one action of its own is **Deploy**, which opens the command palette.
+`/` is what the fleet is doing now on one screen: a card per node with its memory cut by run, the live runs, the recently finished ones and the latest activity. A fleet-level problem is shown once at the top. Everything links to the page that acts on it. The one action of its own is **Deploy**, which opens the command palette.
+
+![The Overview](../assets/screenshots/overview.png)
 
 ## Recipes
 
 ![Recipes](../assets/screenshots/recipes.png)
 
-A recipe is a model, an engine and its arguments in one file. The row says which engines can serve it, where it came from, whether it runs on this fleet, and whether it fits on one node or wants several. A recipe already running is marked, so you do not deploy a second copy by accident.
-
-The **Source** filter picks All, Bundled, Collections or Custom. **Custom** adds **Your recipe files**: the YAML in `~/.config/spark-pulse/custom-recipes`, each opened in an editor with a delete beside it. **New recipe** writes one. Mods are a page of their own, under Library.
+The catalogue of recipes, with filters, a panel to deploy or customize one, and **New recipe**. [Recipes](recipes.md) has finding, installing from a collection, editing and mods.
 
 ## Runs
 
 ![A run's page](../assets/screenshots/jobs.png)
 
-One list of runs, under three pills: **Live** is what is still serving, **Finished** is the history a stopped run becomes, and **Benchmarks** is what has been measured. The page opens on Finished when nothing is live.
+One list under two tabs: **Live** is what is still serving, and **Finished** is the history a stopped run becomes. A row is the name and one status badge, then the engine, the model, where its ranks landed, the port, the headline figure from its latest benchmark, how long it has been up, and its actions. A run being torn down reads *Stopping…* or *Deleting*.
 
-A row is the name and *one* status badge; then the engine, the model, where its ranks landed and the port; then the throughput and first-token time from its latest benchmark, how long it has been serving (or when it ended and how long it lasted), and the actions as labelled buttons. While a change is being applied the badge says *Stopping…* or *Deleting*, because a run being torn down is still running until a node says otherwise.
+A run's name opens its page with three tabs. **Overview** has the figures, the engine's own metrics (requests running, queue depth, KV-cache use, tokens a second), the engine, image and ranks, and the latest events. **Logs** is the log, streamed. **Events** is the stored timeline, so a run that finished before you opened the page still shows what happened. [Deploying a model](deploying.md) and [Monitoring](monitoring.md#what-an-engine-is-doing) go further.
 
-A run's name opens its page (`/jobs/:id`), with the actions in its header and three tabs. **Overview** opens with the figures and the engine's own metrics (requests running, queue depth, KV-cache use, tokens a second), then the resolved engine, image and container and the ranks when there are several or one is unhealthy, beside the latest events. **Logs** is the log, streamed. **Events** is the run's stored timeline, so a run that finished before the page was opened still shows what happened. The metrics window is an hour of five-second samples, held in memory and gone on restart; retention is Prometheus's job.
+## Playground
+
+![The Playground, chat](../assets/screenshots/playground.png)
+
+It is on by default. Pick a run that is ready, press **Check this model** for a verdict in plain words, or try it in the panel for its kind. Nothing typed there is kept. [The Playground](playground.md).
 
 ## Benchmarks
 
-![The Benchmarks tab of Runs](../assets/screenshots/benchmarking.png)
+![The Benchmarks page](../assets/screenshots/benchmarking.png)
 
-A tab of Runs rather than a page of its own, because a benchmark is something you do to a run. **History** is every measurement with its recipe and status; tick two and the comparison renders under them, metric by metric, with which way each moved; two runs that measured different kinds of work are not compared, and the page says so. **Summary** is the latest numbers per recipe, one table for each kind that was measured — chat, pictures, video, embedding, speech, transcription, music, decisions — each with its own columns and, at the end, what the node did while it ran: peak memory, how busy the GPU was, what it drew, its energy for one item, and how long the run took to become ready. Tables on a laptop, one card per recipe on a phone.
+One row per benchmark, said in words, with how it moved from the previous one. A benchmark's page has the sentence, the figures and what they mean, charts of speed against users and of the first word against prompt length, and the node's own readings. Two or more can be compared. [Benchmarks](benchmarks.md).
 
-**Benchmark**, on a live run, is the only launcher. It opens with that run already the target, so there is no run id to type and nothing to point at something that does not exist; what it still asks is what to measure, at what context length, and which earlier run to diff against. For a run that serves pictures or clips it asks instead how many to make and at what size and step count, and the figure it leaves on the row is seconds for one; for a run that serves embeddings it asks how many requests, of how many texts of what length, and leaves texts a second. A speech run is asked for phrases, a voice and a language; a transcription run for which of the two recordings the control plane carries and which API; a music run for how many songs, how long, in what style and whether with lyrics. Each of the three leaves seconds of work for a second of audio on the row, and a transcription's word error rate is in the Summary. A decision run is asked which questions (English, Russian or both) and how big a batch; its Summary row has the accuracy, by kind too, the Brier score and calibration error as they came and after fitting, and the milliseconds a question and a batch take. `/benchmarking` opens this tab.
-
-The tab is there when `benchmarking_enabled` is on, and absent when it is not.
+![One benchmark](../assets/screenshots/benchmark-detail.png)
 
 ## Nodes
 
-`/cluster` is every node in one table; `/monitoring` opens the same page.
-
 ![Nodes: the registry](../assets/screenshots/fleet.png)
 
-A row is the node's name and state, its address, its **Role**, its memory cut by run, its GPU and temperature, and its agent's version with *update available* when the binary is not the one this control plane ships. A dot marks a node the health sweep found something on. Anything the fleet diagnostic says about one node, a duplicate machine-id say, is a line under its name.
-
-The **Role** says what each node is for: `gpu`, `control-only` (the control node, kept off the GPU work), `control + gpu`, or `not schedulable`.
-
-**Add node** takes an address. **Join a node** prints a command to run on a node the control plane cannot log into. A node that joined that way waits under **Awaiting approval** until you **Admit** or **Deny** it. Discovery *offers* what it found over mDNS and nothing is required to come from it: **Find nodes on the network**, at the foot of the page, is where you look when a node you expected is not in the list. The **ConnectX fabric** section is there too.
-
-What is *running* on these nodes is on Runs; this page is about the nodes.
+`/cluster` is every node in one table: name and state, address, **Role**, memory cut by run, GPU and temperature, and the agent's version. A dot marks a node the health sweep found something on. **Add node** takes an address. **Join a node** prints a command to run on a node the control plane cannot log into, and a node that joined that way waits under **Awaiting approval** until you **Admit** or **Deny** it. **Find nodes on the network** at the foot of the page looks for machines announcing themselves. The **ConnectX fabric** section is there too. [Nodes and the cluster](nodes.md) and [Joining a node](joining.md).
 
 ### A node's page
 
 ![One node's page](../assets/screenshots/fleet-monitoring.png)
 
-A node's name opens its page (`/cluster/:id`), read top to bottom:
-
-- **The stat strip**: memory used of the total, cut by run; GPU utilization, temperature and power; the container runtime; and **Contiguous free**, how much free memory is in blocks of 2 MiB or more.
-- **Findings**, when there are any: what the health sweep and the fleet diagnostic say about this node.
-- **Charts** of each GPU's utilization and temperature since the page was opened (up to an hour, kept in the browser only).
-- **Pressure**: memory pressure and reclaim stalls over the last hour.
-- **GPU processes**. A process names the run holding it; anything else is *untracked*.
-- **Host memory and disk**.
-- **GPU**: clocks against their maxima, the performance state, ECC, energy, the PCIe link and the driver, where NVML answers. A throttle fault is a chip here and a line in Findings.
-- **Fabric ports**, with the node's interfaces.
-- **Helper**: each of the privileged helper's units and its state.
-- **Schedulable**: off keeps new runs off this node and leaves the ones already on it alone. The server refuses to switch off the last node that takes runs, and says why beside the switch.
-- **Internet**: whether the node reaches the Hugging Face Hub and the image registries, with **Check now**.
-- **Doctor**: **Run checks** logs into the node, so it runs only when asked. **Show history** lists what it found and repaired before.
-- **Events**: what the host reported, GPU Xid errors and throttling, OOM kills, reclaim stalls, RDMA registration failures.
-
-Three things the page is careful about:
-
-- **A GB10 reports no GPU memory.** `nvidia-smi` returns `[N/A]` because the pool is unified, so the page draws the node's memory, not an empty GPU bar.
-- **A node that could not be asked** says *Could not be asked*. A missing reading and an idle node look identical, and only one of them is fine.
-- **Kill** on a GPU process stops the container when the process is in one of ours (killing the process inside would leave the container holding its ports), and otherwise signals the process on the node that has it.
+A node's name opens its page (`/cluster/:id`), read top to bottom: a stat strip (memory by run, GPU use, temperature, power, **Contiguous free**), **Findings** from the health sweep, **History** charts, **Pressure**, **GPU processes**, the doctor, fabric ports and traffic, internet access, the **Schedulable** switch, host memory and disk, the **GPU** section, the helper's units and the host's **Events**. [Monitoring](monitoring.md) says how to read each, and [the doctor](doctor.md) how to repair.
 
 ## Library
 
-![Library — the models catalogue, with the caches under it](../assets/screenshots/library.png)
-
-Engines, models, recipes and mods are the same kind of thing — sources offer them, a catalogue lists what is offered, and some of it is held — so every Library page has the same two sections. **Catalogue** lists every item with one state (*On nodes* or *Installed*, *Partial*, *Getting*, *Available*, *Update*, *Local*, *Removed upstream*, *Unknown*), the same filters in the same order (All · On nodes or Installed · Available · Updates), and one action per row. **Sources** is where that kind comes from, edited beside what it fills and saved on its own. The section is in the address (`/recipes#sources`), and the header's one button follows it: get one, or add a source. `/cache` opens Models at the caches; `/oci` opens Recipes' sources.
+Recipes, models, engines and mods are the same kind of thing: sources offer them, a catalogue lists what is offered, and some of it is held. Each Library page has a **Catalogue** and a **Sources** tab, and the tab is in the address (`/recipes#sources`).
 
 ### Models
 
-The Hugging Face cache as a catalogue: what is downloaded, how big, at which revision and in what precision. Downloads run with progress you can watch, and a download started because a deploy needed it says which run is waiting.
+![Library: models](../assets/screenshots/library.png)
 
-**Where** is the column the page was missing. A model on one of four nodes and a model on all four are different answers to "can I delete this", and the row now gives one: *2 of 2 nodes*, *spark-b only*, *partial on spark-b* — a snapshot copied without its blobs, which is worse than none because it deploys and then fails on a shard nobody notices — or *not checked*, for a node that could not be asked. Silence is never read as absence.
-
-Replicate and Remove both name the nodes they touch before they touch them; the delete dialog preselects the nodes presence says hold a copy, because a node without one has no disk to reclaim.
-
-Below the table, the caches an engine fills on a Spark's disk — Hugging Face, vLLM, FlashInfer, Triton — with their sizes and a way to empty one. They are a section rather than a page: a cache is a line item under the catalogue it belongs to.
+What is downloaded, how big, at which revision, and **Where**: which nodes hold a verified copy. Downloads, copying between nodes, delete and the per-node caches are here. [Models](models.md).
 
 ### Engines
 
-![Library — engines](../assets/screenshots/library-engines.png)
+![Library: engines](../assets/screenshots/library-engines.png)
 
-An engine is a plugin plus a published image, and this page is both: what each engine supports, whether this cluster has its image, at which digest, and whether the tag now resolves to a newer one. Expanding a row asks every node whether it holds that image — *unknown* for a node that could not be asked, never *absent*, because "we could not ask" is not a reason to pull 26 GB again.
+What each engine supports, whether this cluster has its image, and whether the tag now points at a newer one. [Engines](engines.md).
 
-The switch beside a badge enables or disables the engine, next to the image it gates. Copying an image to other nodes asks which ones now, rather than sending 26 GB to every node behind a button whose label said *every*.
+### Mods
 
-### Recipes and collections
-
-Recipe collections published as OCI artifacts are a **source** of recipes, beside the bundled set and your own directory. Their recipes sit in the one catalogue with the installed ones: *Available* (Install), *Update* (Update), *Local* for one edited here (updating asks first, because it overwrites the edits), *Removed upstream* for one the newest version no longer ships. **Update all** leaves local edits alone and says how many it skipped. Uninstalling is a row action, with every other way a recipe leaves.
-
-Recipes ▸ Sources lists each registry with whether it answers — an unreachable registry is why a collection's recipes are missing, and the fix sits beside the symptom — its collection and version, Test, Enable, Edit and Remove, and the auto-update switch.
+A mod is a script applied inside a container before the engine starts. The page lists them, with **New mod**. [Recipes](recipes.md#mods).
 
 ## Settings
 
 ![Settings](../assets/screenshots/settings.png)
 
-Every setting in the product, in eight sections over one form, the section in the address (`/settings#mcp`). A save bar appears on any section once the form has changed, and **Save settings** writes the whole form, whichever section an edit was made on.
-
-- **Runs**: port range, the readiness and pull timeouts, how long stopped runs are kept.
-- **Containers**: the profile every engine container is started with (privileged, memory and swap, `/dev/shm`, process and file limits), the cache directories mounted into each one, the registry host, and the network policy a mod runs under.
-- **Memory**: compact before launch, lazy NCCL communicators, the check before launch and its wait, the stall event threshold, and which node clean-ups the doctor checks. **Enable all** turns on compaction, lazy communicators and every clean-up.
-- **Features**: benchmarking, the cluster-mode override, agent auto-update and the health sweep interval.
-- **MCP**: the Model Context Protocol endpoint, its address, and the snippets that point an assistant at it. The tool list is read from the server, so it is what a client would see. `/mcp` redirects here.
-- **Preferences**: theme and language, both remembered in the browser and never sent to the server.
-- **Secrets**: the Hugging Face token, written to a 0600 file and only ever shown masked.
-- **Environment**: how the process is configured (database, CORS origins, auth, MCP, the image registry). Read-only, because a browser that could change these would be the way past every other check. Passwords in a database URL come back stripped.
+Every editable setting in five sections over one form, with search and one save bar. [Settings](settings.md).

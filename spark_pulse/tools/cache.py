@@ -33,6 +33,7 @@ import logging
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable
 
+from spark_pulse.agent.errors import agent_too_old
 from spark_pulse import tools
 from spark_pulse.config import config
 
@@ -124,7 +125,7 @@ def _reason(exc: BaseException) -> str:
     what it says. Everything else is reported as the transport said it.
     """
     text = str(exc)[:500]
-    if "carries no op" in text:
+    if agent_too_old(exc):
         return "this node's agent is too old to measure caches; update it"
     return text or exc.__class__.__name__
 

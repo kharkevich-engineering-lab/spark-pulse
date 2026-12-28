@@ -19,11 +19,12 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
 import en from "@/i18n/en.json";
-import fr from "@/i18n/fr.json";
+import { Spinner } from "@/ui/Spinner";
 
 /** The languages this build carries. */
 export const LANGUAGES = [
@@ -33,7 +34,27 @@ export const LANGUAGES = [
 
 export type Language = (typeof LANGUAGES)[number]["id"];
 
-const DICTIONARIES: Record<Language, unknown> = { en, fr };
+/** The dictionaries in memory. English is always one: it is the language a
+ *  component outside a provider speaks, and what the build starts from. Every
+ *  other language is a chunk of its own, fetched when somebody chooses it, so
+ *  a visitor reading English never downloads French. */
+const DICTIONARIES: Partial<Record<Language, unknown>> = { en };
+
+/** Exported so a test can hold or fail a load; nothing else touches it. */
+export const LOADERS: Record<Exclude<Language, "en">, () => Promise<{ default: unknown }>> = {
+  fr: () => import("@/i18n/fr.json"),
+};
+
+/** Fetch a language's dictionary if it is not held yet. */
+export async function loadLanguage(language: Language): Promise<void> {
+  if (DICTIONARIES[language]) return;
+  if (language === "en") return;
+  DICTIONARIES[language] = (await LOADERS[language]()).default;
+}
+
+/** How long a stored language may keep the page back before English is shown
+ *  instead: a chunk that does not arrive must not be a blank screen. */
+export const LOAD_TIMEOUT_MS = 5000;
 
 const STORAGE_KEY = "spark-pulse-lang";
 
@@ -119,7 +140,10 @@ export function translatePlural(
 
 export interface I18nValue {
   language: Language;
-  setLanguage: (next: Language) => void;
+  /** Resolves `false` when the language could not be loaded and nothing
+   *  changed, so the caller can say so. Of two quick choices only the latest
+   *  applies; the earlier one resolves `true` without doing anything. */
+  setLanguage: (next: Language) => Promise<boolean>;
   t: (key: string, vars?: Vars) => string;
   /** `t`, for a string whose wording depends on how many there are. */
   plural: (key: string, count: number, vars?: Vars) => string;
@@ -134,18 +158,37 @@ export interface I18nValue {
  */
 export type Translator = Pick<I18nValue, "t" | "plural">;
 
-/** A `Translator` bound to one language, for callers outside React. */
-export function translatorFor(language: Language): Translator {
-  return {
-    t: (key, vars) => translate(language, key, vars),
-    plural: (key, count, vars) => translatePlural(language, key, count, vars),
-  };
-}
-
 const I18nContext = createContext<I18nValue | null>(null);
 
 export function I18nProvider({ children }: { children: ReactNode }) {
   const [language, setLanguageState] = useState<Language>(detectLanguage);
+  // A stored language that is not English has to arrive before anything is
+  // drawn: a page rendered without it would show its keys.
+  const [ready, setReady] = useState(() => DICTIONARIES[language] !== undefined);
+  useEffect(() => {
+    if (ready) return;
+    let alive = true;
+    // Without its dictionary the choice cannot be honoured, now or in time:
+    // English is shown, and the stored choice is kept for the next visit.
+    const fallBack = () => {
+      if (!alive) return;
+      setLanguageState("en");
+      setReady(true);
+    };
+    const timer = setTimeout(fallBack, LOAD_TIMEOUT_MS);
+    loadLanguage(language).then(() => {
+      if (!alive) return;
+      clearTimeout(timer);
+      setReady(true);
+    }, () => {
+      clearTimeout(timer);
+      fallBack();
+    });
+    return () => {
+      alive = false;
+      clearTimeout(timer);
+    };
+  }, [language, ready]);
 
   useEffect(() => {
     // The document says which language it is in — screen readers announce it,
@@ -153,13 +196,27 @@ export function I18nProvider({ children }: { children: ReactNode }) {
     document.documentElement.lang = language;
   }, [language]);
 
-  const setLanguage = useCallback((next: Language) => {
+  /** The latest choice made. A load that finishes after a newer choice was
+   *  made is dropped: French, asked for first and fetched slowly, must not
+   *  overwrite the English chosen after it. */
+  const latestChoice = useRef(0);
+  const setLanguage = useCallback(async (next: Language): Promise<boolean> => {
+    const mine = ++latestChoice.current;
+    try {
+      // The page stays as it is until the new dictionary is in, so choosing
+      // French never shows a frame of keys.
+      await loadLanguage(next);
+    } catch {
+      return mine !== latestChoice.current;
+    }
+    if (mine !== latestChoice.current) return true;
     setLanguageState(next);
     try {
       localStorage.setItem(STORAGE_KEY, next);
     } catch {
       // Not worth reporting: the choice still applies to this session.
     }
+    return true;
   }, []);
 
   const t = useCallback((key: string, vars?: Vars) => translate(language, key, vars), [language]);
@@ -173,7 +230,18 @@ export function I18nProvider({ children }: { children: ReactNode }) {
     [language, setLanguage, t, plural],
   );
 
-  return <I18nContext.Provider value={value}>{children}</I18nContext.Provider>;
+  return (
+    <I18nContext.Provider value={value}>
+      {ready ? (
+        children
+      ) : (
+        // The Spinner module alone, not `@/ui`: the barrel reads this dictionary.
+        <div className="flex min-h-screen items-center justify-center text-muted">
+          <Spinner size="lg" label="Loading" />
+        </div>
+      )}
+    </I18nContext.Provider>
+  );
 }
 
 /** The translator, the current language, and the way to change it. */
@@ -185,7 +253,7 @@ export function useI18n(): I18nValue {
   // reason a page fails to render.
   return {
     language: "en",
-    setLanguage: () => {},
+    setLanguage: async () => true,
     t: (key: string, vars?: Vars) => translate("en", key, vars),
     plural: (key: string, count: number, vars?: Vars) =>
       translatePlural("en", key, count, vars),

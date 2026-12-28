@@ -255,7 +255,13 @@ TOOLS: list[Tool] = [
         "Change settings",
         "Change editable settings. `changes` is a partial settings object with "
         'the keys get_settings reports as editable, e.g. {"benchmarking_enabled": '
-        'true} or {"memory": {"compact_before_launch": true}}. Anything '
+        'true} or {"memory": {"compact_before_launch": true}}. A nested block '
+        "(docker, memory, mod, doctor, models, image_registry) is merged onto "
+        "what is stored: only the keys you give are written, the rest stay. "
+        "Lists are replaced whole and null is a value (no limit), never a "
+        "removal. To go back to the default, name the keys in `unset`, e.g. "
+        '{"unset": ["docker.memory_limit_gb"]}: the stored key is removed and '
+        "the packaged default (or the engine's own) applies again. Anything "
         "outside the allowlist is refused",
         "PUT",
         "/settings",
@@ -829,6 +835,11 @@ TOOLS: list[Tool] = [
             "allow_missing_model": _b(
                 "Plan even when the model is not downloaded (default true)"
             ),
+            "skip_memory_fit": _b(
+                "Start even though the weights alone are more than a node has "
+                "(the refusal names the figures). Never needed for a run that "
+                "fits or that offloads to system memory"
+            ),
         },
         required=("recipe_id",),
         read_only=True,
@@ -862,6 +873,11 @@ TOOLS: list[Tool] = [
             **DEPLOY_PROPERTIES,
             "name": _s("Run name"),
             "allow_missing_model": _b("Check even when the model is not downloaded"),
+            "skip_memory_fit": _b(
+                "Start even though the weights alone are more than a node has "
+                "(the refusal names the figures). Never needed for a run that "
+                "fits or that offloads to system memory"
+            ),
         },
         required=("recipe_id",),
         read_only=True,
@@ -885,16 +901,23 @@ TOOLS: list[Tool] = [
                 "then fetches it itself)"
             ),
             "skip_preflight": _b("Skip the pre-flight gate"),
+            "skip_memory_fit": _b(
+                "Start even though the weights alone are more than a node has "
+                "(the refusal names the figures). Never needed for a run that "
+                "fits or that offloads to system memory"
+            ),
         },
         required=("recipe_id",),
         timeout=300,
     ),
     Tool(
         "stop_deployment",
-        "Stop or remove a run",
-        "Stop a live run (its record stays as history), or remove a finished "
-        "one. Returns as soon as the intent is recorded; the reconciler "
-        "converges the nodes and `phase` says when it has",
+        "Stop a run",
+        "Stop a live run; its record stays as history. A run that has already "
+        "ended is left as it is (`noop: true`), so asking again is safe. "
+        "Returns as soon as the intent is recorded; the reconciler converges "
+        "the nodes and `phase` says when it has. To clear a run's record, "
+        "use remove_deployment",
         "DELETE",
         "/deployments/{id}",
         properties={"id": RUN_ID},
@@ -902,6 +925,28 @@ TOOLS: list[Tool] = [
         body=None,
         destructive=True,
         idempotent=True,
+    ),
+    Tool(
+        "remove_deployment",
+        "Remove a run",
+        "Delete a run's record and history, stopping its containers first when "
+        "it is still live. Cannot be undone, and asking twice answers that the "
+        "run is not found. Returns as soon as the intent is recorded; the "
+        "record goes once every rank is confirmed gone",
+        "DELETE",
+        "/deployments/{id}",
+        properties={
+            "id": RUN_ID,
+            "remove": {
+                "type": "boolean",
+                "enum": [True],
+                "description": "Must be true: confirms the record is deleted",
+            },
+        },
+        required=("id", "remove"),
+        query=("remove",),
+        body=None,
+        destructive=True,
     ),
     Tool(
         "get_deployment_logs",
@@ -976,6 +1021,10 @@ TOOLS: list[Tool] = [
             "name": _s("Run name"),
             "source": _s("Model source name (default: the first configured)"),
             "revision": REVISION,
+            "skip_memory_fit": _b(
+                "Deploy even though the weights alone are more than a node has; "
+                "a refusal is reported now, when the schedule is made"
+            ),
         },
         required=("recipe_id",),
         open_world=True,
@@ -1001,15 +1050,38 @@ TOOLS: list[Tool] = [
     Tool(
         "list_benchmarks",
         "List benchmarks",
-        "Every benchmark result",
+        "Every benchmark, newest first. Each has a view: its kind, whether it "
+        "is measuring, failed (with the reason), measured nothing or measured, "
+        "the headline figure and the figures with the direction of each "
+        "(higher or lower is better), and the change against the previous "
+        "benchmark of the same recipe, engine, node count and settings",
         "GET",
         "/benchmarks",
         read_only=True,
     ),
     Tool(
+        "check_model",
+        "Check a model",
+        "Check that a running model works: one small, safe request for what "
+        "the run serves (a short chat, a vector, a typed question, a picture, "
+        "a spoken phrase, a transcribed clip). Answers with a verdict: works; "
+        "looks_wrong (it answered, but with empty text, a zero vector, "
+        "an undecodable picture or silent audio, with the reason); or failed "
+        "with the engine's own error. Time to the first token, the total time "
+        "and tokens a second are there where they exist, and null where they "
+        "do not. Video and music runs are refused. Needs the playground turned "
+        "on (get_config)",
+        "POST",
+        "/playground/{run_id}/check",
+        properties={"run_id": RUN_ID},
+        required=("run_id",),
+    ),
+    Tool(
         "get_benchmark",
         "Get a benchmark",
-        "One benchmark run in full",
+        "One benchmark in full: its view, the settings it asked for, and for a "
+        "chat benchmark the speed against users, the first-token time against "
+        "prompt length and the table of tests",
         "GET",
         "/benchmarks/{id}",
         properties={"id": _s("Benchmark id")},
@@ -1066,9 +1138,10 @@ TOOLS: list[Tool] = [
         "/benchmarks",
         properties={
             "deployment_id": RUN_ID,
-            "baseline_id": _s("A benchmark id to compare against"),
             "params": _o(
-                "llama-benchy parameters for a chat run; for pictures or clips: "
+                "llama-benchy parameters for a chat run: pp, tg, depth, "
+                "concurrency (lists of sizes and numbers of users) and runs; "
+                "for pictures or clips: "
                 "requests, size, steps, guidance_scale, warmup, prompt, timeout, "
                 "and for clips seconds or num_frames with fps; for embeddings: "
                 "requests, min_seconds, batch_size, words, warmup, timeout; for "
@@ -1082,11 +1155,19 @@ TOOLS: list[Tool] = [
     Tool(
         "compare_benchmarks",
         "Compare benchmarks",
-        "Compare benchmark runs of one kind against each other; runs that "
-        "measured different kinds (chat, image, video, embedding) are refused",
+        "Compare benchmark runs of one kind against a base: each figure at "
+        "least two have, grouped, with every run's change from the base and "
+        "whether it is better or worse (by the figure's direction), and what "
+        "the runs asked for differently. Runs that measured different kinds "
+        "(chat, image, video, embedding), or one that is still measuring, failed "
+        "or measured nothing, are refused (409); a base that is not one of the "
+        "ids is a 400",
         "POST",
         "/benchmarks/compare",
-        properties={"run_ids": _strings("Benchmark ids to compare")},
+        properties={
+            "run_ids": _strings("Benchmark ids to compare"),
+            "base_id": _s("The one the others are set against; the first by default"),
+        },
         required=("run_ids",),
         read_only=True,
     ),
@@ -1655,6 +1736,153 @@ TOOLS: list[Tool] = [
         required=("node_id", "limit_mb"),
     ),
     Tool(
+        "get_gpu_clock_limit",
+        "Read a node's GPU clock limit",
+        "The graphics clock limit this app set on a node (0 for none), the "
+        "GPU's own maximum, whether it is kept across a reboot (persisted) and "
+        "whether it has been applied since the node last started (active). A limit set "
+        "by hand cannot be seen: the driver reports no locked clock. Says why "
+        "when the node's helper cannot be asked",
+        "GET",
+        "/nodes/{node_id}/gpu-clock-limit",
+        properties={"node_id": NODE_ID},
+        required=("node_id",),
+        read_only=True,
+    ),
+    Tool(
+        "set_gpu_clock_limit",
+        "Limit a GB10's GPU clock",
+        "Keep a GB10's graphics clock at or below a limit in MHz (1400 up to the "
+        "GPU's maximum; 2200 is the suggested value), or 0 to take away any "
+        "limit and reset the clocks. Kept across a reboot. Another user measured "
+        "less heat and power for about 1% speed; nothing here has measured it "
+        "on this node",
+        "POST",
+        "/nodes/{node_id}/gpu-clock-limit",
+        properties={"node_id": NODE_ID, "max_mhz": _i("The limit in MHz, or 0")},
+        required=("node_id", "max_mhz"),
+        idempotent=True,
+    ),
+    Tool(
+        "list_trial_runs",
+        "List the runs a setting can be measured on",
+        "The chat runs serving on a node, which a before-and-after measurement "
+        "can use, and how many minutes it takes",
+        "GET",
+        "/trials/runs",
+        properties={"node_id": NODE_ID},
+        required=("node_id",),
+        query=("node_id",),
+        body=None,
+        read_only=True,
+    ),
+    Tool(
+        "list_setting_trials",
+        "List before-and-after measurements",
+        "Measurements of a node setting, newest first, of one node when "
+        "node_id is given",
+        "GET",
+        "/trials",
+        properties={"node_id": _s("Only this node's, as list_nodes reports it")},
+        query=("node_id",),
+        body=None,
+        read_only=True,
+    ),
+    Tool(
+        "get_setting_trial",
+        "Read one before-and-after measurement",
+        "Its legs, which are benchmarks (compare them on the compare page), the "
+        "verdict in speed, temperature and power (or that none is measurable), "
+        "and whether the setting was put back",
+        "GET",
+        "/trials/{trial_id}",
+        properties={"trial_id": _s("Trial id")},
+        required=("trial_id",),
+        body=None,
+        read_only=True,
+    ),
+    Tool(
+        "start_setting_trial",
+        "Measure a node setting before and after",
+        "Benchmark a run that is ALREADY serving nine times (a thrown-away warm-up, then A B B A B A A B) while the GPU clock "
+        "limit alternates on EVERY node of the run, then say whether decode speed "
+        "was faster, slower or not measurably different, with temperature and "
+        "power beside it. Starts "
+        "no run. The run's real users will notice for the minutes list_trial_runs "
+        "gives. The setting is put back (where a node still holds what the "
+        "measurement set) if it is cancelled, fails, or the control plane "
+        "restarts; when it completes it stays at the tried value until "
+        "undo_setting_trial or keep_setting_trial",
+        "POST",
+        "/trials",
+        properties={
+            "node_id": NODE_ID,
+            "deployment_id": _s(
+                "The serving run to measure, as list_trial_runs gives it"
+            ),
+            "value": _i("The GPU clock limit to try, in MHz"),
+        },
+        required=("node_id", "deployment_id", "value"),
+    ),
+    Tool(
+        "cancel_setting_trial",
+        "Cancel a before-and-after measurement",
+        "Stop it now and put the setting back as it was",
+        "POST",
+        "/trials/{trial_id}/cancel",
+        properties={"trial_id": _s("Trial id")},
+        required=("trial_id",),
+        body=None,
+        idempotent=True,
+    ),
+    Tool(
+        "stop_restoring_setting_trial",
+        "Stop putting a measured setting back",
+        "Give up putting a setting back after a measurement that could not "
+        "reach a node: the debt is dropped with a note naming what the node may "
+        "still hold, and the node is free for another measurement",
+        "POST",
+        "/trials/{trial_id}/stop-restoring",
+        properties={"trial_id": _s("Trial id")},
+        required=("trial_id",),
+        body=None,
+    ),
+    Tool(
+        "apply_setting_trial_anyway",
+        "Apply a setting a measurement could not judge",
+        "After a measurement that ended without an answer (too much other "
+        "traffic, or a figure missing) and put every node back: set the tried "
+        "value on every node of the run anyway, on the person's say-so",
+        "POST",
+        "/trials/{trial_id}/apply",
+        properties={"trial_id": _s("Trial id")},
+        required=("trial_id",),
+        body=None,
+    ),
+    Tool(
+        "keep_setting_trial",
+        "Keep a measured setting",
+        "After a completed measurement: record that the tried value stays",
+        "POST",
+        "/trials/{trial_id}/keep",
+        properties={"trial_id": _s("Trial id")},
+        required=("trial_id",),
+        body=None,
+        idempotent=True,
+    ),
+    Tool(
+        "undo_setting_trial",
+        "Put a measured setting back",
+        "After a completed measurement: put the setting back as it was before "
+        "the trial (keeping the tried value needs no call)",
+        "POST",
+        "/trials/{trial_id}/undo",
+        properties={"trial_id": _s("Trial id")},
+        required=("trial_id",),
+        body=None,
+        idempotent=True,
+    ),
+    Tool(
         "probe_node_outbound",
         "Check a node's internet",
         "Check now whether a node reaches the Hugging Face Hub and the image "
@@ -1862,6 +2090,35 @@ TOOLS_BY_NAME: dict[str, Tool] = {tool.name: tool for tool in TOOLS}
 #: REST routes with no tool, and why. The coverage test fails on a route that
 #: is in neither place.
 EXCLUDED_ROUTES: dict[str, str] = {
+    "GET /api/playground/runs": (
+        "the picker's list of ready runs for the page; list_deployments says "
+        "the same to a tool, with every run"
+    ),
+    "POST /api/playground/{run_id}/chat": (
+        "a streamed conversation for a person at the page; a tool has "
+        "check_model to know the run answers"
+    ),
+    "POST /api/playground/{run_id}/embeddings": (
+        "an interactive panel of the page; check_model covers whether the run works"
+    ),
+    "POST /api/playground/{run_id}/decision": (
+        "an interactive panel of the page; check_model covers whether the run works"
+    ),
+    "POST /api/playground/{run_id}/image": (
+        "an interactive panel of the page that returns a picture; "
+        "check_model covers whether the run works"
+    ),
+    "GET /api/playground/{run_id}/voices": (
+        "the speech panel's voice list; it has no use apart from the page"
+    ),
+    "POST /api/playground/{run_id}/speech": (
+        "an interactive panel of the page that returns audio; "
+        "check_model covers whether the run works"
+    ),
+    "POST /api/playground/{run_id}/transcription": (
+        "an interactive panel of the page that takes an uploaded recording; "
+        "check_model covers whether the run works"
+    ),
     "POST /api/nodes/join-tokens": (
         "a join token is a credential that lets a machine enrol; it is minted "
         "by the operator, in the browser or `spark-pulse node join-token`, "
@@ -1889,7 +2146,7 @@ EXCLUDED_ROUTES: dict[str, str] = {
     ),
     "GET /api/oauth/grants": (
         "the credentials MCP clients hold are the operator's to manage, from "
-        "Settings → MCP, not something a client lists about the others"
+        "Settings → Access, not something a client lists about the others"
     ),
     "DELETE /api/oauth/grants/{client_id:path}": (
         "disconnecting an MCP client is the operator's decision, made in the "

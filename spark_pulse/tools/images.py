@@ -544,15 +544,22 @@ def clear_finished_pulls() -> int:
 # ── Deletion ─────────────────────────────────────────────────────────────────
 
 
-ACTIVE_DEPLOYMENT_STATES = ("running", "pending", "starting", "pulling")
-
-
-def images_in_use() -> dict[str, list[str]]:
+def images_in_use(
+    nodes: list[str] | None = None, services: Any | None = None
+) -> dict[str, list[str]]:
     """Map image ref -> the deployments and containers holding it.
 
     Two sources, because neither alone is complete: the deployment records
     cover a deploy that is still pulling and has no container yet, and the
     managed containers cover clusters and anything reconciled from labels.
+
+    The containers are read from the nodes, each through its own agent: this
+    machine's and every one of ``nodes`` (the ones an image is about to be
+    removed from). This process's own Docker socket is not asked, because on a
+    control plane that is not a node it names the wrong machine, and on one
+    that is it is the same answer the agent gives. A node that cannot be asked
+    adds nothing here — its own removal says so on its row — and the records
+    still count every run, on any node.
     """
     in_use: dict[str, list[str]] = {}
     from spark_pulse import tools
@@ -566,23 +573,34 @@ def images_in_use() -> dict[str, list[str]]:
     except Exception:  # pragma: no cover - defensive
         deployments = []
     for dep in deployments:
-        if dep.get("status") not in ACTIVE_DEPLOYMENT_STATES:
+        if not tools.run_state.holds_resources(dep):
             continue
         _claim(str(dep.get("image_ref") or dep.get("image") or ""), str(dep.get("id")))
 
-    try:
-        containers = tools.docker.list_managed_containers() or []
-    except Exception:  # pragma: no cover - Docker may be unreachable
-        containers = []
-    for container in containers:
-        if container.status != "running":
+    asked: list[Any] = [_docker()]
+    resolve = _node_services(services)
+    for address in dict.fromkeys(str(n).strip() for n in nodes or [] if str(n).strip()):
+        try:
+            if tools.node_service.is_local_address(address):
+                continue  # this machine, already asked
+            asked.append(resolve(tools.node_service.node_for(address)))
+        except Exception as exc:  # noqa: BLE001 — a node with no agent
+            logger.debug("could not reach %s to read its containers: %s", address, exc)
+    for service in asked:
+        try:
+            containers = service.list_managed_containers() or []
+        except Exception as exc:  # noqa: BLE001 — a node that did not answer
+            logger.debug("could not read a node's containers: %s", exc)
             continue
-        if is_infrastructure(getattr(container, "labels", None)):
-            # The registry and skopeo containers are not runs; `registry:3`
-            # is not held by one.
-            continue
-        holder = container.metadata.deployment or container.name
-        _claim(container.metadata.image or container.image, holder)
+        for container in containers:
+            if container.status != "running":
+                continue
+            if is_infrastructure(getattr(container, "labels", None)):
+                # The registry and skopeo containers are not runs; `registry:3`
+                # is not held by one.
+                continue
+            holder = container.metadata.deployment or container.name
+            _claim(container.metadata.image or container.image, holder)
     return in_use
 
 
@@ -612,14 +630,14 @@ def delete_image(
     ref = (ref or "").strip()
     if not ref:
         raise ValueError("ref is required")
-    users = images_in_use().get(ref, [])
+    peers = [str(n).strip() for n in (nodes or []) if str(n).strip()]
+    users = images_in_use(peers, services).get(ref, [])
     if users:
         raise ValueError(
             f"Image {ref} is in use by running deployment(s) or cluster(s): "
             f"{', '.join(users)}"
         )
 
-    peers = [str(n).strip() for n in (nodes or []) if str(n).strip()]
     rows = _delete_on_nodes(ref, peers, force, ssh_user, services) if peers else []
 
     docker = _docker()

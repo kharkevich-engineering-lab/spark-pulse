@@ -1,5 +1,5 @@
 import { useState, useMemo } from "react";
-import { useI18n, useT } from "@/lib/i18n";
+import { useI18n } from "@/lib/i18n";
 import {
   EventType,
   type DeploymentEvent,
@@ -270,59 +270,6 @@ export default function EventStreamViewer({
       {/* Retention Policy */}
       <div className="text-[13px] text-muted border-t border-line pt-2">
         {t("eventStream.retention")}
-      </div>
-    </div>
-  );
-}
-
-// ── Event Timeline Visual ────────────────────────────────────────────────────
-
-interface EventTimelineProps {
-  events: DeploymentEvent[];
-  className?: string;
-}
-
-export function EventTimeline({ events, className = "" }: EventTimelineProps) {
-  const t = useT();
-  const lifecycleEvents = events.filter((e) =>
-    [
-      EventType.SCRIPT_DISTRIBUTION_START,
-      EventType.SCRIPT_DISTRIBUTION_SUCCESS,
-      EventType.RAY_HEAD_START,
-      EventType.RAY_CLUSTER_READY,
-      EventType.DEPLOYMENT_START,
-      EventType.DEPLOYMENT_SUCCESS,
-      EventType.DEPLOYMENT_FAILURE,
-    ].includes(e.event_type)
-  );
-
-  if (lifecycleEvents.length === 0) return null;
-
-  return (
-    <div className={`space-y-3 ${className}`}>
-      <h3 className="text-sm font-semibold text-text-muted uppercase tracking-wider">
-        {t("eventStream.timeline")}
-      </h3>
-      <div className="relative pl-6 border-l-2 border-border space-y-4">
-        {lifecycleEvents.map((event) => {
-          const Icon = eventIcons[event.event_type] ?? Activity;
-          const color = getEventColor(event.event_type);
-
-          return (
-            <div key={event.event_id} className="relative">
-              <div className={`absolute -left-[25px] p-1 rounded-full bg-surface border ${color.replace("text-", "border-")}`}>
-                <Icon size={12} className={color} />
-              </div>
-              <div>
-                <span className="text-sm font-medium">{getEventLabel(event.event_type)}</span>
-                <p className="text-xs text-text-muted mt-0.5">{event.message}</p>
-                <span className="text-xs text-text-muted/50">
-                  {new Date(event.timestamp).toLocaleTimeString()}
-                </span>
-              </div>
-            </div>
-          );
-        })}
       </div>
     </div>
   );

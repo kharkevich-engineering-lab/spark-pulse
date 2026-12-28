@@ -177,15 +177,12 @@ const MOD: ModSummary = {
 
 /** A solo install: this machine and nothing else enrolled. */
 const SETTINGS = {
-  cluster_enabled: false,
-  cluster: { available: false, node_count: 1, forced: false },
+  cluster: { available: false, node_count: 1 },
 } as Settings;
 
-/** The same install once a second Spark is enrolled. The switch stays off:
- *  the point is that it no longer has to be on. */
+/** The same install once a second Spark is enrolled. */
 const CLUSTER_SETTINGS = {
-  cluster_enabled: false,
-  cluster: { available: true, node_count: 2, forced: false },
+  cluster: { available: true, node_count: 2 },
 } as Settings;
 
 const CUSTOM_RECIPE: CustomRecipeInfo = {
@@ -256,6 +253,14 @@ const missingModelError = (model = "unsloth/Qwen3-27B-NVFP4") =>
     detail: {
       message: `model '${model}' is not in the local catalogue; download it first or deploy with allow_missing_model`,
       missing_model: { model, recipe_id: "bundled/qwen3-8b", name: "qwen3-8b" },
+    },
+  });
+
+const memoryFitError = () =>
+  new ApiError(400, "API 400: recipe 'x' will not fit here by memory", {
+    detail: {
+      message: "recipe 'x' will not fit here by memory: needs ~62 GB, 18 GB on spark-01. To start it anyway, set skip_memory_fit",
+      memory_fit: { reason: "needs ~62 GB, 18 GB on spark-01" },
     },
   });
 
@@ -525,9 +530,9 @@ describe("RecipesPage", () => {
       });
     });
 
-    /** "Enable cluster mode" named a setting and not a condition, which is
-     *  how an operator with a real cluster ended up hunting for a toggle. */
-    it("says how many nodes there are and where to add one", async () => {
+    /** What decides is the count of nodes, and the page says so rather than
+     *  naming a setting: there is no switch to hunt for. */
+    it("says how many nodes there are and where to join one", async () => {
       vi.mocked(fetchRecipes).mockResolvedValue([SOLO, CLUSTER_ONLY]);
       renderPage();
 
@@ -536,13 +541,11 @@ describe("RecipesPage", () => {
       expect(
         screen.getByText(/Cluster recipes need two or more nodes\. You have 1\./),
       ).toBeInTheDocument();
-      expect(screen.getByRole("link", { name: "Add a node" })).toHaveAttribute(
+      expect(screen.getByRole("link", { name: "Join a node" })).toHaveAttribute(
         "href",
         "/cluster",
       );
-      expect(
-        screen.getByRole("link", { name: "Force cluster mode in Settings" }),
-      ).toHaveAttribute("href", "/settings");
+      expect(screen.queryByText(/Force cluster mode/)).not.toBeInTheDocument();
     });
 
     /** The defect this page had: a healthy two-node cluster still filed every
@@ -550,17 +553,6 @@ describe("RecipesPage", () => {
     it("offers every recipe once a second node is enrolled", async () => {
       vi.mocked(fetchRecipes).mockResolvedValue([SOLO, CLUSTER_ONLY]);
       vi.mocked(fetchSettings).mockResolvedValue(CLUSTER_SETTINGS);
-      renderPage();
-
-      expect(await screen.findByText("Big Mesh")).toBeInTheDocument();
-      expect(screen.queryByText(/unavailable recipe/)).not.toBeInTheDocument();
-    });
-
-    /** The override still works, and a control plane too old to report the
-     *  derived block falls back to it rather than hiding everything. */
-    it("offers every recipe when the override is on below two nodes", async () => {
-      vi.mocked(fetchRecipes).mockResolvedValue([SOLO, CLUSTER_ONLY]);
-      vi.mocked(fetchSettings).mockResolvedValue({ cluster_enabled: true } as Settings);
       renderPage();
 
       expect(await screen.findByText("Big Mesh")).toBeInTheDocument();
@@ -821,6 +813,110 @@ describe("RecipesPage", () => {
       expect(within(modal).getByText(/unsloth\/Qwen3-27B-NVFP4/)).toBeInTheDocument();
       // The raw error is not what they see.
       expect(screen.queryByText(/allow_missing_model/)).not.toBeInTheDocument();
+    });
+
+    it("offers Deploy anyway for a memory refusal, in words and without the API field", async () => {
+      vi.mocked(createDeployment).mockRejectedValue(memoryFitError());
+      renderPage();
+      await openDeployDrawer();
+
+      await userEvent.click(screen.getByRole("button", { name: "Deploy" }));
+
+      const modal = await screen.findByTestId("memory-fit-modal");
+      expect(within(modal).getByText(/needs ~62 GB, 18 GB on spark-01/)).toBeInTheDocument();
+      expect(within(modal).getByText(/choose Deploy anyway/)).toBeInTheDocument();
+      expect(within(modal).getByText(/may fail while loading/)).toBeInTheDocument();
+      expect(screen.queryByText(/skip_memory_fit/)).not.toBeInTheDocument();
+      expect(screen.queryByTestId("preflight-block-modal")).not.toBeInTheDocument();
+    });
+
+    it("re-issues the identical deploy with skip_memory_fit, and nothing else skipped", async () => {
+      vi.mocked(createDeployment)
+        .mockRejectedValueOnce(memoryFitError())
+        .mockResolvedValueOnce({ id: "d-1" } as unknown as Deployment);
+      renderPage();
+      await openDeployDrawer();
+      await userEvent.click(screen.getByRole("button", { name: "Deploy" }));
+      const modal = await screen.findByTestId("memory-fit-modal");
+
+      await userEvent.click(within(modal).getByRole("button", { name: "Deploy anyway" }));
+
+      await waitFor(() => expect(createDeployment).toHaveBeenCalledTimes(2));
+      const first = vi.mocked(createDeployment).mock.calls[0][0];
+      const second = vi.mocked(createDeployment).mock.calls[1][0];
+      expect(second).toEqual({ ...first, skip_memory_fit: true });
+      expect(second.skip_preflight).toBeUndefined();
+      await waitFor(() => expect(screen.queryByTestId("memory-fit-modal")).not.toBeInTheDocument());
+    });
+
+    it("opens the pre-flight dialog, not an alert, when the forced deploy is then blocked", async () => {
+      vi.mocked(createDeployment)
+        .mockRejectedValueOnce(memoryFitError())
+        .mockRejectedValueOnce(gateError(blockedReport()))
+        .mockResolvedValueOnce({ id: "d-1" } as unknown as Deployment);
+      renderPage();
+      await openDeployDrawer();
+      await userEvent.click(screen.getByRole("button", { name: "Deploy" }));
+      const memory = await screen.findByTestId("memory-fit-modal");
+
+      await userEvent.click(within(memory).getByRole("button", { name: "Deploy anyway" }));
+
+      const block = await screen.findByTestId("preflight-block-modal");
+      expect(within(block).getByText(/Install Docker on spark-02/)).toBeInTheDocument();
+      expect(screen.queryByText(/API 409/)).not.toBeInTheDocument();
+
+      // Going past that too keeps the first choice: both are skipped, once.
+      await userEvent.click(within(block).getByRole("button", { name: "Deploy anyway" }));
+      await waitFor(() => expect(createDeployment).toHaveBeenCalledTimes(3));
+      expect(vi.mocked(createDeployment).mock.calls[2][0]).toMatchObject({
+        skip_preflight: true,
+        skip_memory_fit: true,
+      });
+    });
+
+    it("keeps the choice when the forced deploy then needs the model downloaded", async () => {
+      vi.mocked(createDeployment)
+        .mockRejectedValueOnce(memoryFitError())
+        .mockRejectedValueOnce(missingModelError());
+      vi.mocked(scheduleDeploy).mockResolvedValue({ id: "s-1", model: "m", status: "waiting" } as never);
+      renderPage();
+      await openDeployDrawer();
+      await userEvent.click(screen.getByRole("button", { name: "Deploy" }));
+      const memory = await screen.findByTestId("memory-fit-modal");
+      await userEvent.click(within(memory).getByRole("button", { name: "Deploy anyway" }));
+      await screen.findByTestId("missing-model-modal");
+
+      await userEvent.click(screen.getByRole("button", { name: /Download and deploy/ }));
+
+      await waitFor(() => expect(scheduleDeploy).toHaveBeenCalled());
+      expect(vi.mocked(scheduleDeploy).mock.calls[0][0]).toMatchObject({ skip_memory_fit: true });
+    });
+
+    it("leaves the memory dialog with the deploy not made when Cancel is chosen", async () => {
+      vi.mocked(createDeployment).mockRejectedValue(memoryFitError());
+      renderPage();
+      await openDeployDrawer();
+      await userEvent.click(screen.getByRole("button", { name: "Deploy" }));
+      const modal = await screen.findByTestId("memory-fit-modal");
+
+      await userEvent.click(within(modal).getByRole("button", { name: "Cancel" }));
+
+      expect(screen.queryByTestId("memory-fit-modal")).not.toBeInTheDocument();
+      expect(createDeployment).toHaveBeenCalledTimes(1);
+    });
+
+    it("reports a failure of the forced deploy as an error", async () => {
+      vi.mocked(createDeployment)
+        .mockRejectedValueOnce(memoryFitError())
+        .mockRejectedValueOnce(new Error("port 9000 is already bound"));
+      renderPage();
+      await openDeployDrawer();
+      await userEvent.click(screen.getByRole("button", { name: "Deploy" }));
+      const modal = await screen.findByTestId("memory-fit-modal");
+
+      await userEvent.click(within(modal).getByRole("button", { name: "Deploy anyway" }));
+
+      expect(await screen.findByText("port 9000 is already bound")).toBeInTheDocument();
     });
 
     it("schedules the identical deploy behind the download", async () => {

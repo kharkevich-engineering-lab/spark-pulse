@@ -179,7 +179,10 @@ class TestEndpoint:
         sampler._set_status("dep-1", tools.engine_metrics.AVAILABLE)
         sampler._ring("dep-1").append(tools.engine_metrics.Reading(t=1.0, running=1.0))
 
-        assert client.delete("/api/deployments/dep-1").json()["sync"] == "deleting"
+        assert (
+            client.delete("/api/deployments/dep-1?remove=true").json()["sync"]
+            == "deleting"
+        )
         assert sampler.snapshot("dep-1")["samples"] != []
 
         tools.reconciler.Reconciler().sweep()

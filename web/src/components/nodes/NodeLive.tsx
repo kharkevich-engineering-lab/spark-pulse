@@ -174,6 +174,12 @@ export function NodeStatStrip({
             ) : (
               <Stat label={t("monitoring.temperature")}>
                 <p className={cn(READING, tempTone(hottest))}>{perGpu(stats, (g) => (g.temperature != null ? `${g.temperature}°C` : null))}</p>
+                {/* The GPU's own figure can sit well below the hottest zone. */}
+                {stats.hottest_sensor && (
+                  <p className="text-[12px] text-muted" title={stats.hottest_sensor.name ?? undefined} data-testid={`hottest-${node.id}`}>
+                    {t("nodesPage.hottestSensorValue", { celsius: Math.round(stats.hottest_sensor.celsius) })}
+                  </p>
+                )}
               </Stat>
             )}
             <Stat label={stats.gpu_source === "iokit" ? t("nodesPage.gpuPower") : t("nodesPage.power")}>
@@ -222,6 +228,18 @@ export function NodeStatStrip({
               })}
             </p>
             {shape.fragmented && <p className="text-[12px] text-warn">{t("nodesPage.memoryShapeFragmented")}</p>}
+          </Stat>
+        )}
+        {/* After the GPU and memory, which are what a run lives on. Unknown (the
+            first reading, an older agent) draws nothing rather than 0. */}
+        {stats?.reachable && stats.cpu_percent != null && (
+          <Stat label={t("nodesPage.cpu")} data-testid={`cpu-${node.id}`}>
+            <p className={READING}>{`${Math.round(stats.cpu_percent)}%`}</p>
+            {stats.cpu_busiest_core_percent != null && (
+              <p className="text-[12px] text-muted">
+                {t("nodesPage.cpuBusiestCore", { percent: Math.round(stats.cpu_busiest_core_percent) })}
+              </p>
+            )}
           </Stat>
         )}
         {stats?.reachable && gpus.length === 0 && (

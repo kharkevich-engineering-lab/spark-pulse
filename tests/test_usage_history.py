@@ -67,7 +67,7 @@ def _sample(sampler, service, monkeypatch, at):
 def test_a_reading_carries_what_the_node_reports_and_no_zeros(sampler, monkeypatch):
     service = Service(_stats(GB10, CARD))
     _sample(sampler, service, monkeypatch, 100.0)
-    assert service.includes == [["gpus", "memory", "fabric"]]
+    assert service.includes == [["gpus", "memory", "fabric", "load"]]
     shown = sampler.snapshot("n1")
     assert shown["available"] is True and shown["reason"] is None
     (reading,) = shown["series"]
@@ -204,7 +204,16 @@ def test_a_ports_rate_adds_rdma_and_the_kernels_traffic(sampler, monkeypatch):
     _sample(sampler, service, monkeypatch, 13.0)
     # The port with no cable is not a line, and the raw counters stay inside.
     (reading,) = sampler.snapshot("n1", since=0.0)["series"]
-    assert set(reading) == {"t", "memory_used", "memory_total", "gpus", "fabric"}
+    assert set(reading) == {
+        "t",
+        "memory_used",
+        "memory_total",
+        "cpu",
+        "cpu_busiest_core",
+        "hottest_sensor",
+        "gpus",
+        "fabric",
+    }
     assert reading["fabric"] == [
         {
             "hca": "rocep1s0f1",
@@ -263,3 +272,39 @@ def test_the_simulated_ports_carry_traffic():
     assert all(
         p["tx"] is not None for p in sampler.sample_node("n", node, resolve).fabric
     )
+
+
+def test_the_cpu_readings_are_kept_and_an_unknown_one_is_none_not_zero(
+    sampler, monkeypatch
+):
+    answered = _stats(GB10)
+    answered.cpu_percent = 5.0
+    answered.cpu_busiest_core_percent = 100.0
+    service = Service(answered, _stats(GB10))
+    _sample(sampler, service, monkeypatch, 0.0)
+    # The first read of an agent, or an agent older than the fields: unset.
+    _sample(sampler, service, monkeypatch, 10.0)
+    first, second = sampler.snapshot("n1")["series"]
+    assert (first["cpu"], first["cpu_busiest_core"]) == (5.0, 100.0)
+    assert (second["cpu"], second["cpu_busiest_core"]) == (None, None)
+
+
+def test_a_zero_percent_cpu_reading_is_a_reading(sampler, monkeypatch):
+    idle = _stats(GB10)
+    idle.cpu_percent = 0.0
+    idle.cpu_busiest_core_percent = 0.0
+    _sample(sampler, Service(idle), monkeypatch, 0.0)
+    (reading,) = sampler.snapshot("n1")["series"]
+    assert (reading["cpu"], reading["cpu_busiest_core"]) == (0.0, 0.0)
+
+
+def test_the_hottest_sensor_is_a_line_and_an_unread_one_is_none(sampler, monkeypatch):
+    hot = _stats(GB10)
+    hot.hottest_sensor_celsius = 71.04
+    hot.hottest_sensor_name = "acpitz (thermal_zone3)"
+    service = Service(hot, _stats(GB10))
+    _sample(sampler, service, monkeypatch, 0.0)
+    _sample(sampler, service, monkeypatch, 10.0)
+    first, second = sampler.snapshot("n1")["series"]
+    assert first["hottest_sensor"] == 71.0
+    assert second["hottest_sensor"] is None

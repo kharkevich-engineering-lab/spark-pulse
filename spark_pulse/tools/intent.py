@@ -41,8 +41,17 @@ from spark_pulse.tools.parallelism import (
     validate_cluster_capacity,
 )
 from spark_pulse.tools import node_choice, recipe_fit
-from spark_pulse.tools.redaction import REDACTED, is_secret_env
-from spark_pulse.tools.runtime_errors import MissingModelError, NativeRuntimeError
+from spark_pulse.tools.redaction import (
+    REDACTED,
+    is_secret_env,
+    is_secret_env_legacy,
+    redact_flag_args,
+)
+from spark_pulse.tools.runtime_errors import (
+    MemoryFitError,
+    MissingModelError,
+    NativeRuntimeError,
+)
 
 #: Recipe keys that are computed against this control plane when a recipe is
 #: listed — which engines are enabled, which support it — rather than written
@@ -53,7 +62,7 @@ RECIPE_ANNOTATIONS = frozenset({"engine_support", "fit"})
 BLOCK_ANNOTATIONS = frozenset({"memory_gib"})
 
 
-def _redacted(value: Any) -> Any:
+def _redacted(value: Any, matches=is_secret_env) -> Any:
     """``value`` with every credential-named key's value replaced.
 
     The intent is stored on the run's record, which a browser reads, and a
@@ -62,11 +71,11 @@ def _redacted(value: Any) -> Any:
     """
     if isinstance(value, dict):
         return {
-            k: (REDACTED if is_secret_env(str(k)) else _redacted(v))
+            k: (REDACTED if matches(str(k)) else _redacted(v, matches))
             for k, v in value.items()
         }
     if isinstance(value, (list, tuple)):
-        return [_redacted(v) for v in value]
+        return [_redacted(v, matches) for v in value]
     return value
 
 
@@ -122,6 +131,9 @@ class RunIntent:
         ``downloads``, ``warnings``): two runs of the same thing have the same
         intent.
         """
+        return self._payload(is_secret_env, shown=True)
+
+    def _payload(self, matches, *, shown: bool) -> dict[str, Any]:
         recipe = {k: v for k, v in self.recipe.items() if k not in RECIPE_ANNOTATIONS}
         for key in ("engines", "engine_specs"):
             blocks = recipe.get(key)
@@ -137,6 +149,9 @@ class RunIntent:
                     )
                     for name, block in blocks.items()
                 }
+        extra = list(self.extra_args)
+        if shown:
+            extra = redact_flag_args(extra)
         return _redacted(
             {
                 "recipe_id": self.recipe_id,
@@ -151,24 +166,34 @@ class RunIntent:
                 "mods": list(self.mods),
                 "overrides": dict(self.overrides),
                 "defaults": dict(self.defaults),
-                "extra_args": list(self.extra_args),
+                "extra_args": extra,
                 "port_pin": self.port_pin,
                 "port_preference": self.port_preference,
                 "rendezvous_port": self.rendezvous_port,
                 "rpc_port": self.rpc_port,
                 "serves": self.serves,
-            }
+            },
+            matches,
         )
 
     def intent_hash(self) -> str:
-        """SHA-256 over :meth:`to_dict`'s canonical JSON.
+        """SHA-256 over the canonical JSON of the intent, redacted by the
+        *original* credential-name rule and with ``extra_args`` as given.
 
-        Canonical — sorted keys, no whitespace, non-JSON values as their string
-        — so the same intent hashes the same in any process on any machine.
-        Over the redacted form, so a rotated token is not a different run.
+        That is not :meth:`to_dict`, which redacts by the wider rule (and
+        hides credential flags in ``extra_args``) because it is shown. The
+        hash keeps the original rule so every record written before the wider
+        rule keeps its hash, and with it the footprints keyed by it. A rotated
+        token under an originally-covered name is still not a different run.
+
+        Canonical: sorted keys, no whitespace, non-JSON values as their string,
+        so the same intent hashes the same in any process on any machine.
         """
         canonical = json.dumps(
-            self.to_dict(), sort_keys=True, separators=(",", ":"), default=str
+            self._payload(is_secret_env_legacy, shown=False),
+            sort_keys=True,
+            separators=(",", ":"),
+            default=str,
         )
         return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
@@ -223,6 +248,7 @@ def resolve_intent(
     name: str = "",
     deployment_id: str | None = None,
     allow_missing_model: bool = False,
+    skip_memory_fit: bool = False,
 ) -> RunIntent:
     """Resolve what a run is, refusing what no backend could run.
 
@@ -290,6 +316,24 @@ def resolve_intent(
         )
         if refusal:
             raise NativeRuntimeError(f"recipe '{recipe_id}' cannot run here: {refusal}")
+
+    # The recipe's own fit verdict, held to the nodes this run spreads its model
+    # over: the plan, the pre-flight and the deploy say the same, with the
+    # numbers, before anything is pulled. Only weights that alone exceed a node
+    # refuse; an estimate (overhead, cache) or a figure that could not be had
+    # is a warning or nothing. ``skip_memory_fit`` starts the run regardless.
+    memory = recipe_fit.memory_check(
+        recipe,
+        node_list,
+        spread=topology.size,
+        model=model,
+        params=params,
+        extra_args=extra_args,
+    )
+    if memory.refuse and not skip_memory_fit:
+        raise MemoryFitError(recipe_id, memory.refuse)
+    if memory.refuse or memory.warn:
+        warnings.append(f"memory: {memory.refuse or memory.warn}")
 
     # Checked after the image is resolved, because a legacy container tag can
     # map to an older image than the engine's default variant would use — and

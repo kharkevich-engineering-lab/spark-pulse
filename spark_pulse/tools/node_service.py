@@ -44,9 +44,11 @@ place the two are joined.
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import logging
 import socket
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from typing import Any, Callable, Protocol
 
@@ -84,6 +86,38 @@ LOOPBACK_ADDRESSES = frozenset(
 #: Exceeding it raises :class:`~spark_pulse.agent.errors.NodeUnreachable`,
 #: which is the honest outcome: unknown, not missing.
 STATUS_PROBE_TIMEOUT = 3
+
+#: The bound on the reads that walk something rather than ask after one
+#: container: the image list, a container listing, an image's details, a
+#: process table. Three seconds is too tight for them on a node that is loading
+#: a model, and a node that is merely busy would read as unreachable.
+LIST_PROBE_TIMEOUT = 15
+
+#: The bound on the status read that *confirms* something: that a stopped
+#: container is gone, or that a rank of an abandoned start has none. Its answer
+#: is acted on (an orphan is recorded, a port is freed), and a swapping node
+#: that is slow to answer must not read as a container that could not be
+#: removed. Display and polling keep :data:`STATUS_PROBE_TIMEOUT`.
+CONFIRM_PROBE_TIMEOUT = 20
+
+_confirming: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "confirming_reads", default=False
+)
+
+
+@contextlib.contextmanager
+def confirming_reads() -> Iterator[None]:
+    """Within this block a container status read is given the longer bound."""
+    token = _confirming.set(True)
+    try:
+        yield
+    finally:
+        _confirming.reset(token)
+
+
+def status_timeout() -> int:
+    """The bound for a container status read made now."""
+    return CONFIRM_PROBE_TIMEOUT if _confirming.get() else STATUS_PROBE_TIMEOUT
 
 
 # ── The node record ──────────────────────────────────────────────────────────
@@ -492,7 +526,9 @@ class NodeService(Protocol):
         """Apply this node's ConnectX fabric config through its agent."""
         ...
 
-    def install_bundle(self, tarball: bytes, dir_name: str, version: str) -> Any:
+    def install_bundle(
+        self, tarball: bytes, dir_name: str, version: str, retry_failed: bool = False
+    ) -> Any:
         """Update this node's agent over its stream (no SSH)."""
         ...
 
@@ -514,6 +550,10 @@ class NodeService(Protocol):
 
     def compact_memory(self, drop_caches: bool = True, compact: bool = True) -> Any:
         """Drop caches and (unless ``compact`` is false) compact free memory."""
+        ...
+
+    def set_memory_guard(self, mode: str) -> Any:
+        """Set the node's memory guard to ``off`` or ``warn``."""
         ...
 
     def probe_outbound(
@@ -589,6 +629,7 @@ NODE_MACHINE_METHODS: tuple[str, ...] = (
     "scan_cache",
     "clean_cache",
     "compact_memory",
+    "set_memory_guard",
     "terminate_process",
     "configure_fabric",
     "install_bundle",
@@ -726,6 +767,10 @@ __all__ = [
     "LOOPBACK_ADDRESSES",
     "NODE_MACHINE_METHODS",
     "NODE_SERVICE_METHODS",
+    "CONFIRM_PROBE_TIMEOUT",
+    "LIST_PROBE_TIMEOUT",
+    "confirming_reads",
+    "status_timeout",
     "STATUS_PROBE_TIMEOUT",
     "NoAgent",
     "Node",

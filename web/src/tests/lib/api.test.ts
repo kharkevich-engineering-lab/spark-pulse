@@ -9,9 +9,8 @@
  * request it makes; it is a spelling test, and spelling is the entire
  * failure mode.
  *
- * The rest of the file covers what `json()` itself does: the CSRF header, the
- * 401 redirect, the shapes `ApiError` has to survive, the FormData upload
- * that goes around `json()` entirely, and the two EventSource streams.
+ * The rest of the file covers what `json()` itself does: the 401 redirect, the
+ * shapes `ApiError` has to survive, and the log EventSource stream.
  */
 
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
@@ -90,6 +89,13 @@ const CASES: Case[] = [
     method: "DELETE",
   },
   {
+    // A stop of a run that has ended clears nothing; clearing is its own request.
+    name: "removeDeployment",
+    call: () => api.removeDeployment("abc123"),
+    path: "/api/deployments/abc123?remove=true",
+    method: "DELETE",
+  },
+  {
     name: "fetchScheduledDeploys",
     call: () => api.fetchScheduledDeploys(),
     path: "/api/scheduled-deploys",
@@ -120,18 +126,6 @@ const CASES: Case[] = [
     call: () => api.cancelScheduledDeploy("s-1", true),
     path: "/api/scheduled-deploys/s-1?cancel_download=false",
     method: "DELETE",
-  },
-  {
-    name: "fetchLogs defaults to the last 200 lines",
-    call: () => api.fetchLogs("abc123"),
-    path: "/api/deployments/abc123/logs?lines=200",
-    method: "GET",
-  },
-  {
-    name: "fetchLogs with an explicit line count",
-    call: () => api.fetchLogs("abc123", 20),
-    path: "/api/deployments/abc123/logs?lines=20",
-    method: "GET",
   },
   {
     name: "fetchEngineMetrics",
@@ -351,12 +345,6 @@ const CASES: Case[] = [
   // ── Benchmarks ────────────────────────────────────────────────────────────
   { name: "fetchBenchmarks", call: () => api.fetchBenchmarks(), path: "/api/benchmarks", method: "GET" },
   {
-    name: "fetchBenchmark",
-    call: () => api.fetchBenchmark("run-1"),
-    path: "/api/benchmarks/run-1",
-    method: "GET",
-  },
-  {
     name: "deleteBenchmark",
     call: () => api.deleteBenchmark("run 1"),
     // The id is a uuid today, but it reaches the path from a record rather
@@ -365,17 +353,17 @@ const CASES: Case[] = [
     method: "DELETE",
   },
   {
-    name: "fetchLatestByRecipe",
-    call: () => api.fetchLatestByRecipe(),
-    path: "/api/benchmarks/latest-by-recipe",
+    name: "fetchBenchmark",
+    call: () => api.fetchBenchmark("run 1"),
+    path: "/api/benchmarks/run%201",
     method: "GET",
   },
   {
     name: "compareRuns",
-    call: () => api.compareRuns(["run-1", "run-2"]),
+    call: () => api.compareRuns(["run-1", "run-2"], "run-2"),
     path: "/api/benchmarks/compare",
     method: "POST",
-    body: { run_ids: ["run-1", "run-2"] },
+    body: { run_ids: ["run-1", "run-2"], base_id: "run-2" },
   },
   {
     name: "runBenchmark",
@@ -458,12 +446,6 @@ const CASES: Case[] = [
   },
   { name: "fetchOciMeta", call: () => api.fetchOciMeta(), path: "/api/oci/recipes/meta", method: "GET" },
   {
-    name: "fetchOciMetaByName escapes the recipe name",
-    call: () => api.fetchOciMetaByName("bundled/qwen3-8b"),
-    path: "/api/oci/recipes/meta/bundled%2Fqwen3-8b",
-    method: "GET",
-  },
-  {
     name: "fetchOciAutoUpdateSettings",
     call: () => api.fetchOciAutoUpdateSettings(),
     path: "/api/oci/auto-update/settings",
@@ -488,62 +470,17 @@ const CASES: Case[] = [
     path: "/api/oci/recipes/bundled%2Fqwen3-8b",
     method: "DELETE",
   },
-  {
-    name: "clearOciCache without a key clears everything",
-    call: () => api.clearOciCache(),
-    path: "/api/oci/cache/clear",
-    method: "POST",
-    body: {},
-  },
-  {
-    name: "clearOciCache with a key clears one entry",
-    call: () => api.clearOciCache("ghcr:bundled"),
-    path: "/api/oci/cache/clear",
-    method: "POST",
-    body: { key: "ghcr:bundled" },
-  },
-  {
-    name: "startOciBackgroundUpdater",
-    call: () => api.startOciBackgroundUpdater(),
-    path: "/api/oci/background/start",
-    method: "POST",
-  },
-  {
-    name: "stopOciBackgroundUpdater",
-    call: () => api.stopOciBackgroundUpdater(),
-    path: "/api/oci/background/stop",
-    method: "POST",
-  },
 
   // ── Discovery and launch scripts ──────────────────────────────────────────
   { name: "runDiscovery", call: () => api.runDiscovery(), path: "/api/discovery", method: "POST" },
-  {
-    name: "getValidation",
-    call: () => api.getValidation(),
-    path: "/api/discovery/validation",
-    method: "GET",
-  },
 
   // ── Engines ───────────────────────────────────────────────────────────────
   { name: "fetchEngines", call: () => api.fetchEngines(), path: "/api/engines", method: "GET" },
-  {
-    name: "fetchEngine defaults the variant",
-    call: () => api.fetchEngine("vllm"),
-    path: "/api/engines/vllm/default",
-    method: "GET",
-  },
   {
     name: "refreshEngines",
     call: () => api.refreshEngines(),
     path: "/api/engines/refresh",
     method: "POST",
-  },
-  {
-    name: "renderLaunch",
-    call: () => api.renderLaunch({ recipe_id: "r" }),
-    path: "/api/engines/render",
-    method: "POST",
-    body: { recipe_id: "r" },
   },
 
   // ── Models ────────────────────────────────────────────────────────────────
@@ -553,12 +490,6 @@ const CASES: Case[] = [
     path: "/api/models",
     method: "GET",
     response: { models: [] },
-  },
-  {
-    name: "fetchModel",
-    call: () => api.fetchModel("Qwen--Qwen3-8B"),
-    path: "/api/models/Qwen--Qwen3-8B",
-    method: "GET",
   },
   {
     name: "fetchModelSources unwraps the sources envelope",
@@ -588,12 +519,6 @@ const CASES: Case[] = [
     path: "/api/models/downloads",
     method: "GET",
     response: { jobs: [] },
-  },
-  {
-    name: "fetchModelDownload",
-    call: () => api.fetchModelDownload("job-1"),
-    path: "/api/models/downloads/job-1",
-    method: "GET",
   },
   {
     name: "cancelModelDownload",
@@ -642,12 +567,6 @@ const CASES: Case[] = [
     path: "/api/images/pulls",
     method: "GET",
     response: { jobs: [] },
-  },
-  {
-    name: "fetchImagePull",
-    call: () => api.fetchImagePull("job-1"),
-    path: "/api/images/pulls/job-1",
-    method: "GET",
   },
   {
     name: "cancelImagePull",
@@ -710,10 +629,10 @@ const CASES: Case[] = [
   },
   {
     name: "createJoinToken",
-    call: () => api.createJoinToken({ name: "spark-03", ttl_seconds: 900, preapproved: false, sudoers: true, helper: false }),
+    call: () => api.createJoinToken({ name: "spark-03", ttl_seconds: 900, preapproved: false, sudoers: true, helper: false, boot: false }),
     path: "/api/nodes/join-tokens",
     method: "POST",
-    body: { name: "spark-03", ttl_seconds: 900, preapproved: false, sudoers: true, helper: false },
+    body: { name: "spark-03", ttl_seconds: 900, preapproved: false, sudoers: true, helper: false, boot: false },
   },
   {
     name: "admitNode",
@@ -764,6 +683,33 @@ const CASES: Case[] = [
     method: "POST",
     body: { limit_mb: 12800 },
   },
+  {
+    name: "fetchGpuClockLimit",
+    call: () => api.fetchGpuClockLimit("node/1"),
+    path: "/api/nodes/node%2F1/gpu-clock-limit",
+    method: "GET",
+  },
+  {
+    name: "setGpuClockLimit",
+    call: () => api.setGpuClockLimit("node/1", 2200),
+    path: "/api/nodes/node%2F1/gpu-clock-limit",
+    method: "POST",
+    body: { max_mhz: 2200 },
+  },
+  { name: "fetchTrialRuns", call: () => api.fetchTrialRuns("n/1"), path: "/api/trials/runs?node_id=n%2F1", method: "GET" },
+  { name: "fetchTrials", call: () => api.fetchTrials("n/1"), path: "/api/trials?node_id=n%2F1", method: "GET" },
+  {
+    name: "startSettingTrial",
+    call: () => api.startSettingTrial("n1", "d1", 2200),
+    path: "/api/trials",
+    method: "POST",
+    body: { node_id: "n1", deployment_id: "d1", value: 2200 },
+  },
+  { name: "cancelSettingTrial", call: () => api.cancelSettingTrial("t/1"), path: "/api/trials/t%2F1/cancel", method: "POST" },
+  { name: "stopRestoringSettingTrial", call: () => api.stopRestoringSettingTrial("t/1"), path: "/api/trials/t%2F1/stop-restoring", method: "POST" },
+  { name: "applySettingTrial", call: () => api.applySettingTrial("t/1"), path: "/api/trials/t%2F1/apply", method: "POST" },
+  { name: "keepSettingTrial", call: () => api.keepSettingTrial("t/1"), path: "/api/trials/t%2F1/keep", method: "POST" },
+  { name: "undoSettingTrial", call: () => api.undoSettingTrial("t/1"), path: "/api/trials/t%2F1/undo", method: "POST" },
   {
     name: "installNodeHelper",
     call: () =>
@@ -874,10 +820,6 @@ const CASES: Case[] = [
 describe("api request surface", () => {
   beforeEach(() => {
     vi.stubGlobal("fetch", vi.fn());
-    // The module keeps one CSRF token for the process; clear it so the header
-    // assertions below are about the call, not about test ordering.
-    document.head.innerHTML = "";
-    api.initCsrfToken();
   });
   afterEach(() => {
     vi.unstubAllGlobals();
@@ -918,66 +860,16 @@ describe("api request surface", () => {
 /** Exports that are not `json()` wrappers, and are tested on their own below. */
 const EXEMPT = new Set([
   "ApiError",
-  "initCsrfToken",
   "connectLogStream",
-  "connectMetricsStream",
-  "uploadCustomRecipe",
 ]);
 
 describe("json(): the things every call inherits", () => {
   beforeEach(() => {
     vi.stubGlobal("fetch", vi.fn());
-    document.head.innerHTML = "";
-    api.initCsrfToken();
   });
   afterEach(() => {
-    document.head.innerHTML = "";
-    api.initCsrfToken();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
-  });
-
-  it("reads the CSRF token out of the meta tag the server rendered", async () => {
-    document.head.innerHTML = '<meta name="csrf-token" content="tok-123">';
-    api.initCsrfToken();
-
-    fetchMock().mockReturnValue(ok({}));
-    await api.updateSettings({ webui_port: 8100 });
-
-    const [, init] = fetchMock().mock.calls[0] as [string, RequestInit];
-    expect((init.headers as Record<string, string>)["X-CSRF-Token"]).toBe("tok-123");
-  });
-
-  // A GET carries no token because it changes nothing; sending one anyway
-  // would be the kind of detail that quietly starts being *required*.
-  it("sends the CSRF token on writes and not on reads", async () => {
-    document.head.innerHTML = '<meta name="csrf-token" content="tok-123">';
-    api.initCsrfToken();
-    fetchMock().mockReturnValue(ok({}));
-
-    await api.fetchSettings();
-    await api.updateSettings({ webui_port: 1 });
-    await api.createDeployment({ recipe_id: "r", name: "n", params: {} });
-    await api.updateNode("n1", { state: "healthy" });
-    await api.stopDeployment("abc");
-
-    const header = (index: number) => {
-      const [, init] = fetchMock().mock.calls[index] as [string, RequestInit];
-      return (init.headers as Record<string, string>)["X-CSRF-Token"];
-    };
-    expect(header(0)).toBeUndefined(); // GET
-    expect(header(1)).toBe("tok-123"); // PUT
-    expect(header(2)).toBe("tok-123"); // POST
-    expect(header(3)).toBe("tok-123"); // PATCH
-    expect(header(4)).toBe("tok-123"); // DELETE
-  });
-
-  it("omits the header entirely when the page rendered no token", async () => {
-    fetchMock().mockReturnValue(ok({}));
-    await api.updateSettings({ webui_port: 8100 });
-
-    const [, init] = fetchMock().mock.calls[0] as [string, RequestInit];
-    expect((init.headers as Record<string, string>)["X-CSRF-Token"]).toBeUndefined();
   });
 
   it("lets a caller add its own headers without losing the content type", async () => {
@@ -1015,8 +907,6 @@ describe("json(): the things every call inherits", () => {
 describe("ApiError", () => {
   beforeEach(() => {
     vi.stubGlobal("fetch", vi.fn());
-    document.head.innerHTML = "";
-    api.initCsrfToken();
   });
   afterEach(() => {
     vi.unstubAllGlobals();
@@ -1087,81 +977,6 @@ describe("ApiError", () => {
   });
 });
 
-/** The one upload that does not go through `json()`, and so repeats its rules. */
-describe("uploadCustomRecipe", () => {
-  beforeEach(() => {
-    vi.stubGlobal("fetch", vi.fn());
-    document.head.innerHTML = "";
-    api.initCsrfToken();
-  });
-  afterEach(() => {
-    document.head.innerHTML = "";
-    api.initCsrfToken();
-    vi.unstubAllGlobals();
-    vi.restoreAllMocks();
-  });
-
-  const file = () => new File(["name: mine\n"], "mine.yaml", { type: "text/yaml" });
-
-  // The browser has to set the multipart boundary itself, so this request must
-  // NOT carry the JSON content type every other call sends.
-  it("posts multipart form data and lets the browser set the content type", async () => {
-    fetchMock().mockReturnValue(ok({ id: "mine", name: "mine" }));
-
-    const result = await api.uploadCustomRecipe(file());
-    expect(result.id).toBe("mine");
-
-    const [url, init] = fetchMock().mock.calls[0] as [string, RequestInit];
-    expect(url).toBe("/api/custom-files/recipes/upload");
-    expect(init.method).toBe("POST");
-    expect(init.credentials).toBe("include");
-    expect(init.body).toBeInstanceOf(FormData);
-    expect((init.body as FormData).get("file")).toBeInstanceOf(File);
-    expect((init.headers as Record<string, string>)["Content-Type"]).toBeUndefined();
-  });
-
-  it("still carries the CSRF token", async () => {
-    document.head.innerHTML = '<meta name="csrf-token" content="tok-123">';
-    api.initCsrfToken();
-    fetchMock().mockReturnValue(ok({ id: "mine", name: "mine" }));
-
-    await api.uploadCustomRecipe(file());
-    const [, init] = fetchMock().mock.calls[0] as [string, RequestInit];
-    expect((init.headers as Record<string, string>)["X-CSRF-Token"]).toBe("tok-123");
-  });
-
-  it("sends the browser to /login on a 401, like every other call", async () => {
-    const original = window.location;
-    Object.defineProperty(window, "location", {
-      configurable: true,
-      writable: true,
-      value: { href: "" } as unknown as Location,
-    });
-    try {
-      fetchMock().mockReturnValue(Promise.resolve({ ok: false, status: 401 } as Response));
-      await expect(api.uploadCustomRecipe(file())).rejects.toThrow("Unauthorized");
-      expect(window.location.href).toBe("/login");
-    } finally {
-      Object.defineProperty(window, "location", {
-        configurable: true,
-        writable: true,
-        value: original,
-      });
-    }
-  });
-
-  it("reports the server's refusal rather than a bare failure", async () => {
-    fetchMock().mockReturnValue(
-      Promise.resolve({
-        ok: false,
-        status: 400,
-        text: () => Promise.resolve("not a recipe"),
-      } as Response),
-    );
-    await expect(api.uploadCustomRecipe(file())).rejects.toThrow("API 400: not a recipe");
-  });
-});
-
 /** The SSE mock setupTests installs, reachable as the constructed instance. */
 interface FakeEventSource {
   url: string;
@@ -1200,7 +1015,7 @@ describe("SSE streams", () => {
 
     const source = created[0];
     expect(source.url).toBe("/sse/logs/abc123");
-    expect(Object.keys(source._listeners).sort()).toEqual(["end", "error", "log", "status"]);
+    expect(Object.keys(source._listeners).sort()).toEqual(["end", "error", "gap", "log", "status"]);
 
     emit(source, "log", JSON.stringify({ text: "starting engine" }));
     emit(source, "status", JSON.stringify({ status: "running" }));
@@ -1245,25 +1060,14 @@ describe("SSE streams", () => {
     expect(seen).toEqual([]);
   });
 
-  it("subscribes the metrics stream to metrics and errors only", () => {
+  it("passes on that lines were skipped", () => {
     const seen: Array<[string, unknown]> = [];
-    const close = api.connectMetricsStream((event, data) => seen.push([event, data]));
+    api.connectLogStream("abc123", (event, data) => seen.push([event, data]));
 
-    const source = created[0];
-    expect(source.url).toBe("/sse/metrics");
-    expect(Object.keys(source._listeners).sort()).toEqual(["error", "metrics"]);
+    emit(created[0], "gap", "{}");
+    expect(seen).toEqual([["gap", {}]]);
 
-    emit(source, "metrics", JSON.stringify({ cpu: { usage_percent: 12 } }));
-    emit(source, "error", JSON.stringify({ message: "gone" }));
-    emit(source, "metrics", "}{");
-    emit(source, "error", "}{");
-
-    expect(seen).toEqual([
-      ["metrics", { cpu: { usage_percent: 12 } }],
-      ["error", { message: "gone" }],
-    ]);
-
-    close();
-    expect(source.readyState).toBe(2);
+    emit(created[0], "gap", JSON.stringify({ reason: "repeated" }));
+    expect(seen[1]).toEqual(["gap", { reason: "repeated" }]);
   });
 });

@@ -10,8 +10,8 @@
 
 use crate::catalogue::{Action, Env};
 use crate::proto::{self, helper_reply::Outcome, helper_request, Failure, KernelSnippetId};
-use crate::services::failed;
-use crate::tunings::run_bounded_env;
+use crate::services::{failed, partial};
+use crate::tunings::run_bounded_do_env;
 use std::fs;
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
@@ -163,7 +163,7 @@ impl Action for SetKernelCmdlineSnippet {
         }
         let ran = remaining(deadline)
             .map(|left| left.min(UPDATE_GRUB_TIMEOUT))
-            .and_then(|left| run_bounded_env(&env.update_grub, &[], left, &GRUB_ENV));
+            .and_then(|left| run_bounded_do_env(&env.update_grub, &[], left, &GRUB_ENV));
         if let Err(why) = ran {
             if !changed {
                 return Err(failed(format!("update-grub: {why}")));
@@ -173,8 +173,8 @@ impl Action for SetKernelCmdlineSnippet {
                     "update-grub failed: {why}; {} was put back as it was",
                     path.display()
                 ))),
-                Err(restore) => Err(failed(format!(
-                    "partial: update-grub failed: {why}; putting {} back failed: \
+                Err(restore) => Err(partial(format!(
+                    "update-grub failed: {why}; putting {} back failed: \
                      {restore}; ran: [{} {}]",
                     path.display(),
                     if req.enabled { "wrote" } else { "removed" },
@@ -381,6 +381,7 @@ mod tests {
             ..Env::default()
         };
         let failure = SetKernelCmdlineSnippet::run(&ask(true), &env).unwrap_err();
+        assert_eq!(failure.kind, FailureKind::Partial as i32);
         assert!(failure.detail.starts_with("partial:"), "{}", failure.detail);
     }
 

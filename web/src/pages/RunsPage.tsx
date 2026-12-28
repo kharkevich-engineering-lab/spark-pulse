@@ -1,18 +1,10 @@
 /** Runs: one list of everything this control plane has been asked to serve.
  *
  * It was three lists. Inference held the deployments with their logs; Cluster
- * held a second table of the live ones with their placement, on its own
- * fifteen-second poll; Benchmarking held a third that was really a fourth
- * thing — the measurements — behind a nav entry of its own and a launcher
- * whose first field asked the operator to type a deployment id by hand. Three
- * pages read the same endpoint, disagreed about what it said, and none of them
- * answered "what is serving, and is it fast".
- *
- * So: one page, three pills. **Live** is what is still going, **Finished** is
- * the history a stopped run becomes, and **Benchmarks** is the record of what
- * was measured — a tab rather than a destination, because a benchmark is
- * something you do to a run. `/benchmarking` still answers; it opens this page
- * on that tab.
+ * held a second table of the live ones with their placement; Benchmarking held
+ * a third. So: one page, two pills. **Live** is what is still going and
+ * **Finished** is the history a stopped run becomes. What was measured is the
+ * Benchmarks page (`/benchmarking`), where a result has a page of its own.
  *
  * The list is `RunsTable` on a wide screen and `RunRow`'s cards under it,
  * full width either way. A run opens on its own page, `/jobs/:id`
@@ -24,7 +16,8 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Navigate, useSearchParams } from "react-router-dom";
 import { useI18n } from "@/lib/i18n";
 import { useConfig } from "@/lib/config";
-import { fetchBenchmarks, stopDeployment, cancelScheduledDeploy } from "@/lib/api";
+import { latestMeasured } from "@/lib/benchmarks";
+import { fetchBenchmarks, removeDeployment, stopDeployment, cancelScheduledDeploy } from "@/lib/api";
 import { latestPullProgress } from "@/lib/operations";
 import { useQuery } from "@/hooks/useQuery";
 import { useDeployments, isLiveRun } from "@/hooks/useDeployments";
@@ -47,19 +40,13 @@ import { useMediaQuery } from "@/hooks/useMediaQuery";
 import WaitingRunRow from "@/components/WaitingRunRow";
 import { useWaitingDeploys } from "@/hooks/useWaitingDeploys";
 import BenchmarkLauncher from "@/components/BenchmarkLauncher";
-import BenchmarksPanel from "@/components/BenchmarksPanel";
 import { Rocket, Terminal } from "lucide-react";
 import { openCommandPalette } from "@/components/CommandPalette";
 import type { BenchmarkResult, Deployment } from "@/lib/types";
 
-export type RunTab = "live" | "finished" | "benchmarks";
+export type RunTab = "live" | "finished";
 
-export interface RunsPageProps {
-  /** Which pill `/benchmarking` deep-links to. */
-  initialTab?: RunTab;
-}
-
-export default function RunsPage({ initialTab }: RunsPageProps = {}) {
+export default function RunsPage() {
   const { t } = useI18n();
   const { config } = useConfig();
   const benchmarkingEnabled = config?.benchmarking_enabled ?? false;
@@ -73,12 +60,7 @@ export default function RunsPage({ initialTab }: RunsPageProps = {}) {
       benchmarkingEnabled ? fetchBenchmarks(signal) : Promise.resolve([]),
     [benchmarkingEnabled],
   );
-  const {
-    data: benchmarks,
-    loading: benchmarksLoading,
-    error: benchmarksError,
-    refetch: refetchBenchmarks,
-  } = useQuery(readBenchmarks);
+  const { data: benchmarks, refetch: refetchBenchmarks } = useQuery(readBenchmarks);
 
   // While a benchmark runs, read again until it settles: the row says
   // "measuring…" and then the result, or why it failed, without a reload.
@@ -123,10 +105,9 @@ export default function RunsPage({ initialTab }: RunsPageProps = {}) {
   /** The operator's choice, once they make one. Until then the page opens on
    *  whichever pill has something in it — landing on an empty Live tab while
    *  a history sits behind Finished is a page that looks broken. */
-  const [chosenTab, setChosenTab] = useState<RunTab | null>(initialTab ?? null);
-  let tab: RunTab =
+  const [chosenTab, setChosenTab] = useState<RunTab | null>(null);
+  const tab: RunTab =
     chosenTab ?? (live.length === 0 && waitingCount === 0 && finished.length > 0 ? "finished" : "live");
-  if (tab === "benchmarks" && !benchmarkingEnabled) tab = "live";
 
   const [teardownTarget, setTeardownTarget] = useState<Deployment | null>(null);
   const [alertModal, setAlertModal] = useState<{ title: string; message: string } | null>(null);
@@ -136,9 +117,10 @@ export default function RunsPage({ initialTab }: RunsPageProps = {}) {
   const [searchParams] = useSearchParams();
   const linkedRun = searchParams.get("run");
 
-  const doTeardown = async (id: string) => {
+  const doTeardown = async (run: Deployment) => {
     try {
-      await stopDeployment(id);
+      // A finished run is a record being cleared; anything else is a stop.
+      await (teardownKind(run) === "remove" ? removeDeployment(run.id) : stopDeployment(run.id));
       refetch();
     } catch (e) {
       setAlertModal({
@@ -178,9 +160,6 @@ export default function RunsPage({ initialTab }: RunsPageProps = {}) {
   const tabs = [
     { id: "live", label: t("runs.tabLive"), count: live.length + waitingCount },
     { id: "finished", label: t("runs.tabFinished"), count: finished.length },
-    ...(benchmarkingEnabled
-      ? [{ id: "benchmarks", label: t("runs.tabBenchmarks"), count: benchmarks?.length }]
-      : []),
   ];
 
   const nothingAtAll =
@@ -220,9 +199,7 @@ export default function RunsPage({ initialTab }: RunsPageProps = {}) {
 
       {/* Search, then the filters — the order every list page uses. */}
       <Toolbar>
-        {tab !== "benchmarks" && (
-          <SearchInput value={query} onChange={setQuery} label={t("runs.search")} clearLabel={t("common.clear")} />
-        )}
+        <SearchInput value={query} onChange={setQuery} label={t("runs.search")} clearLabel={t("common.clear")} />
         <Tabs
           label={t("runs.heading")}
           value={tab}
@@ -236,14 +213,7 @@ export default function RunsPage({ initialTab }: RunsPageProps = {}) {
       )}
       <ErrorLine>{error}</ErrorLine>
 
-      {tab === "benchmarks" ? (
-        <BenchmarksPanel
-          benchmarks={benchmarks}
-          loading={benchmarksLoading}
-          error={benchmarksError}
-          refetch={refetchBenchmarks}
-        />
-      ) : nothingAtAll ? (
+      {nothingAtAll ? (
         <EmptyState icon={Terminal} hint={t("runs.emptyHint")}>
           {t("runs.empty")}
         </EmptyState>
@@ -277,7 +247,7 @@ export default function RunsPage({ initialTab }: RunsPageProps = {}) {
           <ConfirmModal
             open
             onClose={() => setTeardownTarget(null)}
-            onConfirm={() => { doTeardown(teardownTarget.id); setTeardownTarget(null); }}
+            onConfirm={() => { void doTeardown(teardownTarget); setTeardownTarget(null); }}
             title={t(`runs.${kind}Title`)}
             message={t(`runs.${kind}Body`, { name: teardownTarget.name })}
             confirmLabel={t(`runs.${kind}`)}
@@ -300,10 +270,11 @@ export default function RunsPage({ initialTab }: RunsPageProps = {}) {
           run={benchmarkTarget}
           enabled={benchmarkingEnabled}
           tool={config?.benchmarking_tool}
+          previous={latestMeasured(benchmarks, benchmarkTarget.recipe_id)}
           onClose={() => setBenchmarkTarget(null)}
           onStarted={() => {
             setBenchmarkTarget(null);
-            refetchBenchmarks();
+            void refetchBenchmarks();
           }}
         />
       )}

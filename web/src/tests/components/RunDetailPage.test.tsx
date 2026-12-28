@@ -11,7 +11,8 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import RunsPage from "@/pages/RunsPage";
 import RunDetailPage from "@/pages/RunDetailPage";
-import type { BenchmarkResult, Deployment, EngineMetricsWindow } from "@/lib/types";
+import { benchmark, measuring } from "@/tests/benchmarkFixtures";
+import type { Deployment, EngineMetricsWindow } from "@/lib/types";
 
 vi.mock("@/lib/api", () => ({
   // Inert by default: only the tests that care about rank state stub it.
@@ -26,6 +27,7 @@ vi.mock("@/lib/api", () => ({
     Promise.resolve({ resource: "", events: [], total: 0, limit: 200 }),
   ),
   stopDeployment: vi.fn(),
+  removeDeployment: vi.fn(),
   connectLogStream: vi.fn(() => () => {}),
   runBenchmark: vi.fn(),
   fetchBenchmarks: vi.fn(() => Promise.resolve([])),
@@ -41,8 +43,9 @@ vi.mock("@/lib/api", () => ({
 /** The feature flag, readable by the tests that turn it off. */
 const appConfig = vi.hoisted(
   () =>
-    ({ benchmarking_enabled: true }) as {
+    ({ benchmarking_enabled: true, playground_enabled: false }) as {
       benchmarking_enabled: boolean;
+      playground_enabled: boolean;
       benchmarking_tool?: { available: boolean; reason: string; install: string };
     },
 );
@@ -58,6 +61,7 @@ import {
   fetchDeployments,
   fetchEngineMetrics,
   runBenchmark,
+  removeDeployment,
   stopDeployment,
 } from "@/lib/api";
 
@@ -80,22 +84,6 @@ function deployment(over: Partial<Deployment> = {}): Deployment {
   };
 }
 
-function benchmark(over: Partial<BenchmarkResult> = {}): BenchmarkResult {
-  return {
-    benchmark_id: "b1",
-    deployment_id: "solo",
-    recipe_id: "qwen3-8b",
-    recipe_name: "Qwen3 8B",
-    baseline_id: null,
-    status: "completed",
-    started_at: "2026-01-02T00:00:00+00:00",
-    completed_at: "2026-01-02T00:01:00+00:00",
-    params: {},
-    results: { throughput: 45.2, latency_ms: 12.3 },
-    ...over,
-  };
-}
-
 const SOLO = deployment();
 const GANG = deployment({
   id: "gang",
@@ -113,6 +101,7 @@ function show(path = "/jobs") {
       <Routes>
         <Route path="/jobs" element={<RunsPage />} />
         <Route path="/jobs/:id" element={<RunDetailPage />} />
+        <Route path="/playground" element={<p>playground page</p>} />
       </Routes>
     </MemoryRouter>,
   );
@@ -130,6 +119,7 @@ async function expand(name: string, tab?: "Logs" | "Events") {
 
 beforeEach(() => {
   appConfig.benchmarking_enabled = true;
+  appConfig.playground_enabled = false;
   appConfig.benchmarking_tool = undefined;
 });
 
@@ -244,6 +234,38 @@ describe("RunDetailPage overview and logs", () => {
     await user.click(screen.getByRole("link", { name: "Runs" }));
     expect(close).toHaveBeenCalled();
     expect(screen.queryByText("Streaming")).toBeNull();
+  });
+
+  it("marks where lines were skipped when the server says more was written than it could read", async () => {
+    let push: ((event: string, data: unknown) => void) | undefined;
+    vi.mocked(connectLogStream).mockImplementation((_id, onMessage) => {
+      push = onMessage;
+      return () => {};
+    });
+    show();
+    await expand("native job", "Logs");
+
+    act(() => push!("log", { text: "before" }));
+    act(() => push!("gap", {}));
+    act(() => push!("log", { text: "after" }));
+
+    expect(await screen.findByText(/Some lines were not read/)).toBeInTheDocument();
+  });
+
+  it("says a window of repeating lines may hide new ones, in its own words", async () => {
+    let push: ((event: string, data: unknown) => void) | undefined;
+    vi.mocked(connectLogStream).mockImplementation((_id, onMessage) => {
+      push = onMessage;
+      return () => {};
+    });
+    show();
+    await expand("native job", "Logs");
+
+    act(() => push!("log", { text: "tick" }));
+    act(() => push!("gap", { reason: "repeated" }));
+
+    expect(await screen.findByText(/new ones may be hidden/)).toBeInTheDocument();
+    expect(screen.queryByText(/Some lines were not read/)).toBeNull();
   });
 
   /** A stream in a background tab holds one of the browser's six connections
@@ -695,6 +717,16 @@ describe("RunDetailPage events", () => {
     expect(within(first).getByText("2 events")).toBeInTheDocument();
   });
 
+  it("shows what the launch noted, so a warning stored with the run is not lost", async () => {
+    vi.mocked(fetchDeployments).mockResolvedValue([
+      deployment({ id: "w1", name: "warned job", warnings: ["could not create /data/hf on node-b; docker will create it as root"] }),
+    ]);
+    show();
+    await expand("warned job");
+
+    expect(await screen.findByTestId("run-warnings")).toHaveTextContent("could not create /data/hf on node-b");
+  });
+
   it("keeps the live frames when the history cannot be read", async () => {
     vi.mocked(fetchDeploymentEvents).mockRejectedValue(new Error("nope"));
 
@@ -999,13 +1031,14 @@ describe("RunDetailPage engine metrics", () => {
     expect(screen.queryByText("Queue depth")).toBeNull();
   });
 
-  it("stops saying it is reading when the read fails, and invents nothing", async () => {
+  it("stops saying it is reading when the read fails, says why, and does not call it 'no metrics yet'", async () => {
     vi.mocked(fetchEngineMetrics).mockRejectedValue(new Error("network"));
     show();
 
     await expand("metrics job");
 
-    expect(await screen.findByText("No engine metrics yet.")).toBeInTheDocument();
+    expect(await screen.findByText("Could not read the engine's metrics: network")).toBeInTheDocument();
+    expect(screen.queryByText("No engine metrics yet.")).toBeNull();
     expect(screen.queryByText("Queue depth")).toBeNull();
   });
 
@@ -1048,7 +1081,7 @@ describe("RunDetailPage header and tabs", () => {
     expect(within(page).getByRole("heading", { level: 1, name: "solo job" })).toBeInTheDocument();
     expect(within(page).getByRole("tab", { name: "Overview" })).toHaveAttribute("aria-selected", "true");
     expect(await within(page).findByText("45.2 tok/s")).toBeInTheDocument();
-    expect(within(page).getByText("12.3 ms")).toBeInTheDocument();
+    expect(within(page).getByText("0.4 s")).toBeInTheDocument();
     expect(within(page).getByTestId("run-endpoint")).toHaveTextContent(":9000/v1");
   });
 
@@ -1056,6 +1089,20 @@ describe("RunDetailPage header and tabs", () => {
     show("/jobs/gang");
     const page = await screen.findByTestId("run-detail-gang");
     expect(page).toHaveTextContent("tp 2 · 10.0.0.10 + 10.0.0.11");
+  });
+
+  it("offers Try it in the header only while the playground is on", async () => {
+    show("/jobs/solo");
+    const page = await screen.findByTestId("run-detail-solo");
+    expect(within(page).queryByRole("button", { name: "Try it" })).toBeNull();
+  });
+
+  it("opens the playground on this run from Try it", async () => {
+    appConfig.playground_enabled = true;
+    show("/jobs/solo");
+    const page = await screen.findByTestId("run-detail-solo");
+    await userEvent.click(within(page).getByRole("button", { name: "Try it" }));
+    expect(await screen.findByText("playground page")).toBeInTheDocument();
   });
 
   it("opens the tab a link names", async () => {
@@ -1106,14 +1153,15 @@ describe("RunDetailPage header and tabs", () => {
 
   it("goes back to the list once a finished run is removed", async () => {
     const user = userEvent.setup();
-    vi.mocked(stopDeployment).mockResolvedValue(undefined as never);
+    vi.mocked(removeDeployment).mockResolvedValue(undefined as never);
     show("/jobs/done");
     const page = await screen.findByTestId("run-detail-done");
 
     await user.click(within(page).getByRole("button", { name: "Remove" }));
     await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Remove" }));
 
-    await waitFor(() => expect(stopDeployment).toHaveBeenCalledWith("done"));
+    await waitFor(() => expect(removeDeployment).toHaveBeenCalledWith("done"));
+    expect(stopDeployment).not.toHaveBeenCalled();
     expect(await screen.findByRole("tab", { name: /^Finished/ })).toBeInTheDocument();
   });
 
@@ -1148,7 +1196,7 @@ describe("RunDetailPage header and tabs", () => {
   });
 
   it("says the benchmark is measuring while it runs", async () => {
-    vi.mocked(fetchBenchmarks).mockResolvedValue([benchmark({ status: "running", results: null })]);
+    vi.mocked(fetchBenchmarks).mockResolvedValue([measuring()]);
     show("/jobs/solo");
     const page = await screen.findByTestId("run-detail-solo");
     expect(await within(page).findByText("measuring…")).toBeInTheDocument();

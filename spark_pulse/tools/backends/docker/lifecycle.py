@@ -59,12 +59,17 @@ import threading
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
+from contextlib import contextmanager
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable
+from types import SimpleNamespace
+from typing import Any, Callable, Iterator
 
+from spark_pulse.agent.errors import agent_too_old
 from spark_pulse import tools
 from spark_pulse.config import config
+from spark_pulse.tools import run_state
 from spark_pulse.tools.backends.docker import (
     compaction,
     images,
@@ -117,19 +122,10 @@ def _resolve_mod_dir(mod: str) -> Path:
     ``custom-`` prefix the listing shows; all three resolve to the same place,
     because that prefix is all the removed checkout symlinks ever added.
     """
-    candidates: list[Path] = []
-    name = mod.removeprefix("mods/")
-    custom_root = tools.custom_files.custom_mods_dir()
-    candidates.append(custom_root / name)
-    prefix = tools.custom_files.CUSTOM_PREFIX
-    if name.startswith(prefix):
-        candidates.append(custom_root / name.removeprefix(prefix))
-    for candidate in candidates:
-        if (candidate / "run.sh").is_file():
-            return candidate
-    raise NativeRuntimeError(
-        f"mod '{mod}' has no run.sh; looked in " + ", ".join(str(c) for c in candidates)
-    )
+    try:
+        return tools.launch_script.resolve_mod_dir(mod)
+    except FileNotFoundError as exc:
+        raise NativeRuntimeError(str(exc)) from exc
 
 
 def _apply_mods(
@@ -257,7 +253,7 @@ def probe_serve_process(
         raise  # a deposed leader stops here; nothing below is its to settle
     except Exception as exc:
         logger.debug("could not probe the serve process in %s: %s", name, exc)
-        if "carries no op" in str(exc):
+        if agent_too_old(exc):
             return None, (
                 "the node's agent is too old to read a run's process table "
                 "(it does not know ProbeServeProcess): update the agent"
@@ -798,7 +794,10 @@ def _wait_ready(
                 logger.debug("could not check rank %s: %s", rank_plan.rank, exc)
                 continue
             reported = status.get("status")
-            if reported == "unknown" or (reported == "created" and plan_obj.artifact):
+            if reported == "unknown" or (
+                reported == "created"
+                and (plan_obj.artifact or getattr(plan_obj, "artifact_unknown", False))
+            ):
                 # The node did not say, or launchd answered before the engine
                 # runs. Neither is an exit; the deadline decides. A container
                 # was started before this, so one still "created" has failed.
@@ -810,7 +809,14 @@ def _wait_ready(
                         _container_exit_message(docker, rank_plan, status),
                     )
                 )
-            if serve_process_alive(docker, name, rank_plan.command) is False:
+            patterns = getattr(rank_plan, "serve_patterns", None)
+            if patterns is None:
+                alive = serve_process_alive(docker, name, rank_plan.command)
+            elif patterns:
+                alive = serve_process_alive(docker, name, rank_plan.command, patterns)
+            else:
+                alive = None  # a record that predates the patterns: no way to ask
+            if alive is False:
                 raise NativeRuntimeError(
                     state._with_host_cause(
                         plan_obj.deployment_id,
@@ -858,7 +864,9 @@ def _confirm_gone(
     interval = state.CONFIRM_GONE_INTERVAL if interval is None else interval
     deadline = time.monotonic() + timeout
     while True:
-        if _is_confirmed_gone(docker.get_container_status(name)):
+        with tools.node_service.confirming_reads():
+            seen = docker.get_container_status(name)
+        if _is_confirmed_gone(seen):
             return True
         if time.monotonic() >= deadline:
             return False
@@ -1022,9 +1030,19 @@ def _fail_launched_gang(
     down.
     """
     entries = [state._rank_record(r) for r in plan_obj.rank_plans]
+    return _fail_entries(services, plan_obj.deployment_id, entries, message)
+
+
+def _fail_entries(
+    services: Callable[[str], Any],
+    deployment_id: str,
+    entries: list[dict[str, Any]],
+    message: Any,
+) -> dict[str, Any] | None:
+    """:func:`_fail_launched_gang` for ranks given as the record holds them."""
     orphans = _teardown_entries(services, entries)
     return state._record_error(
-        plan_obj.deployment_id,
+        deployment_id,
         message,
         orphans=orphans,
         final_logs={
@@ -1033,6 +1051,33 @@ def _fail_launched_gang(
             if e.get("final_logs")
         },
     )
+
+
+def _confirming_status(docker: Any, name: str) -> dict[str, Any]:
+    """A container's status, read to *decide* something (gone, or not).
+
+    The answer is acted on, so a node that is slow to give it is given longer
+    than a display read is (``node_service.CONFIRM_PROBE_TIMEOUT``).
+    """
+    with tools.node_service.confirming_reads():
+        return docker.get_container_status(name)
+
+
+def _rank_confirmed_gone(services: Callable[[str], Any], entry: dict[str, Any]) -> bool:
+    """Whether the node said this rank's container does not exist.
+
+    A node that cannot be asked has not said so: the rank is not gone.
+    """
+    try:
+        status = _confirming_status(
+            services(str(entry.get("node") or "")),
+            str(entry.get("container_name") or ""),
+        )
+    except NotLeader:
+        raise
+    except Exception:  # noqa: BLE001 — not answering is not an answer
+        return False
+    return _is_confirmed_gone(status)
 
 
 def _teardown_entries(
@@ -1267,6 +1312,7 @@ def start(
     initial_status: str = "starting",
     services: Callable[[str], Any] | None = None,
     copies: list[replication.Copy] | None = None,
+    handover: "WatchHandover | None" = None,
 ) -> dict[str, Any]:
     """Run the plan, one rank at a time: workers first, rank zero last.
 
@@ -1342,6 +1388,17 @@ def start(
         # its initial status with nothing working on it.
         logger.exception("could not reap earlier generations of %s", dep_id)
         return _fail(f"could not reach the nodes for {dep_id}: {exc}")
+
+    # The files can change between the plan and now: what is about to be
+    # copied into every rank is checked once, here, before anything is pulled.
+    rechecked = tools.launch_script.check_mods(
+        plan_obj.mods, network_policy=config.mod_network_policy
+    )
+    if rechecked.errors:
+        return _fail("; ".join(rechecked.errors))
+    for note in rechecked.warnings:
+        if note not in warnings:
+            warnings.append(note)
 
     try:
         for address in images._pull_targets(plan_obj):
@@ -1514,18 +1571,41 @@ def start(
         # rather than this method releasing the lock, a stop tearing down and
         # marking stopped, and then these writes resurrecting it to "running"
         # over a gang that no longer exists.
-        started = state._now()
-        launched = state._update_record(
-            dep_id, status="starting", started_at=started, warnings=warnings
-        )
-        state.publish_event(
-            EventType.DEPLOYMENT_SERVING,
-            dep_id,
-            f"launch script running in {spec.name}",
-            {"command": plan_obj.launch_command},
-        )
+        #
+        # The wait is claimed before `started_at` is written, because that
+        # write is what makes the run look abandoned to a recovery pass: one
+        # that reads the record between this write and the watcher's own
+        # claim would start a second waiter, and two waiters write `running`
+        # twice and narrow once or not at all. The claim is handed to whoever
+        # waits (this method, or the caller's `_watch_ready`).
+        timeout = ready_timeout or config.deploy_ready_timeout_seconds
+        claimed = _claim_watch(dep_id)
+        try:
+            started = state._now()
+            launched = state._update_record(
+                dep_id,
+                status="starting",
+                started_at=started,
+                warnings=warnings,
+                resume=_resume_data(plan_obj, timeout),
+            )
+            state.publish_event(
+                EventType.DEPLOYMENT_SERVING,
+                dep_id,
+                f"launch script running in {spec.name}",
+                {"command": plan_obj.launch_command},
+            )
+        except BaseException:
+            _release_watch(dep_id, claimed)
+            raise
 
         if not wait:
+            # The claim goes to whoever the caller says will wait; a caller
+            # that says nobody will has nothing to hold it for.
+            if handover is not None:
+                handover.claim = claimed
+            else:
+                _release_watch(dep_id, claimed)
             # Still "starting". The script has been exec'd and nothing has
             # answered yet, and writing "running" here is what made the list
             # say running while the detail said starting — over a container
@@ -1537,9 +1617,9 @@ def start(
     # deployment. Each terminal write then re-checks teardown under the lock: a
     # stop that settled the record while we waited keeps its verdict, because a
     # readiness result reported after a deliberate stop reads as a crash.
-    timeout = ready_timeout or config.deploy_ready_timeout_seconds
     try:
-        _wait_ready(services, plan_obj, timeout)
+        with _watching_run(dep_id, claimed):
+            _wait_ready(services, plan_obj, timeout)
     except NativeRuntimeError as exc:
         with _lifecycle_lock(dep_id):
             if _is_torn_down(dep_id):
@@ -1566,6 +1646,305 @@ def start(
     return ready or record
 
 
+# ── Watching a launched run until it is ready ───────────────────────────────
+
+#: Runs a thread of this process is waiting on right now (one entry per run).
+#: A run that launched and is not ready belongs to whoever waits for it, and a
+#: record cannot say who: this is how a recovery pass tells a run its own
+#: process is already watching from one whose watcher died with the process (or
+#: with the lease) that started it.
+_watching: dict[str, object] = {}
+_watching_lock = threading.Lock()
+
+
+@dataclass
+class WatchHandover:
+    """Where :func:`start` leaves the claim it made, for the caller to use.
+
+    The claim is a token that only its owner can hand on or release, so a
+    caller that was given none (a start that was cancelled before it launched)
+    cannot take over, or release, the claim of somebody else.
+    """
+
+    claim: object | None = None
+
+    def release(self) -> None:
+        """Give up a claim that was not passed on. Safe to call again."""
+        claim, self.claim = self.claim, None
+        _release_watch_claim(claim)
+
+
+def _claim_watch(deployment_id: str) -> object | None:
+    """Take the wait on a run: a token for it, or ``None`` when it is taken."""
+    with _watching_lock:
+        if deployment_id in _watching:
+            return None
+        token = object()
+        _watching[deployment_id] = token
+        return token
+
+
+def _release_watch(deployment_id: str, token: object | None) -> None:
+    """Release the claim ``token`` stands for; any other claim is left alone."""
+    if token is None:
+        return
+    with _watching_lock:
+        if _watching.get(deployment_id) is token:
+            del _watching[deployment_id]
+
+
+def _release_watch_claim(token: object | None) -> None:
+    if token is None:
+        return
+    with _watching_lock:
+        for key, held in list(_watching.items()):
+            if held is token:
+                del _watching[key]
+
+
+@contextmanager
+def _watching_run(deployment_id: str, claim: object | None = None) -> Iterator[bool]:
+    """Wait on a run as its owner; ``False`` when somebody else is waiting.
+
+    ``claim`` is the token :func:`start` or :func:`resume_watchers` made for
+    this caller. It is used only if it is still the one held for the run;
+    without one, or with a stale one, the claim is made as usual and refused
+    when the run is claimed.
+    """
+    with _watching_lock:
+        if claim is not None and _watching.get(deployment_id) is claim:
+            token: object | None = claim
+        elif deployment_id not in _watching:
+            token = object()
+            _watching[deployment_id] = token
+        else:
+            token = None
+    try:
+        yield token is not None
+    finally:
+        _release_watch(deployment_id, token)
+
+
+def _resume_data(plan_obj: Any, timeout: Any) -> dict[str, Any]:
+    """What a wait resumed from the record needs and the record does not hold.
+
+    The artifact says a rank on a Mac is a launchd job whose ``created`` is
+    not an exit; ``keep_after_start`` is what narrowing does after the wait;
+    the timeout is the one this run was started with.
+    """
+    return {
+        "artifact": plan_obj.artifact or None,
+        "keep_after_start": list(getattr(plan_obj, "keep_after_start", None) or []),
+        "ready_timeout": int(timeout or config.deploy_ready_timeout_seconds),
+    }
+
+
+def _watch_ready(
+    services: Callable[[str], Any],
+    plan_obj: Any,
+    timeout: float | None = None,
+    entries: list[dict[str, Any]] | None = None,
+    claim: object | None = None,
+) -> None:
+    """Wait for a launched run's engine and write what was observed.
+
+    The one waiter of a run that was launched with ``wait=False``. ``entries``
+    is given for a wait *resumed* from the record (:func:`resume_watchers`):
+    the ranks as the record holds them, which is what a failed wait tears down
+    when the plan that launched them is gone.
+    """
+    dep_id = plan_obj.deployment_id
+    with _watching_run(dep_id, claim) as mine:
+        if not mine:
+            return
+        try:
+            _wait_ready(
+                services,
+                plan_obj,
+                int(timeout or config.deploy_ready_timeout_seconds),
+            )
+        except NotLeader as exc:
+            # Not the leader any more: whoever is owns this record now.
+            logger.warning("the watcher of %s stops: %s", dep_id, exc)
+            return
+        except NativeRuntimeError as exc:
+            # A stop or delete may have settled this record while we waited. A
+            # readiness timeout after a deliberate teardown is not a crash, and
+            # writing "error" over "stopped" — or resurrecting a deleted record
+            # — would report one. Leave the teardown's verdict standing.
+            with _lifecycle_lock(dep_id):
+                if _is_torn_down(dep_id):
+                    return
+                if entries is None:
+                    _fail_launched_gang(services, plan_obj, exc)
+                else:
+                    _fail_entries(services, dep_id, entries, exc)
+            return
+        # Readiness is observed here, so it is written here: this thread owns
+        # the record from the launch to the first answer, and until it wrote
+        # one the row said "running" from the moment the script was exec'd.
+        with _lifecycle_lock(dep_id):
+            if _is_torn_down(dep_id):
+                return
+            ready = state._update_record(
+                dep_id, status="running", ready_at=state._now(), error_message=None
+            )
+            state.publish_event(
+                EventType.DEPLOYMENT_READY,
+                dep_id,
+                f"{plan_obj.recipe_id} is serving on port {plan_obj.port}",
+                {"port": plan_obj.port},
+            )
+    _after_ready(plan_obj, ready)
+
+
+@dataclass
+class _ResumedRank:
+    """What a wait needs of one rank, read from the record instead of a plan."""
+
+    rank: int
+    node: str
+    container: Any
+    command: str = ""
+    serve_patterns: list[str] = field(default_factory=list)
+    is_head: bool = False
+
+
+@dataclass
+class _ResumedPlan:
+    """What a readiness wait needs of a run, read from its record.
+
+    The plan that launched the run lived in the process that died. What is
+    left is the record, and it holds every field a wait reads.
+    """
+
+    deployment_id: str
+    recipe_id: str
+    port: Any
+    readiness_url: str
+    served_model: str
+    rank_plans: list[_ResumedRank]
+    artifact: dict[str, Any] | None = None
+    #: The record predates ``resume``: whether a rank is a Mac's job is not
+    #: known, and its ``created`` is then never read as an exit.
+    artifact_unknown: bool = False
+    model: str = ""
+    keep_after_start: list[str] = field(default_factory=list)
+    rpc_port: Any = None
+
+    @property
+    def head(self) -> _ResumedRank:
+        return self.rank_plans[0]
+
+
+def _resumed_plan(record: dict[str, Any]) -> tuple[_ResumedPlan, list[dict[str, Any]]]:
+    entries = sorted(state.rank_entries(record), key=lambda e: int(e.get("rank", 0)))
+    ranks = [
+        _ResumedRank(
+            rank=int(e.get("rank", 0)),
+            node=str(e.get("node") or ""),
+            container=SimpleNamespace(name=str(e.get("container_name") or "")),
+            serve_patterns=[str(p) for p in e.get("serve_patterns") or [] if p],
+            is_head=bool(e.get("is_head")),
+        )
+        for e in entries
+    ]
+    port = record.get("port")
+    resume = record.get("resume")
+    if isinstance(resume, dict):
+        artifact = resume.get("artifact") or None
+        unknown = False
+        keep = [str(p) for p in resume.get("keep_after_start") or []]
+    else:
+        # A record written before this was kept. Whether its ranks are jobs on
+        # a Mac is not known, and "created" is an exit only on a rank that is
+        # not one: the marker makes the wait read it as "not yet" and leaves
+        # the deadline to decide, which is the safe answer for either.
+        artifact = None
+        unknown = True
+        keep = []
+    plan = _ResumedPlan(
+        deployment_id=str(record.get("id") or ""),
+        recipe_id=str(record.get("recipe_id") or ""),
+        port=port,
+        readiness_url=str(
+            record.get("readiness_url") or f"http://127.0.0.1:{port}/v1/models"
+        ),
+        served_model=str(record.get("served_model") or ""),
+        rank_plans=ranks,
+        artifact=artifact,
+        artifact_unknown=unknown,
+        model=str(record.get("model") or ""),
+        keep_after_start=keep,
+        rpc_port=record.get("rpc_port"),
+    )
+    return plan, entries
+
+
+def _resumable(record: dict[str, Any]) -> bool:
+    """A run that launched, was never seen ready, and nothing is changing."""
+    return (
+        record.get("runtime") == state.RUNTIME_NAME
+        and str(record.get("status")) == "starting"
+        and bool(record.get("started_at"))
+        and not record.get("ready_at")
+        and not record.get("sync_intent")
+        and record.get("sync") not in ("in_progress", "deleting")
+    )
+
+
+def resume_watchers(
+    records: list[dict[str, Any]], services: Callable[[str], Any] | None = None
+) -> int:
+    """Resume the readiness wait of every launched run nobody is waiting on.
+
+    The wait lives on a thread of the process that launched the run. A restart
+    ends it, and so does losing the lease while the engine loads; the record
+    then says ``starting`` for ever, the liveness pass looks only at ``running``
+    runs, and the run is never judged. This starts a new wait from the record:
+    for the run's whole readiness timeout, counted from now (the downtime is
+    not the engine's), with the artifact and narrowing it was started with
+    read back from the record. Only the leader
+    does it, and returns how many waits it started.
+    """
+    from spark_pulse.tools import leadership
+
+    if not leadership.is_leader():
+        return 0
+    started = 0
+    for record in records:
+        if not _resumable(record):
+            continue
+        dep_id = str(record.get("id") or "")
+        claim = _claim_watch(dep_id)
+        if claim is None:
+            continue  # somebody is waiting on it: its launcher or an earlier pass
+        resume = record.get("resume")
+        # A full wait, counted from now. The time the control plane was down
+        # is not time the engine spent failing to load, and a run that took
+        # ten minutes of its fifteen before the restart still needs the rest
+        # of its load, not a minute of it.
+        remaining = float(
+            (resume.get("ready_timeout") if isinstance(resume, dict) else None)
+            or config.deploy_ready_timeout_seconds
+        )
+        try:
+            plan, entries = _resumed_plan(record)
+            threading.Thread(
+                target=_watch_ready,
+                args=(services or state.rank_services(), plan, remaining, entries),
+                kwargs={"claim": claim},
+                name=f"native-ready-{dep_id}",
+                daemon=True,
+            ).start()
+        except BaseException:
+            _release_watch(dep_id, claim)
+            raise
+        started += 1
+        logger.info("resumed the readiness wait of %s", dep_id)
+    return started
+
+
 def _after_ready(plan_obj: state.DeployPlan, ready: dict[str, Any] | None) -> None:
     """What follows the write of ``ready_at``, from both places it is written.
 
@@ -1590,6 +1969,7 @@ def create_deployment(
     model: str | None = None,
     extra_args: list[str] | None = None,
     allow_missing_model: bool = False,
+    skip_memory_fit: bool = False,
     wait: bool = False,
 ) -> dict[str, Any]:
     """Plan and start in one call — the shape the deployments router wants.
@@ -1623,7 +2003,12 @@ def create_deployment(
         solo=not nodes,
         name=name,
         allow_missing_model=allow_missing_model,
+        skip_memory_fit=skip_memory_fit,
     )
+    if plan_obj.mod_errors:
+        # Nothing has been pulled or written: a create is refused, and a run
+        # that is already up is not touched (nothing re-plans it).
+        raise NativeRuntimeError("; ".join(plan_obj.mod_errors))
 
     def _copies() -> list[replication.Copy]:
         copies, unasked = replication.needed(plan_obj)
@@ -1649,40 +2034,11 @@ def create_deployment(
 
     services = state.rank_services()
 
-    def _watch() -> None:
-        dep_id = plan_obj.deployment_id
-        try:
-            _wait_ready(services, plan_obj, config.deploy_ready_timeout_seconds)
-        except NotLeader as exc:
-            # Not the leader any more: whoever is owns this record now.
-            logger.warning("the watcher of %s stops: %s", dep_id, exc)
-            return
-        except NativeRuntimeError as exc:
-            # A stop or delete may have settled this record while we waited. A
-            # readiness timeout after a deliberate teardown is not a crash, and
-            # writing "error" over "stopped" — or resurrecting a deleted record
-            # — would report one. Leave the teardown's verdict standing.
-            with _lifecycle_lock(dep_id):
-                if _is_torn_down(dep_id):
-                    return
-                _fail_launched_gang(services, plan_obj, exc)
-            return
-        # Readiness is observed here, so it is written here: this thread owns
-        # the record from the launch to the first answer, and until it wrote
-        # one the row said "running" from the moment the script was exec'd.
-        with _lifecycle_lock(dep_id):
-            if _is_torn_down(dep_id):
-                return
-            ready = state._update_record(
-                dep_id, status="running", ready_at=state._now(), error_message=None
-            )
-            state.publish_event(
-                EventType.DEPLOYMENT_READY,
-                dep_id,
-                f"{plan_obj.recipe_id} is serving on port {plan_obj.port}",
-                {"port": plan_obj.port},
-            )
-        _after_ready(plan_obj, ready)
+    def _watch(handover: WatchHandover) -> None:
+        # `start` claimed the wait before it wrote `started_at`; this takes the
+        # claim it left, and `_watch_ready` ends it.
+        claim, handover.claim = handover.claim, None
+        _watch_ready(services, plan_obj, claim=claim)
 
     if (
         copies is None
@@ -1694,6 +2050,7 @@ def create_deployment(
 
         def _pull_then_start() -> None:
             dep_id = plan_obj.deployment_id
+            handover = WatchHandover()
             try:
                 lacking = copies if copies is not None else asked.result()
                 if _teardown_requested(dep_id):
@@ -1706,11 +2063,14 @@ def create_deployment(
                     wait=False,
                     initial_status="pulling",
                     copies=lacking,
+                    handover=handover,
                 )
             except NotLeader as exc:
+                handover.release()
                 logger.warning("the background start of %s stops: %s", dep_id, exc)
                 return
             except BaseException as exc:  # noqa: BLE001 — the record outlives us
+                handover.release()
                 # This thread is the only thing that will ever move this record
                 # out of "pulling". If it dies here the record stays there with
                 # no pull behind it and nothing to notice, which is how a
@@ -1721,9 +2081,13 @@ def create_deployment(
                         dep_id, f"the deploy of {dep_id} failed to start: {exc}"
                     )
                 return
-            if started.get("status") in ("error", "stopped"):
+            if run_state.is_finished(started):
+                handover.release()
                 return
-            _watch()
+            try:
+                _watch(handover)
+            finally:
+                handover.release()
 
         threading.Thread(
             target=_pull_then_start,
@@ -1732,13 +2096,29 @@ def create_deployment(
         ).start()
         return record
 
-    record = start(plan_obj, services=services, wait=False)
-    if record.get("status") == "error":
-        return record
-
-    threading.Thread(
-        target=_watch, name=f"native-ready-{plan_obj.deployment_id}", daemon=True
-    ).start()
+    handover = WatchHandover()
+    try:
+        record = start(plan_obj, services=services, wait=False, handover=handover)
+        if not run_state.is_finished(record):
+            # The claim is taken out of the handover here, before the thread
+            # exists, so the release below can never let go of a claim the
+            # thread is about to use.
+            claim, handover.claim = handover.claim, None
+            try:
+                threading.Thread(
+                    target=_watch_ready,
+                    args=(services, plan_obj),
+                    kwargs={"claim": claim},
+                    name=f"native-ready-{plan_obj.deployment_id}",
+                    daemon=True,
+                ).start()
+            except BaseException:
+                _release_watch_claim(claim)
+                raise
+    finally:
+        # A claim the watcher took is gone from the handover by now; one that
+        # was not (a run that ended, a thread that would not start) is let go.
+        handover.release()
     return record
 
 
@@ -1772,24 +2152,65 @@ def stop_deployment(
         record = state.get_deployment(deployment_id)
         if record is None:
             return None
+        outstanding = [
+            dict(o) for o in record.get("orphans") or [] if isinstance(o, dict)
+        ]
+        retry = str(record.get("status")) == "stopped"
         services = services or state.rank_services(docker)
-        entries = state.rank_entries(record)
+        if retry and not outstanding:
+            # Already stopped and nothing outstanding. A run found stopped on
+            # the strength of one node's containers may still have a rank on
+            # another, so the nodes are asked; when every rank is confirmed
+            # gone a second stop has nothing to do, and must not read the logs
+            # of a container that is gone, overwrite what was kept, or tell
+            # the timeline again.
+            outstanding = [
+                e
+                for e in state.rank_entries(record)
+                if not _rank_confirmed_gone(services, e)
+            ]
+            if not outstanding:
+                return record
+        # A stop that is being retried because a rank was never confirmed gone
+        # asks only about those ranks: the others were stopped, and asking
+        # them again re-reads logs that are no longer there.
+        entries = outstanding if retry else state.rank_entries(record)
         orphans = _teardown_entries(services, entries)
-        names = ", ".join(str(e.get("container_name") or "") for e in entries)
-        state.publish_event(
-            EventType.DEPLOYMENT_STOPPED, deployment_id, f"stopped {names}"
-        )
-        return state._update_record(
-            deployment_id,
-            status="stopped",
-            stopped_at=state._now(),
-            orphans=orphans,
-            final_logs={
+        kept = dict(record.get("final_logs") or {})
+        kept.update(
+            {
                 str(e.get("rank", 0)): e["final_logs"]
                 for e in entries
                 if e.get("final_logs")
-            },
+            }
         )
+        if not retry:
+            names = ", ".join(str(e.get("container_name") or "") for e in entries)
+            state.publish_event(
+                EventType.DEPLOYMENT_STOPPED, deployment_id, f"stopped {names}"
+            )
+            return state._update_record(
+                deployment_id,
+                status="stopped",
+                stopped_at=state._now(),
+                orphans=orphans,
+                final_logs=kept,
+            )
+        if len(orphans) == len(outstanding) and (record.get("orphans") or not orphans):
+            # The same ranks are still outstanding and the record says so:
+            # nothing changed, so nothing is written and nothing is published,
+            # however often the sweep asks. A rank newly found unreachable on a
+            # run that recorded none is a change the record has to take, or
+            # the run would read as cleanly stopped and free its ports.
+            return record
+        gone = len(outstanding) - len(orphans)
+        if gone > 0:
+            state.publish_event(
+                EventType.DEPLOYMENT_STOPPED,
+                deployment_id,
+                f"{gone} more rank(s) confirmed gone",
+            )
+        return state._update_record(deployment_id, orphans=orphans, final_logs=kept)
 
 
 def delete_deployment(
@@ -1849,7 +2270,7 @@ def get_logs(
     record = state.get_deployment(deployment_id)
     if record is None:
         return "Deployment not found"
-    if str(record.get("status") or "") in ("pulling", "pending"):
+    if run_state.is_pulling(record):
         # There is no container yet, and that is the plan. "Container ... not
         # found" answers a question nobody asked and reads as a dead deploy;
         # what the operator wants to know is that the image is still coming.
@@ -1979,14 +2400,14 @@ def status(
 def _derive_status(
     record: dict[str, Any], container: dict[str, Any], ready: bool
 ) -> str:
-    if record.get("status") in ("stopped", "error"):
+    if run_state.is_finished(record):
         return str(record["status"])
     # A record mid-creation has no container yet *by design*: the image is
     # still being pulled, or the gang is about to be created under the
     # lifecycle lock. Reading "no running container" as "stopped" here made
     # every deploy that needed a pull report itself stopped for the whole
     # pull. The record's own status is the truth until a container exists.
-    if record.get("status") in ("pulling", "pending"):
+    if run_state.is_pulling(record):
         return str(record["status"])
     if record.get("status") == "starting" and container.get("status") == "missing":
         return "starting"
@@ -2072,29 +2493,20 @@ def list_deployments(docker: Any | None = None) -> list[dict[str, Any]]:
         # — because "running" is only written where readiness is observed, and
         # a control plane that restarts inside that window takes the watcher
         # with it. Without this, that record would say *starting* forever.
-        mid_creation = record.get("status") == "pulling" or (
-            record.get("status") == "starting" and not record.get("started_at")
-        )
-        if mid_creation:
+        if run_state.is_mid_creation(record):
             # Owned by a thread of this process, or by nobody: a record a
             # deposed leader (or a process that died) left mid-creation has no
             # thread behind it anywhere, and would otherwise say pulling for
             # ever. It is settled here, once it has been that way long enough
             # for a start in flight to have written its next state.
             if _abandoned_mid_creation(record):
-                dep_id = str(record.get("id") or "")
-                current = state._record_error(
-                    dep_id,
-                    "this run was being started by a control plane that stopped "
-                    "before it finished; no container was launched. Start it again.",
-                    only_if=_as_judged(record),
-                ) or tools.deployment_records.get(dep_id)
+                current = _settle_abandoned(record, docker_arg)
                 if current is not None:
                     answer.append(current)
             else:
                 answer.append(record)
             continue
-        if record.get("status") in ("stopped", "error"):
+        if run_state.is_finished(record):
             answer.append(record)
             continue
         current = record
@@ -2204,8 +2616,85 @@ def list_deployments(docker: Any | None = None) -> list[dict[str, Any]]:
             sweep_orphans()
         except Exception as exc:  # pragma: no cover - best effort
             logger.debug("orphan sweep skipped: %s", exc)
+        # A run that launched and whose watcher went with the process or the
+        # lease that started it. Judged on the records as they are now.
+        try:
+            # The records read at the top say whether any run is a candidate;
+            # only then are they read again, as they are now. A list poll with
+            # nothing launched and unwatched costs no read.
+            if any(_resumable(r) for r in native):
+                resume_watchers(
+                    [
+                        r
+                        for r in tools.deployment_records.load() or []
+                        if r.get("runtime") == state.RUNTIME_NAME
+                    ]
+                )
+        except Exception as exc:  # pragma: no cover - best effort
+            logger.debug("could not resume readiness waits: %s", exc)
 
     return answer
+
+
+def _settle_abandoned(
+    record: dict[str, Any], docker: Any | None
+) -> dict[str, Any] | None:
+    """Settle a run whose starter is gone, saying only what was found.
+
+    A run left ``starting`` without ``started_at`` may be one whose starter
+    stopped before the first container was made, or after some were: the write
+    of ``started_at`` comes after every rank is launched, and a crash between
+    the two leaves containers behind. "No container was launched" is claimed
+    only when every rank's node said its container does not exist. Containers
+    that are found are removed (their ranks that cannot be confirmed gone are
+    kept as orphans, so their ports stay held), and the record says so. A rank
+    on a node that could not be asked leaves the record as it is for the next
+    pass: unknown is not absent.
+    """
+    dep_id = str(record.get("id") or "")
+    judged = _as_judged(record)
+    found: list[dict[str, Any]] = []
+    if str(record.get("status")) == "starting":
+        services = state.rank_services(docker)
+        for entry in state.rank_entries(record):
+            if not str(entry.get("container_name") or ""):
+                continue
+            try:
+                seen = _confirming_status(
+                    services(str(entry.get("node") or "")),
+                    str(entry.get("container_name")),
+                )
+            except NotLeader:
+                raise
+            except Exception:  # noqa: BLE001 — not answering is not an answer
+                return record
+            if str(seen.get("status")) == "unknown":
+                return record
+            if not _is_confirmed_gone(seen):
+                found.append(dict(entry))
+    if not found:
+        return state._record_error(
+            dep_id,
+            "this run was being started by a control plane that stopped "
+            "before it finished; no container was launched. Start it again.",
+            only_if=judged,
+        ) or tools.deployment_records.get(dep_id)
+    with _lifecycle_lock(dep_id):
+        orphans = _teardown_entries(services, found)
+        names = ", ".join(str(e.get("container_name")) for e in found)
+        return state._record_error(
+            dep_id,
+            "this run was being started by a control plane that stopped "
+            f"before it finished; {names} had already been created and "
+            "was removed. Start it again.",
+            only_if=judged,
+            orphans=orphans,
+            final_logs={
+                str(e.get("rank", 0)): e["final_logs"]
+                for e in found
+                if e.get("final_logs")
+            },
+        ) or tools.deployment_records.get(dep_id)
 
 
 def _as_judged(record: dict[str, Any]) -> Callable[[dict[str, Any]], bool]:
@@ -2285,35 +2774,57 @@ def sweep_orphans(
     services = services or state.rank_services(docker)
     records = state._load_records()
     cleared = 0
-    changed = False
     for record in records:
         if deployment_id and record.get("id") != deployment_id:
             continue
         orphans = record.get("orphans") or []
         if not orphans:
             continue
-        remaining: list[dict[str, Any]] = []
+        gone_keys: set[tuple[str, str]] = set()
         for orphan in orphans:
             name = str(orphan.get("container_name") or "")
             try:
                 service = services(str(orphan.get("node") or ""))
-                status = service.get_container_status(name)
+                status = _confirming_status(service, name)
                 gone = _is_confirmed_gone(status)
                 if not gone and status.get("status") != "unknown":
                     # The node answered and the container is still there:
                     # retry the removal rather than wait for someone else.
                     service.stop_container(name, timeout=state.RANK_STOP_SECONDS)
-                    gone = _is_confirmed_gone(service.get_container_status(name))
+                    gone = _is_confirmed_gone(_confirming_status(service, name))
             except Exception as exc:
                 logger.debug("orphan %s still unverifiable: %s", name, exc)
                 gone = False
             if gone:
-                cleared += 1
-            else:
-                remaining.append(orphan)
-        if len(remaining) != len(orphans):
-            record["orphans"] = remaining
-            changed = True
-    if changed:
-        state._save_records(records)
+                gone_keys.add((str(orphan.get("node") or ""), name))
+        if gone_keys:
+            cleared += _clear_orphans(str(record.get("id") or ""), gone_keys)
     return cleared
+
+
+def _clear_orphans(deployment_id: str, gone: set[tuple[str, str]]) -> int:
+    """Drop the orphans just confirmed gone from the record as it is now.
+
+    The nodes were asked for a while, and the run may have been stopped again,
+    deleted, or deleted and created anew since the records were read. What was
+    learned is about those containers, so it is applied to what the record
+    holds now — one record, under the store's lock, removing only the ranks
+    that were confirmed — and never by saving the set that was read: that
+    wrote a deleted run back and dropped one created since.
+    """
+    with tools.deployment_records.transaction():
+        current = tools.deployment_records.get(deployment_id)
+        if current is None:
+            return 0
+        held = current.get("orphans") or []
+        left = [
+            o
+            for o in held
+            if (str(o.get("node") or ""), str(o.get("container_name") or ""))
+            not in gone
+        ]
+        if len(left) == len(held):
+            return 0
+        if state._update_record(deployment_id, orphans=left) is None:
+            return 0
+        return len(held) - len(left)

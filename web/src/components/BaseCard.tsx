@@ -94,6 +94,7 @@ export default function BaseCard({ icon, title, subtitle, description, badges, o
       </div>
       {badges && <div className="flex flex-wrap gap-x-3 gap-y-1.5 mt-3">{badges}</div>}
       {footer && (
+        // eslint-disable-next-line jsx-a11y/no-static-element-interactions -- only keeps this wrapper's clicks and keys from reaching the card; it is not a control
         <div
           className="mt-3 flex justify-end"
           onClick={(e) => e.stopPropagation()}

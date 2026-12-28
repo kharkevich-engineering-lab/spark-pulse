@@ -1,12 +1,12 @@
 /** The helper chip: a line per unit, an explained absence. */
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { render, screen, within } from "@testing-library/react";
 import HelperChip from "@/components/nodes/HelperChip";
-import { I18nProvider } from "@/lib/i18n";
+import { I18nProvider, loadLanguage } from "@/lib/i18n";
 import type { HelperUnit, HelperUnitState, NodeHelper } from "@/lib/types";
 
-const PEER = { id: "peer" };
+const PEER: React.ComponentProps<typeof HelperChip>["node"] = { id: "peer" };
 
 function unit(name: HelperUnit["unit"], state: HelperUnitState, over: Partial<HelperUnit> = {}): HelperUnit {
   return {
@@ -36,8 +36,36 @@ function show(props: Partial<React.ComponentProps<typeof HelperChip>> & { helper
 
 const line = (name: string) => screen.getByTestId(`helper-unit-${name}`);
 
+// French is fetched on demand.
+beforeAll(() => loadLanguage("fr"));
+
 afterEach(() => {
   localStorage.clear();
+});
+
+describe("HelperChip, updates", () => {
+  it("says an update is waiting and for which units", () => {
+    show({ helper: helper("RUNNING", "RUNNING"), node: { ...PEER, helper_update: "pending", helper_units_behind: ["serve", "actions"] } });
+    expect(screen.getByTestId("helper-update-peer")).toHaveTextContent("A helper update is waiting for: serve, actions.");
+  });
+
+  it("says why updates are not available, and nothing when the helper is current", () => {
+    const { unmount } = show({ helper: helper("RUNNING", "RUNNING"), node: { ...PEER, helper_update: "unavailable: no key" } });
+    expect(screen.getByTestId("helper-update-peer")).toHaveTextContent("Helper updates are off here: no key");
+    unmount();
+    show({ helper: helper("RUNNING", "RUNNING"), node: { ...PEER, helper_update: "current" } });
+    expect(screen.queryByTestId("helper-update-peer")).toBeNull();
+  });
+
+  it("says it while the unit read is loading and after it failed", () => {
+    const node = { ...PEER, helper_update: "pending", helper_units_behind: ["serve"] };
+    const { unmount } = show({ helper: null, node });
+    expect(screen.getByTestId("helper-update-peer")).toHaveTextContent("A helper update is waiting for: serve.");
+    unmount();
+    show({ helper: null, node, error: "agent unreachable" });
+    expect(screen.getByText(/agent unreachable/)).toBeInTheDocument();
+    expect(screen.getByTestId("helper-update-peer")).toBeInTheDocument();
+  });
 });
 
 describe("HelperChip", () => {

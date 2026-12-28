@@ -1,10 +1,48 @@
 name: Unit tests
 on:
   pull_request:
-    types: [opened, edited, reopened, synchronize]
+    types: [opened, reopened, synchronize]
+  workflow_dispatch:
+
+# One run per PR: a push supersedes the run before it. Editing the title or body
+# starts nothing. A retargeted PR needs a push or a manual re-run.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
+  # Which areas the diff touches (scripts/ci-changes.py). It fails open: any
+  # doubt, a PR into main, a manual run or a change to this file runs it all.
+  changes:
+    name: Work out what changed
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      agent: ${{ steps.areas.outputs.agent }}
+      helper: ${{ steps.areas.outputs.helper }}
+      python: ${{ steps.areas.outputs.python }}
+      ui: ${{ steps.areas.outputs.ui }}
+      e2e: ${{ steps.areas.outputs.e2e }}
+      topology: ${{ steps.areas.outputs.topology }}
+      site: ${{ steps.areas.outputs.site }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - id: areas
+        run: python3 scripts/ci-changes.py areas
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+
   python-unit-tests:
     name: Run Python unit tests
+    needs: changes
+    if: needs.changes.outputs.python == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -50,8 +88,12 @@ jobs:
           pip install -e ".[dev]"
       - name: Run Python tests
         run: |
-          pytest --tb=short -v --basetemp="$RUNNER_TEMP/pytest-base" tests/
+          pytest --tb=short -v --basetemp="$RUNNER_TEMP/pytest-base" \
+            --cov=spark_pulse --cov-report= tests/
         env:
+          # Line coverage on 3.12+'s sys.monitoring: the cheaper of the two
+          # cores, and the floors in scripts/coverage-floors.json are lines.
+          COVERAGE_CORE: sysmon
           SPARK_PULSE_REQUIRE_RUST: "1"
           # The helper's registry is compared with the Python one on every run.
           SPARK_PULSE_REQUIRE_HELPER_REGISTRY: "1"
@@ -59,6 +101,11 @@ jobs:
           # it proves the huggingface_hub this build resolves still behaves
           # the way tools/models.py expects. Retried once inside the test.
           SPARK_PULSE_NETWORK_TESTS: "1"
+      # Coverage is measured on the run above and held to floors that only rise
+      # (scripts/check-coverage.py): the whole package, and the files whose
+      # untested lines are the dangerous ones.
+      - name: Hold coverage to its floors
+        run: python scripts/check-coverage.py
       # The acceptance number for #339: a full run used to leave ~9 GB here.
       # Printed, then held to 1 GB so a regression fails instead of drifting.
       - name: Report pytest temp size
@@ -84,6 +131,8 @@ jobs:
   # was found out.
   python-unit-tests-postgres:
     name: Run Python unit tests against PostgreSQL
+    needs: changes
+    if: needs.changes.outputs.python == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -110,6 +159,9 @@ jobs:
       # per test. Setting it is the entire difference between this job and the
       # one above, which is the point being demonstrated.
       SPARK_PULSE_DATABASE_URL: postgresql+psycopg://pulse:pulse@127.0.0.1:5432/spark_pulse
+      # Simulation refuses a shared database (it would issue certificates from
+      # that cluster's CA); this one is a throwaway server of the job's own.
+      SPARK_PULSE_SIM_ALLOW_DATABASE: "1"
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -182,6 +234,8 @@ jobs:
 
   ui-unit-tests:
     name: Run UI unit tests
+    needs: changes
+    if: needs.changes.outputs.ui == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -222,6 +276,8 @@ jobs:
   # nothing exercised them.
   e2e-tests:
     name: Run E2E tests (${{ matrix.backend }})
+    needs: changes
+    if: needs.changes.outputs.e2e == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -293,8 +349,11 @@ jobs:
           # Empty on the SQLite leg, which is what `config.database_url`
           # already treats as "use the default file".
           SPARK_PULSE_DATABASE_URL: ${{ matrix.database_url }}
+          # The PostgreSQL leg is this job's own throwaway server, which
+          # simulation otherwise refuses (see app.refuse_simulation_on_a_shared_database).
+          SPARK_PULSE_SIM_ALLOW_DATABASE: ${{ matrix.database_url != '' && '1' || '' }}
         run: |
-          SIMULATION_MODE=1 SPARK_PULSE_BENCHMARKING_ENABLED=true \
+          SIMULATION_MODE=1 SPARK_PULSE_BENCHMARKING_ENABLED=true SPARK_PULSE_PLAYGROUND_ENABLED=true \
             uvicorn spark_pulse.app:app --host 0.0.0.0 --port 8100 --workers 1 \
             > /tmp/backend.log 2>&1 &
           for i in $(seq 1 30); do curl -sf http://localhost:8100/health && break; sleep 1; done || {
@@ -357,7 +416,7 @@ jobs:
             home=/tmp/$profile-home
             mkdir -p "$home"
             (cd .. && HOME=$home SIMULATION_MODE=1 SPARK_PULSE_SIM_PROFILE=$profile \
-              SPARK_PULSE_SIM_FLEET=$fleet \
+              SPARK_PULSE_SIM_FLEET=$fleet SPARK_PULSE_SIM_TIME_SCALE=0.05 \
               SPARK_PULSE_DATABASE_URL=sqlite:///$home/spark-pulse.db \
               uvicorn spark_pulse.app:app --host 127.0.0.1 --port "$port" --workers 1 \
               > "/tmp/backend-$profile.log" 2>&1 &)
@@ -395,8 +454,22 @@ jobs:
           cat /tmp/backend.log
           cat /tmp/backend-control-only.log 2>/dev/null || true
           cat /tmp/backend-spark-with-helper.log /tmp/backend-spark-without-helper.log /tmp/backend-spark.log 2>/dev/null || true
+      # A flake passes the job, so this runs on success too: the traces
+      # Playwright keeps on a first retry are the only record of why it flaked.
+      - name: Upload the Playwright report and traces
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: playwright-${{ matrix.backend }}
+          path: |
+            web/playwright-report
+            web/test-results
+          if-no-files-found: ignore
+          retention-days: 7
   rust-agent:
     name: Run node agent tests
+    needs: changes
+    if: needs.changes.outputs.agent == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -435,6 +508,8 @@ jobs:
 
   agent-release-build:
     name: Build the node agent for a node (${{ matrix.target }})
+    needs: changes
+    if: needs.changes.outputs.agent == 'true'
     # A runner matching each target, so every build is *native*: the same
     # compile takes 26 minutes under emulation on a mismatched runner, which
     # is too long to sit in front of every merge. This is the only place the
@@ -488,8 +563,13 @@ jobs:
           if-no-files-found: error
 
   # The agent on a Mac (#516): built, signed ad hoc and tested where it runs.
+  # The helper's `actions` unit runs there too (#532), so its lint and tests
+  # share this job: macOS runners are scarce, and the two crates need the same
+  # setup.
   rust-agent-macos:
-    name: Build and test the node agent on macOS
+    name: Build and test the node agent and helper on macOS
+    needs: changes
+    if: needs.changes.outputs.agent == 'true' || needs.changes.outputs.helper == 'true'
     runs-on: macos-15
     permissions:
       contents: read
@@ -508,8 +588,9 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             agent/target
+            helper/target
             .agent-build-cache
-          key: cargo-macos-${{ hashFiles('agent/Cargo.lock') }}
+          key: cargo-macos-${{ hashFiles('agent/Cargo.lock', 'helper/Cargo.lock') }}
           restore-keys: cargo-macos-
       - name: Install protoc
         run: brew install protobuf
@@ -519,6 +600,19 @@ jobs:
       - name: Run Rust tests
         run: cargo test
         working-directory: agent
+      # The helper is pinned to the toolchain scripts/build-helper.sh builds it
+      # with, as the Linux job does.
+      - name: Install the helper's Rust toolchain
+        run: rustup toolchain install 1.100.1 --profile minimal --component clippy,rustfmt
+      - name: Check the helper's formatting
+        run: cargo +1.100.1 fmt --all --check
+        working-directory: helper
+      - name: Lint the helper
+        run: cargo +1.100.1 clippy --all-targets -- -D warnings
+        working-directory: helper
+      - name: Run the helper's tests
+        run: cargo +1.100.1 test
+        working-directory: helper
       - name: Build
         run: TARGET=aarch64-apple-darwin ./scripts/build-agent.sh
       - name: Upload
@@ -532,6 +626,8 @@ jobs:
   # same for every architecture) and handed to the jobs that build the helper.
   helper-ebpf:
     name: Build the helper's BPF object
+    needs: changes
+    if: needs.changes.outputs.helper == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -575,7 +671,8 @@ jobs:
   # need the object, not this test.
   helper-ebpf-attach:
     name: Attach the helper's BPF object
-    needs: helper-ebpf
+    needs: [changes, helper-ebpf]
+    if: needs.changes.outputs.helper == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -601,10 +698,32 @@ jobs:
             | jq -r 'select(.executable != null and .target.name == "ebpf") | .executable')
           sudo SPARK_PULSE_BPF_TESTS=1 "$bin" --nocapture
 
+  # Dependency advisories for both node-side crates (they share no workspace).
+  # `deny.toml` holds the policy; an ignore there needs a written reason.
+  rust-advisories:
+    name: Check the node crates' dependencies for advisories
+    needs: changes
+    if: needs.changes.outputs.agent == 'true' || needs.changes.outputs.helper == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+      - name: Install cargo-deny
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny@0.20.2
+      - name: Check the agent
+        run: cargo deny --manifest-path agent/Cargo.toml --config deny.toml check advisories sources
+      - name: Check the helper
+        run: cargo deny --manifest-path helper/Cargo.toml --config deny.toml check advisories sources
+
   rust-helper:
     name: Run node helper tests
+    needs: [changes, helper-ebpf]
+    if: needs.changes.outputs.helper == 'true'
     runs-on: ubuntu-latest
-    needs: helper-ebpf
     permissions:
       contents: read
     steps:
@@ -644,6 +763,8 @@ jobs:
 
   helper-sandbox:
     name: Run the helper's actions under their units' sandbox
+    needs: changes
+    if: needs.changes.outputs.helper == 'true'
     # A runner VM, not a container: systemd-run needs systemd as PID 1.
     runs-on: ubuntu-latest
     permissions:
@@ -668,7 +789,8 @@ jobs:
 
   helper-release-build:
     name: Build the node helper (${{ matrix.target }})
-    needs: helper-ebpf
+    needs: [changes, helper-ebpf]
+    if: needs.changes.outputs.helper == 'true'
     # Native per architecture, like the agent's job: the build, `--version`
     # and the glibc 2.35 floor / NEEDED check all run here on every change,
     # so a break surfaces before a release rather than at one.
@@ -768,6 +890,8 @@ jobs:
   # lease and a single-use code through PgBouncer in transaction mode.
   topology-integration:
     name: Run topology scenarios (real agent, PostgreSQL, PgBouncer)
+    needs: changes
+    if: needs.changes.outputs.topology == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -790,6 +914,7 @@ jobs:
       SPARK_PULSE_DATABASE_URL: postgresql+psycopg://pulse:pulse@127.0.0.1:5432/spark_pulse
       SPARK_PULSE_REQUIRE_RUST: "1"
       SPARK_PULSE_REQUIRE_PGBOUNCER: "1"
+      SPARK_PULSE_SIM_ALLOW_DATABASE: "1"
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -829,3 +954,85 @@ jobs:
       - name: Run the topology scenarios
         run: pytest --tb=short -v tests/integration/test_topology_agent.py tests/integration/test_topology.py
         timeout-minutes: 15
+
+  # The documentation site (site/, reading docs/ in place), built without
+  # publishing: pages.yml publishes from main. Built for the real address and
+  # again under a base path, because a link that is right at "/" can be wrong
+  # at "/spark-pulse".
+  site:
+    name: Build the docs site
+    needs: changes
+    if: needs.changes.outputs.site == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      # Full history: "last updated" dates come from git.
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - name: Set up Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version-file: site/package.json
+          cache: "npm"
+          cache-dependency-path: site/package-lock.json
+      - name: Install dependencies
+        working-directory: site
+        run: npm ci
+      - name: Build
+        working-directory: site
+        run: npm run build
+      - name: Check links, anchors, images and external requests
+        working-directory: site
+        run: npm run check
+      - name: Check the old #/ links
+        working-directory: site
+        run: npm test
+      - name: Build under a base path
+        working-directory: site
+        run: |
+          rm -rf dist node_modules/.astro
+          npm run build
+          npm run check
+          npm test
+        env:
+          SITE_URL: https://kharkevich-engineering-lab.github.io
+          SITE_BASE: /spark-pulse
+
+  # The one check to require: it fails when any job failed or was cancelled,
+  # and passes when jobs were skipped because the diff cannot affect them.
+  ci-result:
+    name: CI result
+    if: always()
+    needs:
+      - changes
+      - python-unit-tests
+      - python-unit-tests-postgres
+      - ui-unit-tests
+      - e2e-tests
+      - rust-agent
+      - agent-release-build
+      - rust-agent-macos
+      - rust-advisories
+      - helper-ebpf
+      - helper-ebpf-attach
+      - rust-helper
+      - helper-sandbox
+      - helper-release-build
+      - topology-integration
+      - site
+      - pre-commit
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          sparse-checkout: scripts/ci-changes.py
+      - run: python3 scripts/ci-changes.py result
+        env:
+          NEEDS: ${{ toJSON(needs) }}

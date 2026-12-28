@@ -1,147 +1,364 @@
-# HTTP API
+---
+title: HTTP API
+description: What the HTTP API accepts and answers, with a worked example of starting, asking and stopping a run.
+---
 
-Everything the UI does, it does through this API — there is no privileged path the browser has and a script does not. Interactive docs are served by the app itself at **`/docs`** (Swagger) and **`/redoc`**; this page is the map.
+Everything the app does, it does through this API: the browser has no privileged path that a script lacks. The app serves interactive docs of its own at `/docs` (Swagger) and `/redoc`. Base URL: `http://<host>:8100`.
 
-Base URL: `http://<host>:8100`.
+## Calling it
 
-## Deployments
+- **Sign-in off** (the default): no credential. A request with no `Origin` header (curl, a script) passes the browser check. A request with a foreign `Origin` is refused ([the browser boundary](../architecture/overview.md)).
+- **Sign-in on**: `/api/*` and `/sse/*` need the session cookie of a signed-in user and answer `401` without one. A script has no way to sign in, so with sign-in on use [MCP](mcp.md), which takes OAuth tokens. See [Authentication](../authentication.md).
+- **Errors** are JSON, `{"detail": ...}`, with the status that says what happened. `detail` is a sentence, or an object when the caller can act on it: a blocked pre-flight is `409` with the report, a missing model is `400` with `detail.missing_model`.
+- **Streams** (`/sse/*`, and the playground chat) are server-sent events.
+- **Several control planes** ([HA](../guide/ha-runbook.md)): any replica answers; a standby proxies `/api`, `/sse`, `/mcp`, `/oauth`, `/auth` and `/agent` to the leader. A write a replica may not make answers `503` with `Retry-After` and `X-Spark-Pulse-Leader`. A library write (custom recipes and mods, registries, OCI installs) that reached only some of the shared kinds answers `409` with `partial: true` and the `pushed` and `failed` kinds: read the state before you repeat it.
+- `GET /health` answers `{"status": "ok", "role": ...}`; `?role=leader` answers `503` on any replica but the leader, for a load balancer.
 
-| | |
-|---|---|
-| `GET /api/deployments` | Every deployment, reconciled against what the nodes are running. Each record carries one `phase`, with `phase_verified` and `phase_reason`. |
-| `POST /api/deployments/plan` | Dry run: resolve engine, image, model, mods, port, ranks and the memory budget. Starts nothing. |
-| `POST /api/deployments/plan/kubernetes` | The same run rendered as Kubernetes manifests, with the findings the intent could not answer. Renders only. |
-| `POST /api/preflight/run` | Check every node the run would touch: `ready`, `slow` or `blocked`, with each check. |
-| `POST /api/deployments` | Create. Runs the pre-flight first; `409` with the report when it blocks, `400` with `detail.missing_model` when the model, or a repository the recipe's `downloads` names, is not downloaded. |
-| `GET /api/deployments/{id}` | One deployment, with live status. |
-| `DELETE /api/deployments/{id}` | Records the intent and returns. `{"accepted": true, "sync": "in_progress"⎮"deleting", "intent": "stop"⎮"delete"}`. |
-| `GET /api/deployments/{id}/logs?lines=` | Tail of the log. |
-| `GET /api/deployments/{id}/events?limit=&before=` | The run's stored timeline, newest first, with `total`. At most 1000 events per run, none older than 30 days. |
-| `GET /api/deployments/{id}/metrics` | The engine's own metrics window, plus `available` / `reason` / `detail`. |
-| `GET/POST /api/scheduled-deploys` · `GET/DELETE /api/scheduled-deploys/{id}` | A create that needs a download: it starts the download of the model and of each missing repository the recipe's `downloads` names, and deploys when all of them finish. |
-| *Library writes* (custom recipes and mods, registries, OCI installs) | In HA a change that reached only some of the shared kinds answers `409` with `partial: true` and the `pushed` and `failed` kinds. It is not "already running": read the state before repeating the write. |
+## Example: run a model
 
-## Nodes
+Tested against a simulation backend (`./scripts/run-backend.sh`). The playground is on by default; with `playground_enabled` off the ask step answers `409`. Replace the host and recipe with yours.
 
-| | |
-|---|---|
-| `GET /api/nodes` · `GET /api/nodes/{id}` | The registry, with each node's agent facts, currency and `outbound` reading. |
-| `POST /api/nodes` | Add one. The id is minted server-side and is never sent by the client. |
-| `PATCH /api/nodes/{id}` · `DELETE /api/nodes/{id}` | Rename, forget, or set `schedulable` (a boolean; `false` keeps new runs off a node, the taint of a dedicated control node; runs already there are untouched, and 409 when it would leave no schedulable node). |
-| `POST /api/nodes/join-tokens` | `{name, ttl_seconds?, preapproved?, sudoers?, helper?}`: a single-use join token and the command that spends it on the node, returned once. `preapproved` needs sign-in on. |
-| `DELETE /api/nodes/join-tokens/{token_id}` | Revoke a token nobody has used. |
-| `POST /api/nodes/{id}/admit` · `POST /api/nodes/{id}/deny` | Approve or refuse a node that joined with a token and is awaiting approval. |
-| `GET /api/nodes/{id}/host-key?port=` | The SSH host key the node offers, for the operator to confirm before an install over SSH. |
-| `POST /api/nodes/{id}/install` | Install, enrol and start the agent over SSH. |
-| `POST /api/nodes/{id}/update` | Update the agent over its own stream. Never the control node. |
-| `POST /api/nodes/{id}/outbound-probe` | Check now whether the node reaches the Hub and the image registries. |
-| `GET /api/nodes/{id}/signals?window=&since=` | Memory pressure: PSI and the reclaim counters, up to an hour, in memory only. |
-| `GET /api/nodes/{id}/events?limit=&before_id=&kind=&q=` | What the node's host reported, newest first: Xid, OOM kills, stalls. `q` keeps the events holding every one of its words; `total` and `offset` count what is kept. Kept, at most 1000 per node and 30 days. `sources` says which watchers are running. |
-| `GET /api/nodes/{id}/helper` | The privileged helper, one reading per unit (`serve`, `actions`): state, version, currency and update mode. |
-| `GET /api/nodes/{id}/health` | What the health sweep last found: the doctor's light checks, nothing repaired. `stale` when the node could not be asked. |
-| `GET /api/nodes/{id}/doctor` | Diagnose, read-only. |
-| `POST /api/nodes/{id}/doctor` | Repair the `fixable-here` findings (through the helper, over SSH with sudo, or as the line to run) and check again. `apply`/`restore` name node clean-ups and known fixes; `force` lets a Docker restart go ahead. |
-| `GET /api/nodes/{id}/doctor/history?limit=&before_seq=` | What the doctor found and did, kept, newest first. |
-| `GET /api/nodes/discover` | Peers found over mDNS — offered, never required. |
-| `GET /api/nodes/diagnostics` | Findings about identity and networking, each with its remedy. |
-| `GET /api/fabric?override=` · `POST /api/fabric/apply` | Every node's ConnectX fabric and the plan; apply it through each node's agent. |
-| `POST /api/discovery` · `GET /api/discovery/validation` | Network discovery and its health check. |
+```bash
+B=http://spark-01:8100
+J='content-type: application/json'
 
-The join command fetches the agent from `GET /agent/bin?platform=` (the bundle is `/agent/bundle?platform=`), each with its SHA-256 in a header and rate-limited per address. Both answer without sign-in: the node holds no credential yet.
+# Start. A blocked pre-flight answers 409 with the report and starts nothing.
+ID=$(curl -sf -X POST $B/api/deployments -H "$J" \
+  -d '{"recipe_id": "bundled/qwen2.5-0.5b-instruct", "name": "demo"}' | jq -r .id)
 
-## Monitoring
+# Wait until it is running, which means the engine reported ready.
+until [ "$(curl -s $B/api/deployments/$ID | jq -r .phase)" = running ]; do
+  curl -s $B/api/deployments/$ID | jq -e '.phase | IN("error","stopped")' >/dev/null && exit 1
+  sleep 3
+done
 
-| | |
-|---|---|
-| `GET /api/memory` | `{"nodes": [...]}` — one block per registered node, control plane first. |
-| `GET /api/memory/history?window=&since=&node_id=` | GPU use, temperature, power, memory and fabric traffic per node, up to an hour, in memory only. |
-| `DELETE /api/memory/processes/{pid}?node=&force=` | End a GPU process on the node that has it. |
-| `GET /sse/metrics` | The same answer, streamed every 5s. |
-| `GET /sse/events/deployments` | Deployment events, including `deployment_sync` and `deployment_deleted`. |
-| `GET /sse/logs/{id}` · `GET /sse/models` · `GET /sse/images` | A run's log, download jobs and image pulls, streamed. |
+# Ask: one small request for the run's kind, and a verdict.
+curl -s -X POST $B/api/playground/$ID/check | jq .verdict
 
-## Models
+# Ask your own question. The answer streams as server-sent events.
+curl -sN -X POST $B/api/playground/$ID/chat -H "$J" \
+  -d '{"messages": [{"role": "user", "content": "Say hello"}], "max_tokens": 64}'
 
-| | |
-|---|---|
-| `GET /api/models` | The catalogue. |
-| `GET /api/models/{id}` | One model, with config summary and revisions. |
-| `POST /api/models/download` | `{model, source?, revision?, allow_patterns?, node?}`. The same request again returns the running job; a different one is `409` naming it. |
-| `GET /api/models/downloads` · `GET /api/models/downloads/{job}` · `POST /api/models/downloads/{job}/cancel` | Download jobs. |
-| `GET /api/models/{id}/verify?revision=&deep=` | This node's copy: absent, partial or verified. |
-| `GET /api/models/{id}/presence?nodes=a,b&deep=` | The same verdict per node. |
-| `POST /api/models/{id}/sync` | `{nodes, revision?, deep?, force?}`: copy to nodes, verified before it is published. |
-| `DELETE /api/models/{id}?nodes=a,b&revision=` | Remove here and on the nodes named; each answers for itself. |
-| `GET /api/models/sources` · `PUT /api/models/sources` | Where models come from. |
+# Stop. It only stops: the record stays, and asking again changes nothing.
+curl -s -X DELETE $B/api/deployments/$ID | jq -c '{intent, noop, status}'
 
-## Engines and images
+# Remove the record, stopping the containers first if they still run.
+curl -s -X DELETE "$B/api/deployments/$ID?remove=true" | jq -c '{intent, sync}'
+```
 
-| | |
-|---|---|
-| `GET /api/engines` | Every engine, its spec and whether its image is available. |
-| `GET /api/engines/{engine}` · `GET /api/engines/{engine}/{variant}` | One engine, or one spec in full. |
-| `POST /api/engines/refresh` | Re-read the engine indexes. |
-| `POST /api/engines/render` | Render the launch command for a plan. |
-| `GET /api/images` · `DELETE /api/images?ref=&nodes=` | Image inventory; remove one here and on the nodes named. |
-| `POST /api/images/pull` · `GET /api/images/pulls` · `GET /api/images/pulls/{job}` · `POST /api/images/pulls/{job}/cancel` | Pull jobs. |
-| `GET /api/images/presence?ref=&nodes=` · `POST /api/images/sync` | Which nodes hold an image; copy it to nodes through the registry. |
-| `GET /api/images/registry` · `POST /api/images/registry/start⎮stop⎮seed` | The image registry: where it runs, starting and stopping it, seeding an image with its digest kept. |
+`phase` is the one state to read: `queued`, `pulling`, `starting`, `running`, `stopping`, `stopped`, `deleting`, `error` or `unknown`. `running` means readiness was observed. A client of your own talks to the engine's OpenAI-compatible API on the run's node and `port`; the playground route reaches it through the control plane.
 
-## Recipes and mods
+## What to know about
 
-| | |
-|---|---|
-| `GET /api/recipes` · `GET /api/recipes/{id}` | The catalogue, each recipe with its `fit` for this fleet. |
-| `GET/PUT/DELETE /api/recipes/customize/{id}` | Saved parameter overrides. |
-| `/api/custom-files/recipes⎮mods`: `GET …/list`, `GET/PUT/DELETE …/{id}`, `POST …/upload` | Your own recipe and mod files. `POST /api/custom-files/recipes/validate` checks a recipe without saving it. |
-| `GET /api/mods` · `GET /api/mods/{id}` | List and read a mod. |
+**Runs.** `POST /api/deployments/plan` resolves a run (engine, image, model, mods, port, ranks, memory budget) and starts nothing; `POST /api/preflight/run` checks every node it would touch and answers `ready`, `slow` or `blocked`. `POST /api/deployments` runs the pre-flight itself: `409` when it blocks, `400` with `detail.missing_model` when the model, or a repository the recipe's `downloads` names, is not downloaded. A create that needs a download goes through `POST /api/scheduled-deploys`, which downloads what is missing and deploys when all of it is there. `DELETE /api/deployments/{id}` only stops: a run that has ended is left as it is (`"noop": true`), and `?remove=true` removes the record, stopping the containers first. `GET .../events` is the run's stored timeline, at most 1000 events and 30 days.
+
+**Settings.** `PUT /api/settings` writes only the allowlist, and a nested block (`docker`, `memory`, `mod`, `doctor`, `models`, `image_registry`) is merged onto the stored one. To return a key to its default, name it in `unset`: `{"unset": ["docker.memory_limit_gb"]}`. A `null` is a value. See [Configuration](configuration.md#what-the-api-will-and-will-not-change). Secrets come back masked.
+
+**Playground.** `/api/playground/{run_id}/...` talks to a running model through the control plane: `check` is one small request for the run's kind and a verdict, `chat` streams, and `embeddings`, `decision`, `image`, `speech` and `transcription` serve the other kinds. The routes answer `409` while `playground_enabled` is off, only for a run that is ready and of the kind the route is for, and `429` past eight requests in flight. Nothing sent or received is stored. See [Playground](../guide/playground.md).
+
+**Benchmarks.** `POST /api/benchmarks` answers `409` while `benchmarking_enabled` is off, or while another benchmark measures the same run. Every read carries a `view` derived from the record: its kind, its state (`measuring`, `failed`, `nothing`, `measured`), the headline at a stated condition, the figures with their unit and which way is better, and the change against the previous benchmark of the same setup. `GET /api/benchmarks/{id}` adds the settings, the series for charts and every test. `POST /api/benchmarks/compare` takes `run_ids` and an optional `base_id`. See [Benchmarks](../guide/benchmarks.md).
+
+**Models.** `POST /api/models/download` takes `{model, source?, revision?, allow_patterns?, node?}`; the same request again returns the running job, a different one is `409` naming it. `POST /api/models/{id}/sync` copies to nodes, verified before it is published. `DELETE /api/models/{id}?nodes=&revision=` removes here and on the nodes named, each answering for itself.
+
+**Nodes.** The id of a node is minted by the server. `PATCH /api/nodes/{id}` renames, or sets `schedulable` (`false` keeps new runs off a node and answers `409` when it would leave none). `DELETE` forgets a node: its certificate no longer opens a session. `POST /api/nodes/join-tokens` mints a single-use token and the command that spends it, returned once; `preapproved` needs sign-in on. The join command fetches the agent from `GET /agent/bin?platform=` or `/agent/bundle?platform=`, each with its SHA-256 in a header and rate-limited per address; both answer without sign-in, because the node holds no credential yet.
+
+**OCI collections.** `GET /api/oci/collections/{name}/state` says, per recipe: `not_installed`, `installed`, `update`, `local_edits` or `removed`. `POST /api/oci/collections/{name}/apply` takes `{recipes, version?, registry?, overwrite_local?}` and answers one result per recipe; a recipe with local edits is `skipped_local_edits` unless `overwrite_local`.
+
+**Streams.** `GET /sse/metrics` is `GET /api/memory` every 5 s. `/sse/events/deployments` carries run events, including `deployment_sync` and `deployment_deleted`. `/sse/logs/{id}`, `/sse/models` and `/sse/images` stream a run's log, download jobs and image pulls.
 
 Applying a mod is not an endpoint: a recipe names its mods and they are copied into each rank's container at deploy time.
 
-## OCI recipe collections
+## Every route
 
-`/api/oci/registries` (and `/{name}`, `/{name}/test-connection`, `/{name}/versions`), `/api/oci/collections` (and `/{name}/recipes`), `/api/oci/install`, `/api/oci/recipes/install`, `/api/oci/recipes/update/{name}`, `DELETE /api/oci/recipes/{name}`, `/api/oci/recipes/meta`, `/api/oci/check`, `/api/oci/update`, `/api/oci/auto-update/settings` and `/run`, `/api/oci/cache/clear`, `/api/oci/background/start⎮stop`.
+Generated from the app's OpenAPI schema by `scripts/generate-reference.py`. The last column is the [MCP tool](mcp.md) that makes the same request. Routes with no tool are listed [there](mcp.md#routes-without-a-tool).
 
-| | |
-|---|---|
-| `GET /api/oci/collections/{name}/state?registry=` | The newest version, and each recipe's one state in it: `not_installed`, `installed`, `update`, `local_edits`, or `removed` (installed from this collection, no longer in it). A listed recipe is matched to an installed one by identity — its slug, the sidecar's `display_name`, or a former stem — and `update` means its content digest in the newest version differs from the one recorded at install. |
-| `POST /api/oci/collections/{name}/apply` | `{recipes, version?, registry?, overwrite_local?}` — install or update those recipes from one pull, with a result per recipe. A recipe with local edits is `skipped_local_edits` unless `overwrite_local`. |
+<!-- generated:api-routes -->
+### Runs
 
-## Benchmarks
+| Method | Path | What it does | MCP tool |
+|---|---|---|---|
+| `GET` | `/api/deployments` | Every run, reconciled against what the nodes are running. | `list_deployments` |
+| `POST` | `/api/deployments` | Start a run: pre-flight first, then the run is recorded and the nodes converge on it. | `create_deployment` |
+| `POST` | `/api/deployments/plan` | Resolve a deployment without starting it: the UI's Deploy preview. | `plan_deployment` |
+| `POST` | `/api/deployments/plan/kubernetes` | The same run rendered as Kubernetes manifests. Never applied. | `plan_kubernetes` |
+| `DELETE` | `/api/deployments/{deployment_id}` | Stop a run, or with `?remove=true` remove its record. | `stop_deployment` |
+| `GET` | `/api/deployments/{deployment_id}` | One run, with its live phase. | `get_deployment` |
+| `GET` | `/api/deployments/{deployment_id}/logs` | The tail of a run's log, `lines` long. | `get_deployment_logs` |
+| `GET` | `/api/deployments/{deployment_id}/events` | This run's own timeline, newest first. | `get_deployment_events` |
+| `GET` | `/api/deployments/{deployment_id}/metrics` | The engine's own metrics for this deployment, as a bounded window. | `get_deployment_metrics` |
+| `GET` | `/api/scheduled-deploys` | Every scheduled run, or only the active ones. | `list_scheduled_deploys` |
+| `POST` | `/api/scheduled-deploys` | Start the downloads a run is missing, and deploy this request after them. | `schedule_deployment` |
+| `GET` | `/api/scheduled-deploys/{entry_id}` | One entry by id, so a caller holding one can follow it without the list. | `get_scheduled_deploy` |
+| `DELETE` | `/api/scheduled-deploys/{entry_id}` | Call it off. By default the download goes too — see `tools`. | `cancel_scheduled_deploy` |
 
-`GET/POST /api/benchmarks`, `GET/DELETE /api/benchmarks/{id}`, `GET /api/benchmarks/latest-by-recipe`, `GET /api/benchmarks/recipe/{recipe_id}` (and `/latest`), `POST /api/benchmarks/compare`. A chat run is driven by llama-benchy; other kinds are timed over their own API. A start answers `409` with benchmarking off, or for a kind with no driver.
+### Pre-flight
 
-## Settings, config and health
+| Method | Path | What it does | MCP tool |
+|---|---|---|---|
+| `POST` | `/api/preflight/run` | Check every node the deployment would touch, and report the verdict. | `run_preflight` |
 
-| | |
-|---|---|
-| `GET /api/config` | What the frontend needs at startup to gate features. |
-| `GET /api/settings` · `PUT /api/settings` | Read everything; write only the allowlist. |
-| `GET/PUT /api/settings/secrets` · `DELETE /api/settings/secrets/{key}` | Secrets, only ever returned masked. |
-| `GET /api/cache` · `POST /api/cache/clean` · `POST /api/cache/clean-all` | The engine caches, per node; clean one (`{node, name}`) or all of a node's (`{node}`). |
-| `GET /api/oauth/grants` · `DELETE /api/oauth/grants/{client_id}` | MCP clients holding a grant; disconnect one. |
-| `GET /api/mcp/tools` | The MCP catalogue, for the Settings page. |
-| `GET /auth/login` · `GET /auth/callback` · `POST /auth/logout` · `GET /auth/me` | The OIDC sign-in. |
-| `GET /health?role=` · `GET /version` | Liveness and build. `/health` reports this replica's `role`; `?role=leader` answers `503` anywhere but the leader. |
+### Playground
 
-In HA mode a standby proxies `/api`, `/sse`, `/mcp`, `/oauth`, `/auth` and `/agent` to the leader, and a write a replica may not make answers `503` with `Retry-After` and `X-Spark-Pulse-Leader`. See [Control plane HA](../architecture/control-plane-ha.md).
+| Method | Path | What it does | MCP tool |
+|---|---|---|---|
+| `GET` | `/api/playground/runs` | Runs that are ready, named by model, node and kind, for the picker. |  |
+| `POST` | `/api/playground/{run_id}/check` | Check this model: one small, safe request for the run's kind, and a verdict. | `check_model` |
+| `POST` | `/api/playground/{run_id}/chat` | A chat answer, streamed through as the engine sends it (server-sent events). |  |
+| `POST` | `/api/playground/{run_id}/embeddings` | Embed one or two texts: dimensions, a preview, and the similarity of two. |  |
+| `POST` | `/api/playground/{run_id}/decision` | Ask typed questions about a state; each answer as probabilities. |  |
+| `POST` | `/api/playground/{run_id}/image` | One picture from a prompt, as base64 with its facts. |  |
+| `GET` | `/api/playground/{run_id}/voices` | The voices a speech run lists; empty when it lists none. |  |
+| `POST` | `/api/playground/{run_id}/speech` | Speak a text: a WAV as base64 with its length. |  |
+| `POST` | `/api/playground/{run_id}/transcription` | Transcribe an uploaded recording (at most 25 MB; the size is checked before the upload is read whole). |  |
 
-## Calling it from a script
+### Benchmarks
 
-```bash
-# Plan without deploying
-curl -s localhost:8100/api/deployments/plan \
-  -H 'content-type: application/json' \
-  -d '{"recipe_id": "bundled/qwen3.8-27b"}' | jq .
+| Method | Path | What it does | MCP tool |
+|---|---|---|---|
+| `GET` | `/api/benchmarks` | Return all benchmarks sorted by date descending, each with its `view`. | `list_benchmarks` |
+| `POST` | `/api/benchmarks` | Start a new benchmark. Returns immediately with status='running'. | `run_benchmark` |
+| `GET` | `/api/benchmarks/latest-by-recipe` | Return the latest benchmark that measured something, for each recipe. | `latest_benchmarks_by_recipe` |
+| `GET` | `/api/benchmarks/recipe/{recipe_id}/latest` | Return the latest benchmark of a recipe that measured something. | `list_recipe_benchmarks` |
+| `GET` | `/api/benchmarks/recipe/{recipe_id}` | Return all benchmarks for a specific recipe. | `list_recipe_benchmarks` |
+| `GET` | `/api/benchmarks/{benchmark_id}` | Return a single benchmark by ID, with the view a detail page reads. | `get_benchmark` |
+| `DELETE` | `/api/benchmarks/{benchmark_id}` | Remove one benchmark result. 404 when there is none, 409 while it runs. | `delete_benchmark` |
+| `POST` | `/api/benchmarks/compare` | Compare multiple benchmark runs against each other. | `compare_benchmarks` |
 
-# Deploy
-curl -s localhost:8100/api/deployments \
-  -H 'content-type: application/json' \
-  -d '{"recipe_id": "bundled/qwen3.8-27b", "name": "qwen"}' | jq .
+### Recipes
 
-# Stop it, then clear the record
-curl -s -X DELETE localhost:8100/api/deployments/<id>
-curl -s -X DELETE localhost:8100/api/deployments/<id>
-```
+| Method | Path | What it does | MCP tool |
+|---|---|---|---|
+| `GET` | `/api/recipes/{recipe_id}` | One recipe, resolved, with its source and the engine it runs on. | `get_recipe` |
+| `GET` | `/api/recipes` | Every recipe, each with `fit`: whether it runs on this fleet. | `list_recipes` |
 
-A request with no `Origin` header — curl, a script, an MCP client — is not a browser and passes the CSRF check. A request carrying a *foreign* `Origin` is refused. See [the browser boundary](../architecture/overview.md).
+### Custom recipes and mods
+
+| Method | Path | What it does | MCP tool |
+|---|---|---|---|
+| `POST` | `/api/custom-files/recipes/validate` | Validate a recipe YAML without saving it. | `validate_recipe` |
+| `GET` | `/api/custom-files/recipes/list` | List all custom recipes. | `list_custom_recipes` |
+| `GET` | `/api/custom-files/recipes/{recipe_id}` | Get YAML content of a custom recipe. | `get_custom_recipe` |
+| `PUT` | `/api/custom-files/recipes/{recipe_id}` | Save/update a custom recipe's YAML content. | `save_custom_recipe` |
+| `DELETE` | `/api/custom-files/recipes/{recipe_id}` | Delete a custom recipe. | `delete_custom_recipe` |
+| `POST` | `/api/custom-files/recipes/upload` | Upload a recipe YAML file. |  |
+| `GET` | `/api/custom-files/mods/list` | List all custom mods. | `list_custom_mods` |
+| `GET` | `/api/custom-files/mods/{mod_id}` | Get all files from a custom mod. | `get_custom_mod` |
+| `PUT` | `/api/custom-files/mods/{mod_id}` | Save files for a custom mod. | `save_custom_mod` |
+| `DELETE` | `/api/custom-files/mods/{mod_id}` | Delete a custom mod. | `delete_custom_mod` |
+| `POST` | `/api/custom-files/mods/upload` | Upload a custom mod (currently placeholder — expects directory structure via POST). |  |
+
+### Recipe customizations
+
+| Method | Path | What it does | MCP tool |
+|---|---|---|---|
+| `GET` | `/api/recipes/customize/{recipe_id}` | Get current customizations for a recipe. | `get_recipe_customization` |
+| `PUT` | `/api/recipes/customize/{recipe_id}` | Save customizations for a recipe. | `save_recipe_customization` |
+| `DELETE` | `/api/recipes/customize/{recipe_id}` | Remove all customizations for a recipe, reverting to original YAML. | `delete_recipe_customization` |
+
+### Mods
+
+| Method | Path | What it does | MCP tool |
+|---|---|---|---|
+| `GET` | `/api/mods` | Every mod, bundled or installed. | `list_mods` |
+| `GET` | `/api/mods/{mod_id}` | One mod, with its files. | `get_mod` |
+
+### Engines
+
+| Method | Path | What it does | MCP tool |
+|---|---|---|---|
+| `GET` | `/api/engines` | Every engine the configured indexes publish (simulation: its fixed index). | `list_engines` |
+| `POST` | `/api/engines/refresh` | Re-fetch every configured engine index. | `refresh_engines` |
+| `POST` | `/api/engines/render` | Render the per-rank launch scripts for a recipe — the dry-run primitive. | `render_launch` |
+| `GET` | `/api/engines/{engine}/{variant}` | One engine variant's spec. | `get_engine` |
+| `GET` | `/api/engines/{engine}` | One engine's spec, its default variant. | `get_engine` |
+
+### Models
+
+| Method | Path | What it does | MCP tool |
+|---|---|---|---|
+| `GET` | `/api/models/sources` | The configured model sources. | `list_model_sources` |
+| `PUT` | `/api/models/sources` | Replace the configured model sources. | `set_model_sources` |
+| `POST` | `/api/models/download` | Start a snapshot download, or answer about the one already running. | `download_model` |
+| `GET` | `/api/models/downloads` | Every model download job, running or finished. | `model_download_status` |
+| `GET` | `/api/models/downloads/{job_id}` | One model download job. | `model_download_status` |
+| `POST` | `/api/models/downloads/{job_id}/cancel` | Cancel a running model download. | `cancel_model_download` |
+| `GET` | `/api/models` | The models in the control node's cache. | `list_models` |
+| `POST` | `/api/models/{model_id}/sync` | Replicate a model's cache entry to nodes, verified before publishing. | `sync_model` |
+| `GET` | `/api/models/{model_id}/verify` | Verify the control node's own copy: absent, partial or verified. | `verify_model` |
+| `GET` | `/api/models/{model_id}/presence` | Per node: absent, partial or verified — with what is missing if partial. | `get_model_presence` |
+| `GET` | `/api/models/{model_id}` | One cached model, with its config summary and revisions. | `get_model` |
+| `DELETE` | `/api/models/{model_id}` | Remove a cached model, here and on whichever nodes were named. | `delete_model` |
+
+### Images
+
+| Method | Path | What it does | MCP tool |
+|---|---|---|---|
+| `POST` | `/api/images/pull` | Start pulling an image on the control node, or on the nodes named. | `pull_image` |
+| `GET` | `/api/images/pulls` | Every image pull job, running or finished. | `image_pull_status` |
+| `GET` | `/api/images/pulls/{job_id}` | One image pull job. | `image_pull_status` |
+| `POST` | `/api/images/pulls/{job_id}/cancel` | Cancel a running image pull. | `cancel_image_pull` |
+| `GET` | `/api/images/registry` | Where nodes pull from, in which mode, and whether it is up. | `get_image_registry` |
+| `POST` | `/api/images/registry/start` | Start the registry on the control node. Idempotent. | `start_image_registry` |
+| `POST` | `/api/images/registry/stop` | Stop the registry on the control node. Idempotent. | `stop_image_registry` |
+| `POST` | `/api/images/registry/seed` | Copy an image into the local registry, digest preserved and verified. | `seed_image_registry` |
+| `POST` | `/api/images/sync` | Copy an image to the nodes named. | `sync_image` |
+| `GET` | `/api/images/presence` | Whether each node holds an image, by reference. | `get_image_presence` |
+| `GET` | `/api/images` | The images held on the control node. | `list_images` |
+| `DELETE` | `/api/images` | Delete an image here, and on any nodes named. | `delete_image` |
+
+### Engine caches
+
+| Method | Path | What it does | MCP tool |
+|---|---|---|---|
+| `GET` | `/api/cache` | The engine caches on every node, with their sizes. | `list_cache` |
+| `POST` | `/api/cache/clean` | Empty one named cache on one node. | `clean_cache` |
+| `POST` | `/api/cache/clean-all` | Empty every engine cache on one node. | `clean_all_caches` |
+
+### Nodes
+
+| Method | Path | What it does | MCP tool |
+|---|---|---|---|
+| `GET` | `/api/nodes/discover` | Browse the LAN for peers over mDNS. | `discover_nodes` |
+| `GET` | `/api/nodes/diagnostics` | Findings about the cluster's identity and networking, with remedies. | `get_node_diagnostics` |
+| `POST` | `/api/nodes/join-tokens` | Mint a single-use join token and the command that spends it. |  |
+| `DELETE` | `/api/nodes/join-tokens/{token_id}` | End a join token that nobody has used yet. |  |
+| `GET` | `/api/nodes` | Every registered node, control plane first. | `list_nodes` |
+| `POST` | `/api/nodes` | Register a node. The id is minted here and is not a client's to choose. | `add_node` |
+| `GET` | `/api/nodes/{node_id}` | One node by its minted id. | `get_node` |
+| `PATCH` | `/api/nodes/{node_id}` | Change a node's editable fields. | `update_node` |
+| `DELETE` | `/api/nodes/{node_id}` | Forget a node. | `remove_node` |
+| `GET` | `/api/nodes/{node_id}/host-key` | The SSH host key the node offers, for the operator to confirm. | `get_node_host_key` |
+| `GET` | `/api/nodes/{node_id}/signals` | Memory pressure on one node: PSI and the reclaim counters. | `get_node_signals` |
+| `GET` | `/api/nodes/{node_id}/events` | What the node's host reported, newest first: Xid, OOM kills, stalls. | `get_node_events` |
+| `GET` | `/api/nodes/{node_id}/health` | What the health sweep last found on a node: the doctor's light checks, read through the node's agent on an interval, nothing repaired. | `get_node_health` |
+| `GET` | `/api/nodes/{node_id}/helper` | The node's privileged helper, one reading per unit. | `get_node_helper` |
+| `POST` | `/api/nodes/{node_id}/install` | Install, enrol and start the agent on a registered node. | `install_node_agent` |
+| `POST` | `/api/nodes/{node_id}/gpu-wired-limit` | Set how much of a Mac's memory its GPU may keep (`iogpu.wired_limit_mb`). | `set_gpu_wired_limit` |
+| `GET` | `/api/nodes/{node_id}/gpu-clock-limit` | The graphics clock limit a node's helper holds, and what it can be set to. | `get_gpu_clock_limit` |
+| `POST` | `/api/nodes/{node_id}/gpu-clock-limit` | Limit a GB10's graphics clock, or take the limit away with 0. | `set_gpu_clock_limit` |
+| `POST` | `/api/nodes/{node_id}/helper/install` | Install or reinstall the privileged helper on a node over SSH. |  |
+| `POST` | `/api/nodes/{node_id}/update` | Update a node's agent over its own stream — no SSH. | `update_node_agent` |
+| `POST` | `/api/nodes/{node_id}/outbound-probe` | Check now whether the node reaches the Hugging Face Hub and its registries. | `probe_node_outbound` |
+| `GET` | `/api/nodes/{node_id}/doctor` | Why is this node not working, read-only. Never changes anything. | `diagnose_node` |
+| `POST` | `/api/nodes/{node_id}/doctor` | Diagnose, repair what is safely repairable, and check again. | `treat_node` |
+| `GET` | `/api/nodes/{node_id}/doctor/history` | What the doctor found and did on a node, kept, newest first. | `get_node_doctor_history` |
+| `POST` | `/api/nodes/{node_id}/admit` | Admit a node that joined with a token and is awaiting approval. |  |
+| `POST` | `/api/nodes/{node_id}/deny` | Refuse a node that joined with a token. |  |
+| `GET` | `/api/trials` | Trials, newest first, of one node when `node_id` is given. | `list_setting_trials` |
+| `POST` | `/api/trials` | Measure `setting` at `value` against what the node has, on a serving run. | `start_setting_trial` |
+| `GET` | `/api/trials/runs` | The runs on a node that a trial can measure: serving, chat, on that node. | `list_trial_runs` |
+| `GET` | `/api/trials/{trial_id}` | One trial: its legs (each an ordinary benchmark), the verdict in speed, temperature and power, and whether the setting was put back. | `get_setting_trial` |
+| `POST` | `/api/trials/{trial_id}/cancel` | Stop a trial now and put the setting back as it was. | `cancel_setting_trial` |
+| `POST` | `/api/trials/{trial_id}/keep` | After a completed trial: record, on the server, that the tried value stays. | `keep_setting_trial` |
+| `POST` | `/api/trials/{trial_id}/stop-restoring` | Stop trying to put a setting back. Whatever is still owed is dropped, with a note naming what each node may still hold and how to clear it, and the node and run are free for another measurement. | `stop_restoring_setting_trial` |
+| `POST` | `/api/trials/{trial_id}/apply` | After a measurement that could not tell (too much other traffic, or a figure missing): set the tried value on every node anyway. | `apply_setting_trial_anyway` |
+| `POST` | `/api/trials/{trial_id}/undo` | After a completed trial: put each node back as it was, where it still holds what the trial set. | `undo_setting_trial` |
+
+### Fabric
+
+| Method | Path | What it does | MCP tool |
+|---|---|---|---|
+| `GET` | `/api/fabric` | Every node's fabric as its agent last reported it, and the plan. | `get_fabric` |
+| `POST` | `/api/fabric/apply` | Apply the plan on the proposed nodes through each node's own agent. | `apply_fabric` |
+
+### Discovery
+
+| Method | Path | What it does | MCP tool |
+|---|---|---|---|
+| `POST` | `/api/discovery` | Run network discovery and return detected + recommended changes. | `run_discovery` |
+| `GET` | `/api/discovery/validation` | Run and return network health validation. | `get_discovery_validation` |
+
+### Memory and GPU
+
+| Method | Path | What it does | MCP tool |
+|---|---|---|---|
+| `GET` | `/api/memory` | One memory and GPU block per registered node, control plane first. | `get_memory` |
+| `GET` | `/api/memory/history` | GPU use, temperature, power and memory of every node over the last hour. | `get_usage_history` |
+| `DELETE` | `/api/memory/processes/{pid}` | End one GPU process, on whichever node holds it. | `kill_gpu_process` |
+
+### OCI collections
+
+| Method | Path | What it does | MCP tool |
+|---|---|---|---|
+| `GET` | `/api/oci/registries` | List all configured registries with connectivity status. | `list_oci_registries` |
+| `POST` | `/api/oci/registries` | Add a new registry. | `add_oci_registry` |
+| `PUT` | `/api/oci/registries/{name}` | Update an existing registry. | `update_oci_registry` |
+| `DELETE` | `/api/oci/registries/{name}` | Remove a registry. | `delete_oci_registry` |
+| `GET` | `/api/oci/registries/{name}/test-connection` | Test connectivity to a registry. | `test_oci_registry` |
+| `GET` | `/api/oci/registries/{name}/versions` | Get available version tags for a registry. | `list_oci_registry_versions` |
+| `GET` | `/api/oci/collections` | List available recipe collections from one or more registries. | `list_oci_collections` |
+| `GET` | `/api/oci/collections/{name}/recipes` | List individual recipes in a collection. | `list_collection_recipes` |
+| `GET` | `/api/oci/collections/{name}/state` | A collection's newest version, and each recipe's one state in it. | `get_collection_state` |
+| `POST` | `/api/oci/collections/{name}/apply` | Install or update the named recipes of a collection, one result each. | `apply_collection` |
+| `POST` | `/api/oci/install` | Install a recipe collection from an OCI registry. | `install_collection` |
+| `POST` | `/api/oci/recipes/install` | Install a single recipe from a collection. | `install_oci_recipe` |
+| `POST` | `/api/oci/recipes/update/{recipe_name}` | Update an existing OCI-installed recipe. | `update_oci_recipe` |
+| `DELETE` | `/api/oci/recipes/{recipe_name}` | Uninstall an OCI-installed recipe. | `uninstall_oci_recipe` |
+| `GET` | `/api/oci/check` | Check for available updates for installed OCI recipes. | `check_oci_updates` |
+| `POST` | `/api/oci/update` | Apply pending updates. | `apply_oci_updates` |
+| `GET` | `/api/oci/recipes/meta` | List all installed OCI recipes with their metadata. | `list_oci_recipe_meta` |
+| `GET` | `/api/oci/recipes/meta/{recipe_name}` | Get metadata for a specific OCI-installed recipe. | `get_oci_recipe_meta` |
+| `GET` | `/api/oci/auto-update/settings` | Get auto-update configuration. | `get_oci_auto_update` |
+| `PUT` | `/api/oci/auto-update/settings` | Update auto-update configuration. | `set_oci_auto_update` |
+| `POST` | `/api/oci/auto-update/run` | Manually trigger an auto-update run. | `run_oci_auto_update` |
+| `POST` | `/api/oci/cache/clear` | Clear OCI meta cache. Optionally clear a specific cache entry. | `clear_oci_cache` |
+| `POST` | `/api/oci/background/start` | Start the background update checker. |  |
+| `POST` | `/api/oci/background/stop` | Stop the background update checker. |  |
+
+### Settings and secrets
+
+| Method | Path | What it does | MCP tool |
+|---|---|---|---|
+| `GET` | `/api/settings` | Every setting: the editable ones, the environment block and the derived cluster block. | `get_settings` |
+| `PUT` | `/api/settings` | Change editable settings; `unset` lists keys to return to their default. | `update_settings` |
+| `GET` | `/api/settings/secrets` | Return masked secret values — never exposes the raw token. | `get_secrets` |
+| `PUT` | `/api/settings/secrets` | Persist one or more secrets to the local secrets file (chmod 600). | `set_secret` |
+| `DELETE` | `/api/settings/secrets/{key}` | Remove one secret. | `delete_secret` |
+
+### Features
+
+| Method | Path | What it does | MCP tool |
+|---|---|---|---|
+| `GET` | `/api/config` | Return the current application configuration to the frontend. | `get_config` |
+
+### MCP sign-in grants
+
+| Method | Path | What it does | MCP tool |
+|---|---|---|---|
+| `GET` | `/api/oauth/grants` | The MCP clients that hold a live grant, for Settings → Access. |  |
+| `DELETE` | `/api/oauth/grants/{client_id}` | Disconnect a client: every token it holds stops working at once. |  |
+
+### Sign-in
+
+| Method | Path | What it does | MCP tool |
+|---|---|---|---|
+| `GET` | `/auth/login` | Redirect to OIDC provider login page. |  |
+| `GET` | `/auth/callback` | Exchange authorization code for tokens. |  |
+| `POST` | `/auth/logout` | Invalidate current token and clear cookie. |  |
+| `GET` | `/auth/me` | Get current user info. |  |
+
+### Agent downloads
+
+| Method | Path | What it does | MCP tool |
+|---|---|---|---|
+| `GET` | `/agent/bundle` | The packaged agent bundle for one target, with its SHA-256 in a header. |  |
+| `GET` | `/agent/bin` | The packaged agent binary for one target, with its SHA-256 in a header. |  |
+
+### Streams
+
+| Method | Path | What it does | MCP tool |
+|---|---|---|---|
+| `GET` | `/sse/metrics` | Stream memory metrics via SSE. |  |
+| `GET` | `/sse/logs/{deployment_id}` | Stream deployment logs via SSE. |  |
+| `GET` | `/sse/models` | Stream model download progress via SSE. |  |
+| `GET` | `/sse/images` | Stream engine image pull progress via SSE. |  |
+| `GET` | `/sse/events/deployments` | Stream deployment lifecycle events via SSE. |  |
+
+### Service
+
+| Method | Path | What it does | MCP tool |
+|---|---|---|---|
+| `GET` | `/health` | Liveness and role; `?role=leader` answers 503 on a standby. |  |
+| `GET` | `/version` | The running version. |  |
+| `GET` | `/api/mcp/tools` | The MCP tool catalogue, for the Settings page. |  |
+<!-- /generated:api-routes -->

@@ -11,10 +11,9 @@ import { expect, type APIRequestContext, type Locator, type Page } from "@playwr
 export interface AppConfig {
   auth_enabled: boolean;
   mcp_enabled: boolean;
-  cluster_enabled: boolean;
   benchmarking_enabled: boolean;
+  playground_enabled: boolean;
   simulation_mode: boolean;
-  runtime: string;
 }
 
 export interface Deployment {
@@ -42,9 +41,10 @@ export const NAV_GROUPS = [
 ] as const;
 
 /** The labels the sidebar should carry, given whether benchmarking is on. */
-export function expectedNavLabels(benchmarking = false): string[] {
+export function expectedNavLabels(benchmarking = false, playground = false): string[] {
   const labels: string[] = NAV_GROUPS.map((item) => item.label);
   if (benchmarking) labels.splice(2, 0, "Benchmarks");
+  if (playground) labels.splice(benchmarking ? 3 : 2, 0, "Playground");
   return labels;
 }
 
@@ -62,8 +62,8 @@ export async function listDeployments(request: APIRequestContext): Promise<Deplo
 
 /** Remove every deployment for a recipe, so a spec starts from a known state.
  *
- * DELETE stops an active deployment and removes a terminal one, so it takes
- * two passes to clear a running job out of the history.
+ * `?remove=true` stops a live deployment and clears its record in one request;
+ * a plain DELETE only stops, and leaves the record as history.
  */
 export async function purgeDeployments(
   request: APIRequestContext,
@@ -73,7 +73,7 @@ export async function purgeDeployments(
     const mine = (await listDeployments(request)).filter((d) => d.recipe_id === recipeId);
     if (mine.length === 0) return;
     for (const deployment of mine) {
-      await request.delete(`/api/deployments/${deployment.id}`);
+      await request.delete(`/api/deployments/${deployment.id}?remove=true`);
     }
   }
 }

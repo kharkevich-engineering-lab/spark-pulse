@@ -56,6 +56,12 @@ message ActionSpec {
   // configuration, so the doctor gates it behind a confirmation.
   bool disruptive = 5;
   Platform platform = 6;
+  // How long the helper lets the action run before it answers "timed out" (its
+  // outcome then unknown). Zero for the requests the protocol itself answers.
+  // The control plane's wait for a relayed request is derived from the
+  // longest of these (`tools/helper.py`), and a test holds each action's Rust
+  // `TIMEOUT` to what is declared here.
+  uint32 timeout_seconds = 7;
 }
 
 // An absent `capabilities` or `write_paths` is the empty list: the action
@@ -91,6 +97,9 @@ message HelperRequest {
     SetTimeSync set_time_sync = 29;
     // A kernel command-line snippet for a known kernel problem (#267).
     SetKernelCmdlineSnippet set_kernel_cmdline_snippet = 30;
+    // A GB10's graphics clock limit, and the read of what is set.
+    SetGpuClockLimit set_gpu_clock_limit = 31;
+    GetGpuClockLimit get_gpu_clock_limit = 32;
 
     // A Mac's (#532).
     SetGpuWiredLimit set_gpu_wired_limit = 40;
@@ -124,6 +133,8 @@ message HelperReply {
     GpuPersistenceSet gpu_persistence_set = 27;
     TimeSyncSet time_sync_set = 28;
     KernelCmdlineSnippetSet kernel_cmdline_snippet_set = 29;
+    GpuClockLimitSet gpu_clock_limit_set = 30;
+    GpuClockLimitRead gpu_clock_limit_read = 31;
 
     GpuWiredLimitSet gpu_wired_limit_set = 40;
     CachesPurged caches_purged = 41;
@@ -135,6 +146,7 @@ message HelperReply {
   }
 }
 
+// Ask a unit who it is: its version, binary digest, protocol and what it offers here.
 message Hello {
   option (action) = {
     capability: "protocol.hello"
@@ -164,6 +176,7 @@ message Unavailable {
   string reason = 2;
 }
 
+// Check that a unit answers.
 message Ping {
   option (action) = {
     capability: "protocol.ping"
@@ -298,6 +311,7 @@ message WriteKernelKnobs {
     unit: ACTIONS
     write_paths: ["/proc/sys/vm/drop_caches", "/proc/sys/vm/compact_memory"]
     disruptive: false
+    timeout_seconds: 30
   };
   // 0 leaves it alone; 1 page cache, 2 slab, 3 both.
   uint32 drop_caches = 1;
@@ -327,6 +341,7 @@ message ChownEngineCaches {
     capabilities: ["CAP_CHOWN", "CAP_FOWNER", "CAP_DAC_READ_SEARCH"]
     write_paths: ["~/.cache"]
     disruptive: false
+    timeout_seconds: 30
   };
   // `~/`-relative directories, e.g. `~/.cache/vllm`.
   repeated string dirs = 1;
@@ -369,6 +384,7 @@ message EnableLinger {
     unit: ACTIONS
     write_paths: ["/var/lib/systemd/linger"]
     disruptive: false
+    timeout_seconds: 20
   };
   string user = 1;
 }
@@ -389,6 +405,7 @@ message AddAgentUserToGroup {
     unit: ACTIONS
     write_paths: ["/etc/group", "/etc/group-", "/etc/gshadow", "/etc/gshadow-", "/etc/.pwd.lock"]
     disruptive: true
+    timeout_seconds: 20
   };
   string group = 1;
 }
@@ -409,6 +426,7 @@ message RestartDocker {
     capability: "action.restart_docker"
     unit: ACTIONS
     disruptive: true
+    timeout_seconds: 90
   };
   bool force = 1;
 }
@@ -432,6 +450,7 @@ message RestartUserManager {
     capability: "action.restart_user_manager"
     unit: ACTIONS
     disruptive: true
+    timeout_seconds: 20
   };
   uint32 uid = 1;
 }
@@ -454,6 +473,7 @@ message MoveAsideBuildkitDb {
     unit: ACTIONS
     write_paths: ["/var/lib/docker"]
     disruptive: true
+    timeout_seconds: 90
   };
   bool force = 1;
 }
@@ -482,6 +502,7 @@ message SetTuning {
     unit: ACTIONS
     write_paths: ["/etc/systemd/system", "/etc/sysctl.d", "/proc/sys/vm"]
     disruptive: false
+    timeout_seconds: 90
   };
   string id = 1;
   string direction = 2;
@@ -495,6 +516,7 @@ message SetConsequentialTuning {
     unit: ACTIONS
     write_paths: ["/etc/systemd/system", "/etc/sysctl.d", "/proc/sys/vm"]
     disruptive: true
+    timeout_seconds: 90
   };
   string id = 1;
   string direction = 2;
@@ -536,6 +558,7 @@ message SetGpuPersistence {
     unit: ACTIONS
     write_paths: ["/etc/systemd/system"]
     disruptive: false
+    timeout_seconds: 60
   };
 }
 
@@ -554,6 +577,63 @@ message GpuPersistenceSet {
   bool manager_unanswered = 4;
 }
 
+// Limit a GB10's graphics clock (`nvidia-smi -lgc 1400,<max_mhz>`), kept across
+// a reboot by one fixed-text oneshot unit this action writes, and take it away
+// again with `max_mhz = 0` (`nvidia-smi -rgc`, unit disabled and removed). The
+// caller names a number and nothing else: 0, or 1400 up to the GPU's own
+// `clocks.max.gr`, read from the driver on the node. A limit set by hand
+// cannot be read (the driver reports no locked-clock value), so "off" resets
+// the clocks to the driver's default, the hand-set one included. A failure
+// after the unit was written takes it back out; one that cannot says
+// `partial:` and what ran.
+message SetGpuClockLimit {
+  option (action) = {
+    capability: "action.set_gpu_clock_limit"
+    unit: ACTIONS
+    write_paths: ["/etc/systemd/system"]
+    disruptive: false
+    timeout_seconds: 60
+  };
+  // 0 removes the limit.
+  uint32 max_mhz = 1;
+}
+
+message GpuClockLimitSet {
+  // What was asked: the limit now in force, 0 for none.
+  uint32 limit_mhz = 1;
+  // The GPU's own maximum (`clocks.max.gr`), 0 when the driver did not say.
+  uint32 max_mhz = 2;
+  // The limit is applied again at boot (the unit is enabled).
+  bool persisted = 3;
+  // The unit is active now: the limit was applied since the node last started.
+  bool active = 4;
+}
+
+// What this helper holds: the limit its unit applies, from the unit file, and
+// the GPU's maximum. Writes nothing. The driver does not report a locked
+// clock, so a limit set by hand is not seen here.
+message GetGpuClockLimit {
+  option (action) = {
+    capability: "action.get_gpu_clock_limit"
+    unit: ACTIONS
+    disruptive: false
+    timeout_seconds: 15
+  };
+}
+
+message GpuClockLimitRead {
+  // 0 when no limit of ours is set.
+  uint32 limit_mhz = 1;
+  uint32 max_mhz = 2;
+  // From `systemctl is-enabled`: the limit is applied again at boot. Absent
+  // when systemd did not answer: unknown is not "not applied".
+  optional bool persisted = 3;
+  // From `systemctl is-active`: it has been applied since the node last
+  // started. A limit that is persisted and not active failed at boot. Absent
+  // when systemd did not answer.
+  optional bool active = 4;
+}
+
 // `timedatectl set-ntp true|false`, then a read of the answer back. Reversible;
 // not disruptive. The caller names a switch and nothing else. A failure after
 // the switch was set says so in its detail (`partial: ...`).
@@ -562,6 +642,7 @@ message SetTimeSync {
     capability: "action.set_time_sync"
     unit: ACTIONS
     disruptive: false
+    timeout_seconds: 70
   };
   bool enabled = 1;
 }
@@ -596,6 +677,7 @@ message SetKernelCmdlineSnippet {
     unit: ACTIONS
     write_paths: ["/etc/default/grub.d", "/boot/grub"]
     disruptive: true
+    timeout_seconds: 160
   };
   KernelSnippetId id = 1;
   bool enabled = 2;
@@ -621,6 +703,7 @@ message SetGpuWiredLimit {
     write_paths: ["/etc/spark-pulse"]
     disruptive: false
     platform: DARWIN
+    timeout_seconds: 45
   };
   // 0 gives the choice back to macOS.
   uint32 limit_mb = 1;
@@ -639,6 +722,7 @@ message SamplePowermetrics {
     unit: ACTIONS
     disruptive: false
     platform: DARWIN
+    timeout_seconds: 15
   };
 }
 
@@ -656,6 +740,7 @@ message PurgeCaches {
     unit: ACTIONS
     disruptive: false
     platform: DARWIN
+    timeout_seconds: 70
   };
 }
 
@@ -670,6 +755,7 @@ message SetServingPower {
     unit: ACTIONS
     disruptive: false
     platform: DARWIN
+    timeout_seconds: 30
   };
 }
 
@@ -694,6 +780,7 @@ message ConfigureFabricPort {
     capability: "action.configure_fabric_port"
     unit: ACTIONS
     disruptive: true
+    timeout_seconds: 60
   };
   string netdev = 1;
   // `<ip>/<prefix>`, e.g. `192.168.177.11/24`.
@@ -730,6 +817,7 @@ message UpdateHelper {
     write_paths: ["/usr/local/lib/spark-pulse", "/etc/spark-pulse"]
     disruptive: true
     platform: ANY_PLATFORM
+    timeout_seconds: 60
   };
 }
 

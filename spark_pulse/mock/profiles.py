@@ -107,6 +107,12 @@ class NodeProfile:
     #: has no recording (#245 did not run on it), so its figures are plausible
     #: ones for an idle RTX 3060. ``gpu_source`` is what the agent reports.
     gpu_utilization_percent: float = 12.0
+    #: How busy the CPUs read: all together, and the busiest core.
+    cpu_percent: float = 6.0
+    cpu_busiest_core_percent: float = 31.0
+    #: The hottest sensor the node publishes (a GB10 reads its GPU well below it).
+    hottest_sensor_celsius: float | None = 68.0
+    hottest_sensor_name: str = "acpitz (thermal_zone3)"
     gpu_temperature_celsius: float = 41.0
     gpu_power_watts: float = 46.5
     gpu_source: str = "nvml"
@@ -606,6 +612,13 @@ def profile_for(address: str) -> NodeProfile:
 #: ``mixed-mac`` is a Spark and a Mac (#522). Each row is
 #: (name, address, is_control_plane, schedulable).
 FLEETS: dict[str, tuple[tuple[str, str, bool, bool], ...]] = {
+    # The two default Sparks, both reporting one machine-id (Sparks ship
+    # duplicates): the fleet the duplicate-id diagnostic is tested on. The
+    # default fleet is a healthy install and has two distinct ids.
+    "duplicate-id": (
+        ("spark-01", "192.168.1.100", True, True),
+        ("spark-02", "10.0.0.11", False, True),
+    ),
     "control-only": (
         ("control-01", "192.168.1.100", True, False),
         ("spark-02", "10.0.0.11", False, True),

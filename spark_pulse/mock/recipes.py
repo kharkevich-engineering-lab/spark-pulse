@@ -150,6 +150,7 @@ _RECIPES = [
 def _canned(recipe: dict[str, Any]) -> dict[str, Any]:
     """Shape a canned recipe like a parsed one."""
     out = {"id": recipe["name"], "is_customized": False, **recipe}
+    out.setdefault("mods", [])
     out.setdefault("recipe_version", "1")
     out.setdefault("engine", None)
     out.setdefault("engines", ["vllm"])
@@ -158,6 +159,20 @@ def _canned(recipe: dict[str, Any]) -> dict[str, Any]:
     out.setdefault("serves", "chat")
     out["params"] = dict(recipe.get("defaults", {}))
     out["engine_support"] = recipe_sources.engine_support(out)
+    return out
+
+
+def _listed(recipe: dict[str, Any]) -> dict[str, Any]:
+    """A canned recipe as the listing answers it: production's summary shape.
+
+    ``recipe_sources.summarize`` sends the summary fields, never the command or
+    the per-engine blocks; the detail keeps both.
+    """
+    out = {f: recipe[f] for f in SUMMARY_FIELDS if f in recipe}
+    if recipe.get("memory_gib"):
+        out["memory_gib"] = recipe["memory_gib"]
+    out["download_plan"] = None
+    out["is_customized"] = recipe.get("is_customized", False)
     return out
 
 
@@ -175,9 +190,9 @@ def list_recipes() -> list[dict[str, Any]]:
             for p in payloads
         ]
     else:
-        listed = [_canned(r) for r in _RECIPES]
+        listed = [_listed(_canned(r)) for r in _RECIPES]
     seen = {r["id"] for r in listed}
-    return listed + [r for r in _collection_installed() if r["id"] not in seen]
+    return listed + [_listed(r) for r in _collection_installed() if r["id"] not in seen]
 
 
 def _collection_installed() -> list[dict[str, Any]]:
@@ -231,9 +246,9 @@ def get_recipe(recipe_id: str) -> dict[str, Any] | None:
         )
     if recipe is None:
         return None
-    recipe_sources.apply_customization(
-        recipe, custom_recipes.get_customization_for(recipe)
-    )
+    customization = custom_recipes.get_customization_for(recipe)
+    recipe_sources.apply_customization(recipe, customization)
+    recipe["is_customized"] = customization is not None
     return recipe
 
 

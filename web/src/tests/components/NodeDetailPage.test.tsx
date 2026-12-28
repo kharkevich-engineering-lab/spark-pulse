@@ -20,12 +20,13 @@ vi.mock("@/lib/api", () => ({
   fetchUsageHistory: vi.fn(() => Promise.resolve({ now: 40, started_at: 0, nodes: [] })),
   fetchNodeSignals: vi.fn(() => Promise.reject(new Error("not asked"))),
   fetchNodeHelper: vi.fn(() => Promise.reject(new Error("not asked"))),
+  fetchGpuClockLimit: vi.fn(() => Promise.reject(new Error("not asked"))),
+  setGpuClockLimit: vi.fn(),
   fetchNodeHealth: vi.fn(() => Promise.reject(new Error("not asked"))),
   fetchNodeEvents: vi.fn(() => Promise.reject(new Error("not asked"))),
   fetchNodeDoctorHistory: vi.fn(() => Promise.reject(new Error("not asked"))),
   fetchFabric: vi.fn(),
   fetchMemory: vi.fn(),
-  connectMetricsStream: vi.fn(),
   killGpuProcess: vi.fn(),
   fetchNodeDoctor: vi.fn(),
   treatNode: vi.fn(),
@@ -41,8 +42,17 @@ vi.mock("@/lib/api", () => ({
   connectEventStream: vi.fn(() => () => {}),
 }));
 
+// The metrics stream is the shared SSE hook; its callback is kept so a test
+// can push a frame.
+let metricsFrame: (event: string, data: unknown) => void = () => {};
+vi.mock("@/hooks/useSSEConnection", () => ({
+  useSSEConnection: vi.fn((url: string, cb: (event: string, data: unknown) => void) => {
+    if (url === "/sse/metrics") metricsFrame = cb;
+    return { state: "connected", reconnect_attempts: 0 };
+  }),
+}));
+
 import {
-  connectMetricsStream,
   fetchFabric,
   fetchMemory,
   fetchNodeDiagnostics,
@@ -50,6 +60,7 @@ import {
   fetchNodeDoctorHistory,
   fetchNodeHealth,
   fetchNodeHelper,
+  fetchGpuClockLimit,
   fetchNodes,
   killGpuProcess,
   probeNodeOutbound,
@@ -125,7 +136,6 @@ describe("NodeDetailPage", () => {
     vi.mocked(fetchNodes).mockResolvedValue([CONTROL, PEER]);
     vi.mocked(fetchNodeDiagnostics).mockResolvedValue({ findings: [] });
     vi.mocked(fetchMemory).mockResolvedValue({ nodes: [stats()] } as never);
-    vi.mocked(connectMetricsStream).mockReturnValue(() => {});
     vi.mocked(fetchFabric).mockResolvedValue({
       transport: true,
       nodes: [
@@ -162,18 +172,15 @@ describe("NodeDetailPage", () => {
 
   it("lists a throttled GPU as a finding, and drops it on the poll that clears it", async () => {
     let push: (event: string, data: unknown) => void = () => {};
-    vi.mocked(connectMetricsStream).mockImplementation((cb) => {
-      push = cb;
-      return () => {};
-    });
+    push = (event, data) => metricsFrame(event, data);
     const throttled = stats();
     throttled.gpu = [{ ...throttled.gpu[0], throttle_reasons: ["sw_power_cap"], throttle_faults: ["power_cap"] }];
     vi.mocked(fetchMemory).mockResolvedValue({ nodes: [throttled] } as never);
     renderAt("/cluster/peer");
 
     const finding = await screen.findByTestId("node-finding-peer");
-    expect(finding).toHaveTextContent("GB10 is throttled: Power cap.");
-    expect(screen.getByTestId("gpu-throttle-chip")).toHaveTextContent("Power cap");
+    expect(finding).toHaveTextContent("GB10: Held at the power limit.");
+    expect(screen.getByTestId("gpu-throttle-chip")).toHaveTextContent("Held at the power limit");
 
     const idle = stats();
     idle.gpu = [{ ...idle.gpu[0], throttle_reasons: ["idle"], throttle_faults: [] }];
@@ -349,12 +356,37 @@ describe("NodeDetailPage", () => {
     await waitFor(() => expect(fetchNodeDoctor).toHaveBeenCalledTimes(2));
   });
 
-  it("says why when the fabric could not be read, and keeps the page when diagnostics fail", async () => {
+  it("says why when the fabric could not be read, and does not call unread findings 'none'", async () => {
     vi.mocked(fetchFabric).mockRejectedValue(new Error("fabric gone"));
     vi.mocked(fetchNodeDiagnostics).mockRejectedValue(new Error("no"));
     renderAt("/cluster/peer");
     expect(await screen.findByText("fabric gone")).toBeInTheDocument();
-    expect(screen.getByText("No findings.")).toBeInTheDocument();
+    expect(await screen.findByText("Could not read the node findings: no")).toBeInTheDocument();
+    expect(screen.queryByText("No findings.")).toBeNull();
+  });
+
+  it("offers the clock limit to a GB10 and to no other GPU", async () => {
+    vi.mocked(fetchGpuClockLimit).mockResolvedValue({
+      supported: true,
+      measuring: false,
+      reason: "",
+      detail: "",
+      limit_mhz: 0,
+      max_mhz: 3003,
+      persisted: false,
+      active: false,
+      min_mhz: 1400,
+      recommended_mhz: 2200,
+    });
+    const first = renderAt("/cluster/peer");
+    expect(await screen.findByRole("heading", { name: "GPU clock limit" })).toBeInTheDocument();
+    first.unmount();
+    vi.mocked(fetchMemory).mockResolvedValue({
+      nodes: [stats({ gpu: [{ ...stats().gpu[0], name: "NVIDIA GeForce RTX 3060" }] })],
+    } as never);
+    renderAt("/cluster/peer");
+    await screen.findByText("64%");
+    expect(screen.queryByRole("heading", { name: "GPU clock limit" })).toBeNull();
   });
 
   it("shows the memory, the GPU, the disks and what could not be read on one page", async () => {

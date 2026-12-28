@@ -48,7 +48,7 @@ describe("JoinNodeDialog", () => {
     await user.click(screen.getByRole("switch", { name: "Admit on arrival" }));
     await user.click(screen.getByRole("button", { name: "Create command" }));
 
-    expect(createJoinToken).toHaveBeenCalledWith({ name: "spark-03", ttl_seconds: 900, preapproved: true, sudoers: true, helper: false });
+    expect(createJoinToken).toHaveBeenCalledWith({ name: "spark-03", ttl_seconds: 900, preapproved: true, sudoers: true, helper: false, boot: false });
     expect(await screen.findByTestId("join-command")).toHaveTextContent("--token-stdin");
     // The command carries no token: it is shown on its own, to paste at the prompt.
     expect(screen.getByTestId("join-command")).not.toHaveTextContent("SECRET");
@@ -120,6 +120,18 @@ describe("JoinNodeDialog", () => {
     await user.type(screen.getByLabelText("Name"), "spark-03");
     await user.click(screen.getByRole("button", { name: "Create command" }));
     expect(createJoinToken).toHaveBeenCalledWith(expect.objectContaining({ preapproved: false }));
+  });
+
+  it("offers start at boot as a Mac option, off until it is chosen", async () => {
+    const user = userEvent.setup();
+    vi.mocked(createJoinToken).mockResolvedValue(TOKEN);
+    render(<JoinNodeDialog onClose={() => {}} />);
+    const boot = screen.getByRole("switch", { name: "Start at boot (Mac only)" });
+    expect(boot).toHaveAttribute("aria-checked", "false");
+    await user.type(screen.getByLabelText("Name"), "mini");
+    await user.click(boot);
+    await user.click(screen.getByRole("button", { name: "Create command" }));
+    expect(createJoinToken).toHaveBeenCalledWith(expect.objectContaining({ boot: true }));
   });
 
   it("defaults to the shortest lifetime", async () => {

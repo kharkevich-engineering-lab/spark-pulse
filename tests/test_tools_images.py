@@ -445,15 +445,63 @@ class TestDeletion:
                     {"id": "d2", "status": "stopped", "image_ref": VLLM_REF},
                 ],
             ),
-            patch.object(
-                tools.docker,
-                "list_managed_containers",
-                catalogue.list_managed_containers,
-            ),
         ):
             in_use = images.images_in_use()
 
         assert in_use[VLLM_REF] == ["d1", "c1"]
+
+    def test_in_use_asks_the_named_nodes_through_their_agents(self, catalogue, nodes):
+        """A container on a peer holds the image there, and the control plane's
+        own Docker socket is never the one asked."""
+        from spark_pulse import tools
+        from spark_pulse.tools.docker import ContainerMetadata
+
+        nodes.docker("n1").run_container(
+            image=VLLM_REF,
+            name="spark-pulse-peer",
+            env_vars={},
+            metadata=ContainerMetadata(deployment="peer-run", image=VLLM_REF),
+        )
+        with patch.object(tools.deployment_records, "load", return_value=[]):
+            alone = images.images_in_use()
+            asked = images.images_in_use(["n1"], nodes.services)
+
+        assert VLLM_REF not in alone
+        assert asked[VLLM_REF] == ["peer-run"]
+
+    def test_a_node_that_cannot_be_asked_does_not_stop_the_answer(
+        self, catalogue, nodes
+    ):
+        from spark_pulse import tools
+
+        nodes.fail("n2")
+        nodes.docker("n2").list_managed_containers = lambda *a, **k: (
+            _ for _ in ()
+        ).throw(RuntimeError("not_connected"))
+        with patch.object(
+            tools.deployment_records,
+            "load",
+            return_value=[{"id": "d1", "status": "starting", "image_ref": VLLM_REF}],
+        ):
+            assert images.images_in_use(["n2"], nodes.services)[VLLM_REF] == ["d1"]
+
+    def test_a_run_that_is_not_finished_holds_its_image(self, catalogue):
+        from spark_pulse import tools
+
+        with patch.object(
+            tools.deployment_records,
+            "load",
+            return_value=[
+                {"id": "e1", "status": "error", "image_ref": VLLM_REF, "orphans": []},
+                {
+                    "id": "e2",
+                    "status": "stopped",
+                    "image_ref": VLLM_REF,
+                    "orphans": [{"rank": 1}],
+                },
+            ],
+        ):
+            assert images.images_in_use()[VLLM_REF] == ["e2"]
 
 
 # ── Distribution ─────────────────────────────────────────────────────────────

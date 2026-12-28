@@ -166,7 +166,6 @@ def test_a_session_round_trips(tmp_path):
     db.configure(f"sqlite:///{tmp_path / 'state.db'}")
     token = sessions.create(
         access_token="at",
-        refresh_token="rt",
         expires_at=time.time() + 3600,
         user={"sub": "alice", "email": "alice@example.com"},
         created_at="2026-09-06T00:00:00+00:00",
@@ -176,7 +175,7 @@ def test_a_session_round_trips(tmp_path):
 
     assert stored is not None
     assert stored["access_token"] == "at"
-    assert stored["refresh_token"] == "rt"
+    assert stored["refresh_token"] == ""
     assert stored["user"]["sub"] == "alice"
     assert stored["created_at"] == "2026-09-06T00:00:00+00:00"
 

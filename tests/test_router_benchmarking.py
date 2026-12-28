@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 import pytest
 
+from spark_pulse import tools
 from spark_pulse.app import create_app
 
 
@@ -60,7 +61,6 @@ class TestListBenchmarks:
                 "benchmark_id": "b1",
                 "deployment_id": "dep-1",
                 "recipe_id": "qwen3.5-397b",
-                "baseline_id": None,
                 "status": "completed",
                 "started_at": "2026-05-27T10:00:00Z",
                 "completed_at": "2026-05-27T10:05:00Z",
@@ -258,7 +258,6 @@ class TestGetBenchmark:
             "benchmark_id": "abc-def",
             "deployment_id": "dep-x",
             "recipe_id": "model-v1",
-            "baseline_id": None,
             "status": "completed",
             "started_at": "2026-05-27T08:00:00Z",
             "completed_at": "2026-05-27T08:02:00Z",
@@ -298,7 +297,6 @@ def _record(**over):
         "benchmark_id": "abc-def",
         "deployment_id": "dep-x",
         "recipe_id": "model-v1",
-        "baseline_id": None,
         "status": "completed",
         "started_at": "2026-05-27T08:00:00Z",
         "completed_at": "2026-05-27T08:02:00Z",
@@ -409,7 +407,6 @@ class TestRunBenchmark:
             "benchmark_id": "new-bench-id",
             "deployment_id": "dep-123",
             "recipe_id": "qwen3.5-397b",
-            "baseline_id": None,
             "status": "running",
             "started_at": "2026-05-27T12:00:00Z",
             "completed_at": None,
@@ -438,40 +435,6 @@ class TestRunBenchmark:
         data = resp.json()
         assert data["benchmark_id"] == "new-bench-id"
         assert data["status"] == "running"
-
-    def test_run_benchmark_with_baseline(self, app_client):
-        """POST /api/benchmarks with baseline_id includes it in the result."""
-        mock_result = {
-            "benchmark_id": "b2",
-            "deployment_id": "dep-1",
-            "baseline_id": "baseline-1",
-            "status": "running",
-            "started_at": "2026-05-27T12:00:00Z",
-            "completed_at": None,
-            "params": {"benchmarks": ["throughput"]},
-            "results": None,
-        }
-
-        with (
-            patch(
-                "spark_pulse.routers.benchmarking.tools.benchmarking.create_benchmark",
-                return_value=mock_result,
-            ),
-            patch(
-                "spark_pulse.routers.benchmarking.tools.benchmarking.execute_benchmark",
-            ),
-        ):
-            resp = app_client.post(
-                "/api/benchmarks",
-                json={
-                    "deployment_id": "dep-1",
-                    "baseline_id": "baseline-1",
-                },
-            )
-
-        assert resp.status_code == 200
-        data = resp.json()
-        assert data["baseline_id"] == "baseline-1"
 
     def test_run_benchmark_missing_deployment_id(self, app_client):
         """POST /api/benchmarks without deployment_id returns 422."""
@@ -555,23 +518,26 @@ class TestCompareRuns:
                     "results": {"throughput": 50.0},
                 },
             },
-            "comparison": {
-                "throughput": {
-                    "values": {
-                        "b1": {
-                            "value": 40.0,
-                            "recipe_name": "m1",
-                            "started_at": "2026-05-27T00:00:00Z",
-                        },
-                        "b2": {
-                            "value": 50.0,
-                            "recipe_name": "m2",
-                            "started_at": "2026-05-27T01:00:00Z",
-                        },
-                    },
-                    "differences": {"b1_vs_b2": {"difference_pct": -20.0}},
+            "base": "b1",
+            "groups": [
+                {
+                    "group": "speed",
+                    "figures": [
+                        {
+                            "key": "single_user_tps",
+                            "direction": "higher",
+                            "values": {
+                                "b1": {"value": 40.0, "percent": None, "verdict": None},
+                                "b2": {
+                                    "value": 50.0,
+                                    "percent": 25.0,
+                                    "verdict": "better",
+                                },
+                            },
+                        }
+                    ],
                 }
-            },
+            ],
             "run_ids": ["b1", "b2"],
         }
 
@@ -587,12 +553,8 @@ class TestCompareRuns:
         assert resp.status_code == 200
         data = resp.json()
         assert data["run_ids"] == ["b1", "b2"]
-        assert (
-            data["comparison"]["throughput"]["differences"]["b1_vs_b2"][
-                "difference_pct"
-            ]
-            == -20.0
-        )
+        figure = data["groups"][0]["figures"][0]
+        assert figure["values"]["b2"]["verdict"] == "better"
 
     def test_compare_too_few_runs(self, app_client):
         """POST /api/benchmarks/compare with <2 IDs returns 400."""
@@ -633,6 +595,27 @@ class TestCompareRuns:
 
         assert resp.status_code == 409
         assert "different kinds" in resp.json()["detail"]
+
+    def test_compare_a_base_outside_the_ids_is_400(self, app_client):
+        resp = app_client.post(
+            "/api/benchmarks/compare",
+            json={"run_ids": ["a", "b"], "base_id": "c"},
+        )
+
+        assert resp.status_code == 400
+        assert "base_id" in resp.json()["detail"]
+
+    def test_compare_one_still_measuring_is_409_with_the_reason(self, app_client):
+        with patch(
+            "spark_pulse.routers.benchmarking.tools.benchmarking.compare_runs",
+            side_effect=ValueError("benchmark b is still measuring, so nothing"),
+        ):
+            resp = app_client.post(
+                "/api/benchmarks/compare", json={"run_ids": ["a", "b"]}
+            )
+
+        assert resp.status_code == 409
+        assert "still measuring" in resp.json()["detail"]
 
     def test_compare_empty_run_ids(self, app_client):
         """POST /api/benchmarks/compare with empty IDs list returns 400."""
@@ -694,7 +677,7 @@ class TestBenchmarkingOff:
             resp = app_client.post("/api/benchmarks", json={"deployment_id": "dep-1"})
 
         assert resp.status_code == 409
-        assert "Settings → Features" in resp.json()["detail"]
+        assert "Settings → General" in resp.json()["detail"]
         create.assert_not_called()
 
 
@@ -749,3 +732,176 @@ class TestSecondBenchmarkOnOneRun:
 
         assert response.status_code == 409
         assert "still measuring run d1" in response.json()["detail"]
+
+
+# ── What the server decides: views, detail, recipe, compare base ─────────────
+
+
+def _chat_results(speed: float) -> dict:
+    return {
+        "engine": "vllm",
+        "node_count": 1,
+        "tests": [
+            {
+                "concurrency": users,
+                "context_size": 0,
+                "prompt_size": 512,
+                "response_size": 128,
+                "prefill_phase": False,
+                "pp_tps": 2000.0,
+                "tg_tps": speed * users**0.8,
+                "peak_tps": speed,
+                "ttft_ms": 300.0,
+            }
+            for users in (1, 4)
+        ],
+    }
+
+
+def _stored(bid, started, results, status="completed", **kw):
+    return {
+        "benchmark_id": bid,
+        "deployment_id": "dep-1",
+        "recipe_id": "r1",
+        "recipe_name": "Q",
+        "status": status,
+        "started_at": started,
+        "completed_at": started,
+        "params": {},
+        "results": results,
+        **kw,
+    }
+
+
+class TestViews:
+    def _history(self):
+        return [
+            _stored("old", "2026-05-01T00:00:00Z", _chat_results(50.0)),
+            _stored("new", "2026-05-02T00:00:00Z", _chat_results(54.0)),
+            _stored(
+                "bad", "2026-05-03T00:00:00Z", {"error": "HTTP 400: nope"}, "error"
+            ),
+            _stored(
+                "none",
+                "2026-05-04T00:00:00Z",
+                {"tests": [{"concurrency": 1, "tg_tps": None}]},
+            ),
+            _stored(
+                "live",
+                "2026-05-05T00:00:00Z",
+                None,
+                "running",
+                progress={"done": 2, "total": 10},
+            ),
+        ]
+
+    def test_every_row_says_what_it_is_and_what_it_found(self, app_client):
+        with patch(
+            "spark_pulse.routers.benchmarking.tools.benchmarking.list_benchmarks",
+            return_value=self._history(),
+        ):
+            rows = {
+                b["benchmark_id"]: b["view"]
+                for b in app_client.get("/api/benchmarks").json()
+            }
+
+        assert rows["new"]["state"] == "measured"
+        assert rows["new"]["headline"]["value"] == 54.0
+        assert rows["new"]["headline"]["direction"] == "higher"
+        assert rows["new"]["change"]["verdict"] == "better"
+        assert rows["new"]["change"]["previous_id"] == "old"
+        assert (
+            rows["bad"]["state"] == "failed"
+            and rows["bad"]["reason"] == "HTTP 400: nope"
+        )
+        assert rows["none"]["state"] == "nothing" and rows["none"]["headline"] is None
+        assert rows["live"]["state"] == "measuring"
+        assert rows["live"]["progress"] == {"done": 2, "total": 10}
+
+    def test_the_detail_adds_the_settings_the_curves_and_the_table(self, app_client):
+        history = self._history()
+        with (
+            patch(
+                "spark_pulse.routers.benchmarking.tools.benchmarking.get_benchmark",
+                return_value=history[1],
+            ),
+            patch(
+                "spark_pulse.routers.benchmarking.tools.benchmarking.list_benchmarks",
+                return_value=history,
+            ),
+        ):
+            view = app_client.get("/api/benchmarks/new").json()["view"]
+
+        assert view["settings"]["users"] == [1, 4]
+        assert [p["users"] for p in view["series"]["by_users"]] == [1, 4]
+        assert len(view["tests"]) == 2
+        assert view["change"]["previous_id"] == "old"
+
+    def test_the_latest_per_recipe_never_offers_one_that_measured_nothing(
+        self, app_client
+    ):
+        history = self._history()
+        with (
+            patch(
+                "spark_pulse.routers.benchmarking.tools.benchmarking.get_latest_by_recipe",
+                return_value=tools.benchmarking.latest_rows(history),
+            ),
+            patch(
+                "spark_pulse.routers.benchmarking.tools.benchmarking.list_benchmarks",
+                return_value=history,
+            ),
+        ):
+            latest = app_client.get("/api/benchmarks/latest-by-recipe").json()
+
+        assert latest["r1"]["benchmark_id"] == "new"
+
+    def test_the_compare_base_is_passed_on(self, app_client):
+        with patch(
+            "spark_pulse.routers.benchmarking.tools.benchmarking.compare_runs",
+            return_value={"base": "b2", "groups": [], "run_ids": ["b1", "b2"]},
+        ) as compare:
+            resp = app_client.post(
+                "/api/benchmarks/compare",
+                json={"run_ids": ["b1", "b2"], "base_id": "b2"},
+            )
+
+        assert resp.json()["base"] == "b2"
+        compare.assert_called_once_with(["b1", "b2"], "b2")
+
+
+class TestRecipeFromTheRun:
+    def _post(self, app_client, body, deployment):
+        with (
+            patch(
+                "spark_pulse.routers.benchmarking.tools.deployment_records.get",
+                return_value=deployment,
+            ),
+            patch(
+                "spark_pulse.routers.benchmarking.tools.benchmarking.create_benchmark",
+                return_value={"benchmark_id": "n", "status": "running"},
+            ) as create,
+            patch(
+                "spark_pulse.routers.benchmarking.tools.benchmarking.execute_benchmark"
+            ),
+        ):
+            resp = app_client.post("/api/benchmarks", json=body)
+        assert resp.status_code == 200, resp.text
+        return create.call_args.kwargs
+
+    def test_a_caller_that_leaves_the_recipe_out_gets_the_runs(self, app_client):
+        sent = self._post(
+            app_client,
+            {"deployment_id": "d"},
+            {"id": "d", "recipe_id": "bundled/q", "name": "Q 27B"},
+        )
+
+        assert (sent["recipe_id"], sent["recipe_name"]) == ("bundled/q", "Q 27B")
+
+    def test_what_the_caller_names_is_kept(self, app_client):
+        sent = self._post(
+            app_client,
+            {"deployment_id": "d", "recipe_id": "mine", "recipe_name": "Mine"},
+            {"id": "d", "recipe_id": "bundled/q", "name": "Q 27B"},
+        )
+
+        assert (sent["recipe_id"], sent["recipe_name"]) == ("mine", "Mine")

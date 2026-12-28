@@ -12,8 +12,8 @@ are the reason this exists:
   roughly three requests in four get a 401 at random. The shipped systemd unit
   pins ``--workers 1``, so this was latent — and latent is exactly how it would
   be found, by whoever first tried to scale under load.
-* The refresh token was stored and never used, which is a separate gap and
-  still is.
+* The provider's refresh token was stored and never used. It is no longer
+  stored: a session ends when its access token's lifetime does.
 
 Redis was the obvious answer and is the wrong one here: it is a daemon to
 install, supervise, secure and back up, and it puts a network service in front
@@ -29,14 +29,18 @@ decide deliberately rather than inherit.
 
 from __future__ import annotations
 
+import hashlib
+import logging
 import secrets
 import time
 from typing import Any
 
-from sqlalchemy import JSON, Float, String, Text, delete, select
+from sqlalchemy import JSON, Float, String, Text, delete, select, update
 from sqlalchemy.orm import Mapped, mapped_column
 
 from spark_pulse.db import Base, session_scope
+
+logger = logging.getLogger(__name__)
 
 __all__ = ["Session", "create", "get", "remove", "sweep", "count", "clear"]
 
@@ -44,6 +48,25 @@ __all__ = ["Session", "create", "get", "remove", "sweep", "count", "clear"]
 #: this and nothing else — the provider's tokens never leave the server — so
 #: it has to be unguessable and need not be anything else.
 _TOKEN_BYTES = 32
+
+
+def digest(token: str) -> str:
+    """What the table stores for a cookie value: its SHA-256, in hex.
+
+    The cookie is 256 bits of randomness, so an unsalted hash is enough: a
+    copy of the database cannot be turned back into a cookie.
+    """
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def _legacy(token: str) -> bool:
+    """Whether ``token`` could be an id stored before ids were hashed.
+
+    Those were 43 characters; a digest is 64. A value of digest length is
+    never looked up as a raw id, so a stored digest cannot be presented as
+    its own cookie.
+    """
+    return len(token) != 64
 
 
 class Session(Base):
@@ -55,10 +78,13 @@ class Session(Base):
 
     __tablename__ = "sessions"
 
-    #: The opaque id in the cookie. The primary key, so a lookup on every
+    #: The SHA-256 of the opaque id in the cookie (see :func:`digest`); the id
+    #: itself is never stored. The primary key, so a lookup on every
     #: authenticated request is an index hit rather than a scan.
     token: Mapped[str] = mapped_column(String(128), primary_key=True)
-    #: The provider's own tokens, which never reach the browser.
+    #: The provider's access token, which never reaches the browser.
+    #: ``refresh_token`` stays as a column (schema changes are additive) and
+    #: is always empty.
     #:
     #: ``Text``, not ``String(n)``. SQLite ignores a declared length and
     #: PostgreSQL enforces it, so any cap here is a cap that only exists on the
@@ -93,7 +119,6 @@ class Session(Base):
 def create(
     *,
     access_token: str = "",
-    refresh_token: str = "",
     expires_at: float = 0.0,
     user: dict[str, Any] | None = None,
     created_at: str = "",
@@ -106,16 +131,16 @@ def create(
     attacker can choose.
     """
     session_id = token or secrets.token_urlsafe(_TOKEN_BYTES)
+    key = digest(session_id)
     with session_scope() as db:
         # Not ``merge`` — see the house rule in ``db``: it chooses UPDATE from
         # its own load and then matches nothing on PostgreSQL.
-        row = db.get(Session, session_id)
+        row = db.get(Session, key)
         if row is None:
             db.add(
                 Session(
-                    token=session_id,
+                    token=key,
                     access_token=access_token,
-                    refresh_token=refresh_token,
                     expires_at=float(expires_at or 0.0),
                     created_at=created_at,
                     user=user or {},
@@ -123,11 +148,46 @@ def create(
             )
         else:
             row.access_token = access_token
-            row.refresh_token = refresh_token
+            row.refresh_token = ""
             row.expires_at = float(expires_at or 0.0)
             row.created_at = created_at
             row.user = user or {}
     return session_id
+
+
+def _find(db, token: str) -> tuple[Session | None, bool]:
+    """``(row, legacy)`` for a cookie value, read only.
+
+    A session stored before ids were hashed is found by its raw id and
+    ``legacy`` is true; the caller re-keys it afterwards with :func:`_rekey`.
+    """
+    row = db.get(Session, digest(token))
+    if row is not None or not _legacy(token):
+        return row, False
+    old = db.get(Session, token)
+    if old is None:
+        # Between the two reads another request may have re-keyed it.
+        db.expire_all()
+        return db.get(Session, digest(token)), False
+    return old, True
+
+
+def _rekey(token: str) -> None:
+    """Move a legacy row to its hashed key and drop its refresh token.
+
+    One UPDATE in a transaction of its own: of two requests carrying the same
+    old cookie, the second matches no row (or loses the write lock) and that is
+    fine, because the first already moved it. Nothing here may fail a request.
+    """
+    try:
+        with session_scope() as db:
+            db.execute(
+                update(Session)
+                .where(Session.token == token)
+                .values(token=digest(token), refresh_token="")
+            )
+    except Exception:  # pragma: no cover - the other request won
+        logger.debug("session re-key lost a race", exc_info=True)
 
 
 def get(token: str, *, now: float | None = None) -> dict[str, Any] | None:
@@ -141,13 +201,17 @@ def get(token: str, *, now: float | None = None) -> dict[str, Any] | None:
         return None
     moment = time.time() if now is None else now
     with session_scope() as db:
-        row = db.get(Session, token)
+        row, legacy = _find(db, token)
         if row is None:
             return None
         if row.expires_at and moment >= row.expires_at:
             db.delete(row)
             return None
-        return row.to_dict()
+        found = row.to_dict()
+        found["refresh_token"] = ""
+    if legacy:
+        _rekey(token)
+    return found
 
 
 def remove(token: str) -> bool:
@@ -155,7 +219,7 @@ def remove(token: str) -> bool:
     if not token:
         return False
     with session_scope() as db:
-        row = db.get(Session, token)
+        row, _legacy_row = _find(db, token)
         if row is None:
             return False
         db.delete(row)

@@ -12,6 +12,7 @@ export interface RecipeSummary {
   description: string;
   solo_only: boolean;
   cluster_only: boolean;
+  min_nodes?: number | null;
   mods: string[];
   defaults: Record<string, unknown>;
   is_customized: boolean;
@@ -87,7 +88,6 @@ export interface RecipeDetail extends RecipeSummary {
   command: string;
   env: Record<string, string>;
   build_args: string[];
-  min_nodes: number | null;
   engine_specs: Record<string, RecipeEngineSpec>;
 }
 
@@ -156,6 +156,10 @@ export interface Deployment {
   port: number | null;
   created_at: string;
   started_at: string | null;
+  /** When readiness was observed: `running` means this is set. */
+  ready_at?: string | null;
+  /** When the liveness loop last looked at this run; null when it has not yet. */
+  liveness_checked_at?: string | null;
   stopped_at: string | null;
   error_message: string | null;
   launch_command?: string;
@@ -192,6 +196,11 @@ export interface Deployment {
   container_name?: string;
   node_count?: number;
   mods?: string[];
+  /** What the launch noted and carried on past (a directory docker had to
+   *  create as root, a file kept after start). Shown on the run's page. */
+  warnings?: string[];
+  /** What the run is, as resolved when it was made; `intent_hash` is its hash. */
+  intent?: Record<string, unknown>;
   ready?: boolean;
   /** Monotonic attempt counter; carried in every container name and label. */
   generation?: number;
@@ -268,6 +277,25 @@ export interface NodeSignalSample {
 }
 
 /** A node's memory-pressure window, in the engine metrics' triple shape. */
+/** What a node's memory guard said, and how long ago. */
+export interface MemoryGuardState {
+  /** `null` from an agent too old to have a guard. */
+  mode: "off" | "warn" | "stop" | null;
+  state: "starting" | "watching" | "warning" | "off" | "stalled" | "unsupported" | "not_running" | "agent_old";
+  reason: string | null;
+  /** Whether the guard's own memory is locked so it still runs when memory is gone. */
+  locked: boolean;
+  /** Warns counted since the last one that was an event, and when the last of any kind was (ms). */
+  more_warns?: number;
+  last_warn_ms?: number | null;
+  /** What the guard had to drop because a ring was full. */
+  dropped?: { samples: number; verdicts: number; events: number };
+  /** Seconds since the node said it. */
+  age_seconds: number;
+  /** The node cannot be asked now: this is the last thing it said. */
+  last_known: boolean;
+}
+
 export interface NodeSignalsWindow {
   node_id: string;
   available: boolean;
@@ -288,6 +316,8 @@ export interface NodeSignalsWindow {
     /** Set when the probe is attached but struggling. */
     degraded?: string | null;
   };
+  /** The node's memory guard; `null` for a node not asked yet. */
+  memory_guard?: MemoryGuardState | null;
   series: NodeSignalSample[];
 }
 
@@ -316,6 +346,11 @@ export interface UsageReading {
   t: number;
   memory_used: number | null;
   memory_total: number | null;
+  /** CPU use since the reading before, in percent: all cores, and the busiest. */
+  cpu?: number | null;
+  cpu_busiest_core?: number | null;
+  /** The hottest sensor of the node in °C. */
+  hottest_sensor?: number | null;
   gpus: GpuUsage[];
   /** Null from an agent that does not read the ports' counters. */
   fabric?: FabricTraffic[] | null;
@@ -493,6 +528,18 @@ export interface NodeStats {
   /** Why the sensor did not answer when `nvidia-smi` did. Not a warning. */
   gpu_source_detail?: string | null;
   cpu: CPUStats;
+  /** Logical cores. 0 from an unreachable node. */
+  cpu_count?: number;
+  /** The one-minute load average; null when the node did not say. */
+  load_average_1m?: number | null;
+  /** How busy the CPUs were since the last reading, in percent: all the cores
+   *  together, and the busiest one. Null when unknown (the first reading, an
+   *  agent older than the fields); never 0 for "unknown". */
+  cpu_percent?: number | null;
+  cpu_busiest_core_percent?: number | null;
+  /** The hottest sensor the node publishes, which can be well above the GPU's
+   *  own reading. Null when it publishes none or none is plausible. */
+  hottest_sensor?: { celsius: number; name: string | null } | null;
   disk: DiskStats[];
   processes: GPUProcess[];
   /** How the free memory is cut up (`/proc/buddyinfo`); absent from an older
@@ -502,6 +549,8 @@ export interface NodeStats {
   mac_pressure?: MacPressure | null;
   /** A Mac only: it reports no temperature. */
   thermal_state?: ThermalState | null;
+  /** What the node's memory guard last said; `null` for a node not asked yet. */
+  memory_guard?: MemoryGuardState | null;
 }
 
 export type ThermalState = "nominal" | "fair" | "serious" | "critical";
@@ -635,15 +684,17 @@ export interface RecipeFormRef {
   getDeployName: () => string;
 }
 
+/** The editable part of the settings, which is also the shape of their defaults. */
+export type SettingsDefaults = Partial<Omit<Settings, "env_managed" | "env_fixed" | "defaults" | "environment" | "cluster">>;
+
 export interface Settings {
   default_port_range_start: number;
   default_port_range_end: number;
   webui_port: number;
-  cluster_enabled: boolean;
   agent_auto_update?: boolean;
   job_retention_days: number;
   benchmarking_enabled: boolean;
-  runtime?: string;
+  playground_enabled: boolean;
   deploy_ready_timeout_seconds?: number;
   default_engine?: string;
   engine_indexes?: string[];
@@ -664,23 +715,23 @@ export interface Settings {
   mod?: { network_policy?: "allow" | "warn" | "deny" };
   /** Fields the environment owns; the form shows them but cannot write them. */
   env_managed?: string[];
+  /** The environment variable that fixes each editable field it is fixing now. */
+  env_fixed?: Record<string, string>;
+  /** Every editable setting as the install ships it, in the same shape, so a
+   *  row can offer "reset to default" without keeping a second copy. */
+  defaults?: SettingsDefaults;
   /** How this process is configured. Reported, never written from the UI. */
   environment?: EnvironmentReport;
   /** The cluster this control plane actually has. Derived, never written. */
   cluster?: ClusterReport;
 }
 
-/** Whether cluster-only recipes are offered, and what decided it.
- *
- * The condition is the registry, not the switch: a control plane with a peer
- * enrolled has a cluster. `forced` is `cluster_enabled`, which can only add —
- * it offers the recipes below two nodes, for a cluster still being built.
- */
+/** Whether cluster-only recipes can run: a control plane with a peer
+ * enrolled has a cluster. Derived from the registry, never written. */
 export interface ClusterReport {
   available: boolean;
   /** Nodes to deploy across, this machine included. */
   node_count: number;
-  forced: boolean;
 }
 
 /** The `doctor:` block: how often the health sweep runs, in seconds. 0 is off. */
@@ -698,12 +749,113 @@ export interface MemorySettings {
   launch_wait_seconds?: number;
   /** A single reclaim or compaction stall at least this long (ms) becomes a node event. */
   stall_event_ms?: number;
+  /** What each node's memory guard does when memory runs short: `warn` or `off`. */
+  guard?: "off" | "warn";
   /** Which node clean-ups the doctor checks. Checking changes nothing. */
   node_tuning?: NodeTuningId[];
 }
 
+/** The graphics clock limit a node's helper holds (`GET /nodes/{id}/gpu-clock-limit`). */
+export interface GpuClockLimit {
+  supported: boolean;
+  /** A before-and-after measurement is running on a run that spans this node: the limit is not changed meanwhile. */
+  measuring: boolean;
+  /** Why it cannot be read: `no_helper`, `helper_down`, `helper_old`, `not_linux`, `no_gpu`, `unreachable`, `failed`. */
+  reason: string;
+  detail: string;
+  /** 0 is none. The limit this app set: one set by hand cannot be seen. */
+  limit_mhz: number | null;
+  /** The GPU's own maximum; 0 when the driver did not say. */
+  max_mhz: number | null;
+  /** Null when systemd did not answer: unknown is not "no". */
+  persisted: boolean | null;
+  /** Applied since the node last started: a limit that is persisted and not active failed at boot. Null when unknown. */
+  active: boolean | null;
+  min_mhz: number;
+  recommended_mhz: number;
+}
+
 /** The node clean-ups, in the doctor's catalogue order
  *  (`spark_pulse/agent/node_tuning.py`). */
+/** A run a before-and-after measurement can use: serving, chat, on the node. */
+export interface TrialRun {
+  deployment_id: string;
+  name: string;
+  recipe_id: string;
+  /** The nodes the run spans: the setting is changed on every one. */
+  nodes: string[];
+  /** From the run's own measured speed. */
+  minutes: number;
+}
+
+export interface TrialLeg {
+  /** W is the warm-up, thrown away. */
+  label: "W" | "A" | "B";
+  /** Other traffic spoiled it: it is kept, not counted. */
+  voided: boolean;
+  traffic: "quiet" | "busy" | "unchecked";
+  value: number | null;
+  benchmark_id: string;
+  tokens_per_second: number | null;
+  temperature_c: number | null;
+  power_w: number | null;
+}
+
+/** One figure under A and under B: absent when it was not read. */
+export interface TrialMetric {
+  a: number;
+  b: number;
+  change: number;
+  percent: number | null;
+  /** The noise between legs, and the range the change is in, at the metric's own level. */
+  spread: number;
+  interval: [number, number];
+  measurable: boolean;
+  /** The smallest change, in percent of the reading, this trial's noise could have found. */
+  detectable_percent: number | null;
+}
+
+/** What the legs say. Speed alone decides `call`; temperature and power sit beside it. */
+export interface TrialVerdict {
+  call: "faster" | "slower" | "none" | "unknown" | "traffic";
+  measurable: boolean;
+  metrics: { speed?: TrialMetric; temperature?: TrialMetric; power?: TrialMetric };
+  /** False when the engine's request counts could not tell whether others used it. */
+  traffic_checked: boolean;
+  /** The GPU needs longer than the settle to reach its temperature. */
+  temperature_indicative: boolean;
+}
+
+/** A node setting measured before and after (`/api/trials`). */
+export interface SettingTrial {
+  id: string;
+  status: "running" | "completed" | "cancelled" | "error" | "interrupted";
+  setting: string;
+  node_id: string;
+  deployment_id: string;
+  recipe_name: string;
+  /** Every node of the run, with the value it had and the one the trial last set. */
+  nodes: { node_id: string; name: string; original: number; applied: number | null }[];
+  /** The value tried. */
+  value: number;
+  step: number;
+  plan: string[];
+  legs: TrialLeg[];
+  verdict: TrialVerdict | null;
+  message: string;
+  restored: boolean;
+  /** Nodes still owed their setting back: tried again until it lands. */
+  restore_owed: string[];
+  /** Why each owed node has not been put back yet, by node id. */
+  restore_why: Record<string, string>;
+  /** What was left alone, and why. */
+  notes: string[];
+  kept: boolean;
+  /** Set on the person's say-so after a measurement that could not tell. */
+  applied_anyway: boolean;
+  undone: boolean;
+}
+
 export type NodeTuningId =
   | "desktop"
   | "bluetooth"
@@ -713,7 +865,9 @@ export type NodeTuningId =
   | "fwupd_refresh"
   | "watermark_boost"
   | "swappiness"
-  | "splash";
+  | "splash"
+  /** Not a clean-up to choose: a tip the doctor adds beside them. */
+  | "display_memory";
 
 export const NODE_TUNING_IDS: NodeTuningId[] = [
   "desktop",
@@ -758,11 +912,80 @@ export interface EnvironmentReport {
   mcp_path: string;
   /** `auto` runs an agent for this machine; `off` is a control-only deployment. */
   control_agent?: "auto" | "off";
-  thread_pool_size: number;
+  /** The installed version of the control plane. */
+  version?: string;
+  /** The settings file, with the home directory shortened to `~`. */
+  settings_path?: string;
+  /** Every value this process's environment fixes, by the variable that does. */
+  environment_decides?: Record<string, string>;
   /** The control node's own image registry: how a worker node gets an engine
    *  image without every node pulling from the internet. Empty when it could
    *  not be resolved. */
   image_registry?: { available?: boolean; reason?: string; host?: string; host_default?: string; host_warning?: string; mode?: string; address?: string; port?: number; upstream?: string };
+}
+
+/** Whether a figure is better higher or lower, as the server declares it. */
+export type FigureDirection = "higher" | "lower" | "neutral";
+
+/** One measured figure: its unit, and which way is better. Declared on the
+ *  server (`benchmark_figures.METRICS`) and used as sent. */
+export interface BenchmarkFigure {
+  key: string;
+  value: number;
+  unit: string;
+  direction: FigureDirection;
+  group: "speed" | "wait" | "quality" | "node";
+  /** For the best total speed: how many users it came at. */
+  users?: number;
+}
+
+export interface BenchmarkHeadline extends BenchmarkFigure {
+  /** The figures that go beside it in a sentence. */
+  beside: BenchmarkFigure[];
+  /** What it was read at: `users`, `context_tokens`, a picture's `size`. */
+  condition: Record<string, unknown>;
+}
+
+/** How a benchmark's headline moved from the previous one of the same setup. */
+export interface BenchmarkChange {
+  previous_id: string;
+  previous_at: string;
+  key: string;
+  group: string;
+  percent: number;
+  verdict: "better" | "worse" | "same" | "neutral";
+}
+
+export interface BenchmarkTestRow {
+  users: number;
+  context_tokens: number;
+  reply_tokens: number | null;
+  prefill_tps: number | null;
+  total_tps: number | null;
+  peak_tps: number | null;
+  first_token_seconds: number | null;
+}
+
+/** What the server decides about a benchmark, so every reader says the same. */
+export interface BenchmarkView {
+  kind: string;
+  /** Measuring; failed (with `reason`); measured nothing; or measured. */
+  state: "measuring" | "failed" | "nothing" | "measured";
+  engine: string | null;
+  nodes: number | null;
+  model: string | null;
+  headline: BenchmarkHeadline | null;
+  figures: BenchmarkFigure[];
+  change: BenchmarkChange | null;
+  reason: string | null;
+  progress: { done: number; total: number } | null;
+  /** Only on one benchmark read alone. */
+  settings?: Record<string, unknown>;
+  series?: {
+    by_users?: { users: number; total_tps: number; per_user_tps: number }[];
+    by_context?: { context_tokens: number; first_token_seconds: number }[];
+  };
+  tests?: BenchmarkTestRow[];
 }
 
 export interface BenchmarkResult {
@@ -770,12 +993,32 @@ export interface BenchmarkResult {
   deployment_id: string;
   recipe_id: string;
   recipe_name: string;
-  baseline_id: string | null;
   status: "running" | "completed" | "error";
   started_at: string;
   completed_at: string | null;
   params: Record<string, unknown>;
   results: Record<string, unknown> | null;
+  view: BenchmarkView;
+}
+
+/** The figures of benchmarks of one kind, side by side against a base. */
+export interface BenchmarkComparison {
+  kind: string;
+  base: string;
+  run_ids: string[];
+  runs: Record<string, BenchmarkResult>;
+  groups: {
+    group: BenchmarkFigure["group"];
+    figures: {
+      key: string;
+      unit: string;
+      direction: FigureDirection;
+      group: string;
+      values: Record<string, { value: number | null; percent: number | null; verdict: BenchmarkChange["verdict"] | null }>;
+    }[];
+  }[];
+  /** What the runs asked for differently, the engine and node count included. */
+  settings_diff: { key: string; values: Record<string, unknown> }[];
 }
 
 // ── OCI Registry Types ───────────────────────────────────────────────────────
@@ -906,18 +1149,6 @@ export interface OciAutoUpdateSettings {
 
 // ── Cluster Orchestration Types ──────────────────────────────────────────────
 
-// ── Deployment Summary (Phase 4) ─────────────────────────────────────────────
-
-export interface DeploymentSummary {
-  launch_script: string | null;
-  parallelism: { tp: number; pp: number; dp: number };
-  total_nodes: number;
-  total_gpus: number;
-  applied_mods: string[];
-  ray_enabled: boolean;
-  ray_ready: boolean;
-}
-
 // ── Engines ─────────────────────────────────────────────────────────────────
 
 export interface EngineCapabilities {
@@ -936,7 +1167,7 @@ export interface EngineVerification {
   model: string;
   date: string;
   tp?: number;
-  pp?: number;
+  pp?: number | null;
   notes?: string;
 }
 
@@ -1059,6 +1290,8 @@ export interface DeployPlanRequest {
   extra_args?: string[];
   nodes?: string[];
   allow_missing_model?: boolean;
+  /** Start although the weights alone are more than a node has. */
+  skip_memory_fit?: boolean;
 }
 
 /** How the HF cache reaches a pod in the Kubernetes preview (#164). */
@@ -1113,6 +1346,21 @@ export interface DeployContainerSpec {
   entrypoint_clear: boolean;
 }
 
+export interface DeployRankPlan {
+  rank: number;
+  /** The address the rank runs on; empty for this machine. */
+  node: string;
+  host: string;
+  container: DeployContainerSpec;
+  command: string;
+  script: string;
+  is_head: boolean;
+  /** For an RPC head: one entry per worker. Empty everywhere else. */
+  rpc_endpoints: Record<string, unknown>[];
+  model_source: string;
+  model_path: string;
+}
+
 export interface DeployPlan {
   deployment_id: string;
   recipe_id: string;
@@ -1135,6 +1383,10 @@ export interface DeployPlan {
   extra_args: string[];
   launch_command: string;
   ranks: LaunchScript[];
+  /** One entry per rank, with the container each gets and the model file it loads. */
+  rank_plans: DeployRankPlan[];
+  /** The repositories the recipe names beside the model. */
+  downloads: Record<string, unknown>[];
   container: DeployContainerSpec;
   cache_mounts: string[];
   /** Whether the image is already on this host, from the plan's own check. */
@@ -1586,6 +1838,9 @@ export interface JoinTokenRequest {
   sudoers: boolean;
   /** Add `--helper`: install the privileged helper (needs sudo on the node). */
   helper: boolean;
+  /** Start the agent at boot. The command carries `--boot` only to a Mac; a
+   *  Linux node ignores the choice, because lingering already starts it. */
+  boot: boolean;
 }
 
 /** A join token and the command that carries it. The token is in `command`
@@ -1626,6 +1881,9 @@ export interface NodeAgentState {
    * binary's digest when the agent reports one. `null` without a connection. */
   current?: boolean | null;
   control_plane_version?: string;
+  /** `needs a look: ...` when this node's agent rolled back from the release
+   * this control plane ships and it is not pushed again; empty otherwise. */
+  rolled_back?: string;
   /** The container runtime the agent reports. `null` without a connection;
    * an empty `name` is an agent too old to say, or no daemon answering. */
   runtime?: NodeContainerRuntime | null;
@@ -1635,6 +1893,9 @@ export interface NodeContainerRuntime {
   name: "" | "docker" | "podman" | string;
   version: string;
   rootless: boolean;
+  /** Why the runtime could not be read just now. With an empty `name` the
+   *  runtime is unknown, not absent. */
+  unknown?: string;
   /** CDI devices the node's spec names (`nvidia.com/gpu=all`). */
   cdi_devices: string[];
 }
@@ -1679,6 +1940,8 @@ export interface DoctorTuning {
   memory_bytes: number | null;
   /** Snaps installed, on the snapd item only. */
   snaps?: string[];
+  /** A tip, not a reading: where a setting is, with nothing to read back. */
+  tip?: boolean;
   /** What to type on that machine, for a node the doctor cannot treat. */
   apply_commands: string[];
   restore_commands: string[];
@@ -1706,7 +1969,8 @@ export interface DoctorRepairPlan {
   /** An SSH step that needs the operator's sudo password. */
   needs_password: boolean;
   disruptive: boolean;
-  reversible: boolean;
+  /** The line that undoes the repair, or empty when nothing does. */
+  reversible: string;
   needs_reboot: boolean;
   /** The line to run on the node, when the transport is `human`. */
   line: string;

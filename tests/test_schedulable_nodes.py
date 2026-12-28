@@ -256,31 +256,22 @@ class TestTheClusterBlock:
     def test_an_unschedulable_control_node_is_not_counted(
         self, client, control_only, monkeypatch
     ):
-        from spark_pulse.config import config
-
-        monkeypatch.setitem(config._data, "cluster_enabled", False)
         block = client.get("/api/settings").json()["cluster"]
-        assert block == {"available": True, "node_count": 2, "forced": False}
+        assert block == {"available": True, "node_count": 2}
 
     def test_one_schedulable_peer_beside_an_unschedulable_control_is_no_cluster(
         self, client, control_only, monkeypatch
     ):
-        from spark_pulse.config import config
-
-        monkeypatch.setitem(config._data, "cluster_enabled", False)
         peer = next(n for n in mock_registry.list_nodes() if n.address == PEER_B)
         mock_registry.update_node(peer.id, schedulable=False)
         block = client.get("/api/settings").json()["cluster"]
-        assert block == {"available": False, "node_count": 1, "forced": False}
+        assert block == {"available": False, "node_count": 1}
 
     def test_an_unschedulable_peer_is_not_a_cluster(self, client, monkeypatch):
-        from spark_pulse.config import config
-
-        monkeypatch.setitem(config._data, "cluster_enabled", False)
         peer = next(n for n in mock_registry.list_nodes() if n.address == PEER_A)
         mock_registry.update_node(peer.id, schedulable=False)
         block = client.get("/api/settings").json()["cluster"]
-        assert block == {"available": False, "node_count": 1, "forced": False}
+        assert block == {"available": False, "node_count": 1}
 
 
 def test_control_only_with_no_peers_still_shows_the_inert_control_row(monkeypatch):

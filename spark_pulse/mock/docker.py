@@ -37,6 +37,10 @@ from spark_pulse.tools.docker import (
 #: When this process started, so simulated counters have somewhere to count from.
 _SIMULATION_STARTED = time.time()
 
+#: The memory guard's mode on each simulated node, as the agent keeps it on its
+#: own disk: it survives the control plane asking again without a mode.
+_GUARD_MODES: dict[str, str] = {}
+
 
 #: ``NodeProfile`` attribute -> ``GpuStat`` field, for what the NVML sensor
 #: alone reads (#304).
@@ -59,7 +63,14 @@ _NVML_PROFILE_FIELDS = (
 )
 
 
-def _nvml_fields(gpu: Any, profile: Any) -> None:
+def _held_back(address: str, profile: Any) -> float:
+    """How far a clock limit holds the simulated GPU below its maximum."""
+    from spark_pulse.mock import helper_sim
+
+    return helper_sim.clock_reduction(address, profile.gpu_graphics_clock_max_mhz)
+
+
+def _nvml_fields(gpu: Any, profile: Any, address: str = "") -> None:
     """Fill what the profile's sensor measured and leave the rest absent, as
     the agent does for a ``NotSupported`` call: never a zero."""
     if profile.gpu_source != "nvml":
@@ -68,6 +79,13 @@ def _nvml_fields(gpu: Any, profile: Any) -> None:
         value = getattr(profile, attr)
         if value is not None:
             setattr(gpu, name, value)
+    # A clock limit the node holds is what the graphics clock reads at
+    # the top of a load.
+    from spark_pulse.mock import helper_sim
+
+    limit = helper_sim.gpu_clock_limit(address)
+    if limit and gpu.HasField("graphics_clock_mhz"):
+        gpu.graphics_clock_mhz = min(gpu.graphics_clock_mhz, limit)
     if profile.driver_version:
         gpu.driver_version = profile.driver_version
     if profile.gpu_throttle_reasons is not None:
@@ -661,6 +679,14 @@ class MockDockerService(DockerService):
         stats = pb.NodeStats(
             cpu_count=profile.cpu_count,
             load_average_1m=1.5,
+            cpu_percent=profile.cpu_percent,
+            cpu_busiest_core_percent=profile.cpu_busiest_core_percent,
+            hottest_sensor_celsius=profile.hottest_sensor_celsius,
+            hottest_sensor_name=(
+                profile.hottest_sensor_name
+                if profile.hottest_sensor_celsius is not None
+                else ""
+            ),
             memory=pb.MemoryStat(
                 total_bytes=profile.memory_total_bytes,
                 used_bytes=profile.memory_total_bytes - profile.memory_available_bytes,
@@ -680,11 +706,12 @@ class MockDockerService(DockerService):
         gpu.name = profile.gpu_name
         gpu.uuid = profile.gpu_uuid
         gpu.utilization_percent = profile.gpu_utilization_percent
-        gpu.temperature_celsius = profile.gpu_temperature_celsius
-        gpu.power_watts = profile.gpu_power_watts
+        held = _held_back(self.address, profile)
+        gpu.temperature_celsius = profile.gpu_temperature_celsius - round(45 * held)
+        gpu.power_watts = profile.gpu_power_watts * (1 - 1.35 * held)
         if profile.gpu_power_limit_watts is not None:
             gpu.power_limit_watts = profile.gpu_power_limit_watts
-        _nvml_fields(gpu, profile)
+        _nvml_fields(gpu, profile, self.address)
         if profile.gpu_memory_total_bytes is not None:
             used = profile.gpu_memory_used_bytes or 0
             gpu.memory_total_bytes = profile.gpu_memory_total_bytes
@@ -720,6 +747,8 @@ class MockDockerService(DockerService):
             # The agent reads only what is named; the simulator answers in full
             # and drops the rest, which is the same answer.
             if "gpus" not in include:
+                stats.ClearField("hottest_sensor_celsius")
+                stats.hottest_sensor_name = ""
                 del stats.gpus[:]
                 del stats.processes[:]
                 stats.gpu_source = ""
@@ -731,7 +760,9 @@ class MockDockerService(DockerService):
                 del stats.disks[:]
             if "load" not in include:
                 stats.cpu_count = 0
-                stats.load_average_1m = 0.0
+                stats.ClearField("load_average_1m")
+                stats.ClearField("cpu_percent")
+                stats.ClearField("cpu_busiest_core_percent")
             if "proc_pressure" not in include:
                 stats.ClearField("pressure")
                 stats.vm_counters.clear()
@@ -739,6 +770,8 @@ class MockDockerService(DockerService):
             self._simulated_stalls(stats, profile)
         if "fabric" in include:
             self._simulated_fabric(stats, profile)
+        if "memory_guard" in include:
+            stats.memory_guard.CopyFrom(self._guard_fact(profile))
         return stats
 
     def _simulated_fabric(self, stats: Any, profile: Any) -> None:
@@ -773,6 +806,8 @@ class MockDockerService(DockerService):
         if wants("load"):
             stats.cpu_count = profile.cpu_count
             stats.load_average_1m = 1.5
+            stats.cpu_percent = profile.cpu_percent
+            stats.cpu_busiest_core_percent = profile.cpu_busiest_core_percent
         if wants("memory"):
             stats.memory.total_bytes = profile.memory_total_bytes
             stats.memory.available_bytes = profile.memory_available_bytes
@@ -815,6 +850,8 @@ class MockDockerService(DockerService):
             )
         if "proc_pressure" in include:
             stats.unavailable.append("pressure: macOS publishes no PSI")
+        if "memory_guard" in include:
+            stats.memory_guard.CopyFrom(self._guard_fact(profile))
         return stats
 
     def _simulated_stalls(self, stats: Any, profile: Any) -> None:
@@ -1114,6 +1151,47 @@ class MockDockerService(DockerService):
         event.detail["reason"] = reason
         return event
 
+    def _guard_fact(self, profile: Any) -> Any:
+        """What this node's guard says, as the real agent says it: a Mac keeps
+        its mode like any node and reports that it cannot watch."""
+        from spark_pulse.agent import agent_pb2 as pb
+
+        mode = _GUARD_MODES.get(self.address, "warn")
+        if profile.mac is not None:
+            return pb.MemoryGuard(
+                mode=mode,
+                state="unsupported",
+                reason="memory pressure is not read on this platform",
+            )
+        return pb.MemoryGuard(
+            mode=mode, state="off" if mode == "off" else "watching", locked=True
+        )
+
+    def set_memory_guard(self, mode: str) -> Any:
+        """Keep the guard's mode on this simulated node, as the agent does,
+        refusing a mode it has not got."""
+        from spark_pulse.mock import profiles
+
+        if mode not in ("off", "warn"):
+            raise RuntimeError(f"this agent has no guard mode called '{mode}'")
+        _GUARD_MODES[self.address] = mode
+        return self._guard_fact(profiles.profile_for(self.address))
+
+    def emit_guard_event(self, kind: str = "mem.guard_warn", **detail: str) -> None:
+        """What the memory guard of this simulated node says: an event of the
+        agent's own source, with the numbers it carries on a real node."""
+        from spark_pulse.agent import helper_pb2
+
+        event = helper_pb2.HostEvent(
+            kind=kind,
+            source="guard",
+            severity=0 if kind == "mem.guard_clear" else 2,
+            time_unix_ms=int(time.time() * 1000),
+        )
+        for key, value in detail.items():
+            event.detail[key] = str(value)
+        self._push_host_event(event, "guard", 0, 0)
+
     def get_host_events(
         self, after_seq: int = 0, max_events: int = 0, boot_epoch: int = 0
     ) -> Any:
@@ -1142,6 +1220,16 @@ class MockDockerService(DockerService):
                 pb.HostEventSource.NOT_WATCHING if down else pb.HostEventSource.WATCHING
             ),
             reason=down,
+        )
+        mode = _GUARD_MODES.get(self.address, "warn")
+        answer.sources.add(
+            source="guard",
+            state=(
+                pb.HostEventSource.NOT_WATCHING
+                if mode == "off"
+                else pb.HostEventSource.WATCHING
+            ),
+            reason="the memory guard is off on this node" if mode == "off" else "",
         )
         for seq, event, source, source_epoch, source_seq in picked:
             answer.events.add(
@@ -1232,7 +1320,9 @@ class MockDockerService(DockerService):
             return pb.ProcessTermination(terminated=True)
         return pb.ProcessTermination(terminated=False, detail="no such process")
 
-    def install_bundle(self, tarball: bytes, dir_name: str, version: str) -> Any:
+    def install_bundle(
+        self, tarball: bytes, dir_name: str, version: str, retry_failed: bool = False
+    ) -> Any:
         """Accept a self-update on a simulated node and report it staged.
 
         No real filesystem or restart; the flow is exercised without one. A
@@ -1411,11 +1501,17 @@ class MockDockerService(DockerService):
         profile = profiles.profile_for(self.address)
         return helper_sim.unit_status(unit, state, profile).detail
 
+    #: How this simulated old agent says it does not know an operation: the
+    #: typed ``UnknownOp`` of a current agent, or the ``ValueError`` an agent
+    #: from before the type said (same words). A test sets one to hold the
+    #: control plane to both.
+    unknown_op_type = "ValueError"
+
     def _no_helper_ops(self) -> Any:
-        from spark_pulse.agent.errors import NodeOperationError
+        from spark_pulse.agent.errors import NO_OP_TEXT, NodeOperationError
 
         return NodeOperationError(
-            self.address or "simulated", "ValueError", "command carries no op"
+            self.address or "simulated", self.unknown_op_type, NO_OP_TEXT
         )
 
     def get_helper_status(self) -> Any:
@@ -1487,6 +1583,7 @@ class MockDockerService(DockerService):
             request,
             profiles.profile_for(self.address),
             helper_sim.node_for(self.address),
+            address=self.address,
         )
         return pb.HelperAnswer(reply=reply)
 
@@ -2037,7 +2134,7 @@ class MockDockerService(DockerService):
         )
 
 
-# ── Module-level convenience functions (mirrors spark_pulse.tools.docker) ────
+# ── The shared simulated service ─────────────────────────────────────────────
 
 _service: MockDockerService | None = None
 
@@ -2048,55 +2145,3 @@ def _get_service() -> MockDockerService:
     if _service is None:
         _service = MockDockerService()
     return _service
-
-
-def run_container(**kwargs: Any) -> ContainerInfo:
-    """Convenience function to run a container."""
-    return _get_service().run_container(**kwargs)
-
-
-def stop_container(name: str, timeout: int = 30) -> bool:
-    """Convenience function to stop a container."""
-    return _get_service().stop_container(name, timeout=timeout)
-
-
-def get_container_status(name: str) -> dict[str, Any]:
-    """Convenience function to get container status."""
-    return _get_service().get_container_status(name)
-
-
-def list_managed_containers(
-    labels: dict[str, str] | None = None,
-) -> list[ContainerInfo]:
-    """Convenience function to list all managed containers."""
-    return _get_service().list_managed_containers(labels)
-
-
-def get_container_by_deployment(deployment: str) -> ContainerInfo | None:
-    """Convenience function to find container by deployment name."""
-    return _get_service().get_container_by_deployment(deployment)
-
-
-def image_exists(ref: str) -> bool:
-    """Convenience function: is the image present on the simulated host?"""
-    return _get_service().image_exists(ref)
-
-
-def pull_image(ref: str, progress: Any | None = None) -> dict[str, Any]:
-    """Convenience function to simulate an image pull."""
-    return _get_service().pull_image(ref, progress)
-
-
-def image_info(ref: str) -> dict[str, Any] | None:
-    """Convenience function to inspect a simulated image."""
-    return _get_service().image_info(ref)
-
-
-def list_images() -> list[dict[str, Any]]:
-    """Convenience function to list simulated images."""
-    return _get_service().list_images()
-
-
-def remove_image(ref: str, force: bool = False) -> bool:
-    """Convenience function to remove a simulated image."""
-    return _get_service().remove_image(ref, force=force)

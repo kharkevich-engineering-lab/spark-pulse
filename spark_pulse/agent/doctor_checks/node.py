@@ -361,6 +361,13 @@ def evaluate_agent_privilege(reads: Reads, ctx: CheckContext) -> Finding:
     )
 
 
+def _runtime_unknown(ctx: CheckContext) -> bool:
+    """The agent could not read the container runtime just now and has none to
+    fall back on: a Podman node would be judged as a Docker one."""
+    facts = getattr(ctx, "facts", None)
+    return not ctx.runtime and bool(getattr(facts, "container_runtime_unknown", ""))
+
+
 NODE_CHECKS: tuple[Check, ...] = (
     Check(
         "unit",
@@ -387,7 +394,9 @@ NODE_CHECKS: tuple[Check, ...] = (
         evaluate_docker_socket,
         # The runtime check covers the control node's daemon, and Podman has
         # no docker socket to look at.
-        applies=lambda ctx: ctx.runtime != "podman" and not ctx.control_node,
+        applies=lambda ctx: ctx.runtime != "podman"
+        and not ctx.control_node
+        and not _runtime_unknown(ctx),
     ),
     Check("disk", "host", "light", "agent_disk", evaluate_disk, systems=EVERY_SYSTEM),
     Check("clock", "host", "light", "clock", evaluate_clock, systems=EVERY_SYSTEM),

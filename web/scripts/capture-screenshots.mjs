@@ -20,11 +20,25 @@
  * node_modules — the same one the e2e suite uses, at the same version.
  *
  * Simulation mode is the point: the numbers are a DGX Spark's, no real cluster
- * is touched, and the same images come out on any machine.
+ * is touched, and the same images come out on any machine. A local run shows
+ * the name of the machine it is on, and these images are public, so a page that
+ * shows this computer's own name is refused: start the backend with
+ * `socket.gethostname` answering `spark-01`.
+ *
+ * `--only jobs,fleet` captures just those.
+ *
+ * Every picture is taken twice, from the same state one after the other: the
+ * dark one as `<name>.png` and the light one as `<name>-light.png`. The docs
+ * site shows the twin that matches its own theme. `--theme dark` or
+ * `--theme light` takes just that one.
+ *
+ * A shot with `scale: "css"` is written at one pixel per CSS pixel instead of
+ * two, which keeps a very tall page under about 500 KB.
  */
 
 import { chromium } from "playwright";
 import { mkdir } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -33,7 +47,10 @@ const OUT = path.join(ROOT, "docs", "assets", "screenshots");
 
 const args = process.argv.slice(2);
 const base = args.includes("--base") ? args[args.indexOf("--base") + 1] : "http://127.0.0.1:8123";
-const theme = args.includes("--theme") ? args[args.indexOf("--theme") + 1] : "dark";
+const themes = args.includes("--theme") ? [args[args.indexOf("--theme") + 1]] : ["dark", "light"];
+
+const only = args.includes("--only") ? args[args.indexOf("--only") + 1].split(",") : null;
+const ownName = os.hostname().split(".", 1)[0].toLowerCase();
 
 /** One shot per page: the route, the file, and what has to be on screen first.
  *
@@ -51,17 +68,42 @@ const SHOTS = [
     settle: "[data-testid=runs-table]",
     expand: '[data-testid=runs-table] a[href^="/jobs/"]',
   },
-  // The Benchmarks tab of that same page, on its History sub-view (Summary
-  // is empty until two benchmarks are compared). Needs `benchmarking_enabled`
-  // on — `SPARK_PULSE_BENCHMARKING_ENABLED=true` on the backend — or the tab is
-  // not there and this shot fails loudly rather than capturing a page with a
-  // tab missing from it.
+  // The Benchmarks page: one row per benchmark, said in words. Needs
+  // `benchmarking_enabled` on (`SPARK_PULSE_BENCHMARKING_ENABLED=true` on the
+  // backend) and a few benchmarks, or the route goes home and this shot fails
+  // loudly rather than capturing the Overview.
+  { name: "benchmarking", path: "/benchmarking", settle: "[data-testid=benchmark-list]" },
+  // One benchmark's own page, opened from the first measured chat row: the
+  // sentence, the figures with what they mean, the charts and every test.
   {
-    name: "benchmarking",
+    name: "benchmark-detail",
     path: "/benchmarking",
-    settle: '[role="tab"]:has-text("History")',
-    expand: '[role="tab"]:has-text("History")',
+    settle: "[data-testid=benchmark-list]",
+    expand: '[data-testid=benchmark-list] li:has-text("tok/s") a',
+    ready: "[data-testid=benchmark-sentence]",
+    fullPage: true,
   },
+  // The Playground, on a ready chat run (`SPARK_PULSE_PLAYGROUND_ENABLED=true`):
+  // the page checks the model, so the shot carries a verdict. Needs a run to
+  // exist, as the jobs shot does.
+  {
+    name: "playground",
+    path: "/playground",
+    settle: "[data-testid=chat-panel]",
+    fullPage: true,
+    // One question asked and the model checked, so the picture shows an
+    // answer and a verdict rather than an empty form.
+    act: async (page) => {
+      const box = page.getByRole("textbox").last();
+      await box.fill("Explain in two sentences what a KV cache is.");
+      await box.press("Enter");
+      await page.waitForTimeout(4_500);
+      await page.getByRole("button", { name: "Check this model" }).click();
+      await page.waitForTimeout(3_500);
+    },
+  },
+  // The Overview: one card per node, with the CPU figure beside the GPU's.
+  { name: "overview", path: "/", settle: "[data-testid^=node-card-]" },
   { name: "fleet", path: "/cluster", settle: "[data-testid=node-registry]" },
   // What one node is doing: its own page, opened from the registry. Full
   // page, because the stat strip, the charts, the processes and the storage
@@ -76,6 +118,19 @@ const SHOTS = [
     // The GPU charts start with the page and need four samples.
     ready: '[role=img][aria-label^="GPU utilization"]',
     fullPage: true,
+    scale: "css",
+  },
+  // The GPU clock limit card after a finished before/after measurement: the
+  // sentence, the figures and Keep and Undo. Needs a serving run on the control
+  // node and one finished measurement (Measure ... against now, about ten
+  // minutes in simulation) on it before the capture. The figures are simulated.
+  {
+    name: "clock-trial",
+    path: "/cluster",
+    settle: "[data-testid=node-registry]",
+    expand: '[data-testid=node-registry] a[href^="/cluster/"]',
+    ready: '[data-testid=setting-trial-answer]',
+    locator: (page) => page.locator("section", { has: page.getByRole("heading", { name: "GPU clock limit" }) }).last(),
   },
   // The Library pages, each its own shot: a reader looking for "where are my
   // images" is looking for the page, not for the section that links to it.
@@ -83,7 +138,7 @@ const SHOTS = [
   { name: "library-engines", path: "/engines", settle: "[data-testid=engines-table]" },
   // There is no MCP shot: MCP is a section of Settings, and a page that is
   // one section of another page is documented by that page's screenshot.
-  { name: "settings", path: "/settings", settle: "role=heading[level=1][name=\"Settings\"]" },
+  { name: "settings", path: "/settings#general", settle: "role=heading[level=1][name=\"Settings\"]" },
   // One phone-width shot, because the shell is the change a reader most needs
   // to see at 390: the sidebar folds into a menu button and nothing overlaps.
   {
@@ -96,6 +151,15 @@ const SHOTS = [
 ];
 
 const browser = await chromium.launch();
+await mkdir(OUT, { recursive: true });
+
+const failures = [];
+
+const DESKTOP_VIEWPORT = { width: 1440, height: 900 };
+
+const wanted = SHOTS.filter((shot) => !only || only.includes(shot.name));
+
+for (const theme of themes) {
 const context = await browser.newContext({
   viewport: { width: 1440, height: 900 },
   deviceScaleFactor: 2,
@@ -108,14 +172,8 @@ await context.addInitScript((mode) => {
   window.localStorage.setItem("spark-pulse-theme", mode);
 }, theme);
 
-await mkdir(OUT, { recursive: true });
-
 const page = await context.newPage();
-const failures = [];
-
-const DESKTOP_VIEWPORT = { width: 1440, height: 900 };
-
-for (const shot of SHOTS) {
+for (const shot of wanted) {
   const url = `${base}${shot.path}`;
   try {
     // A shot that asks for its own width gets it; everything else is reset to
@@ -131,16 +189,24 @@ for (const shot of SHOTS) {
       await page.waitForTimeout(1_200);
       if (shot.ready) await page.waitForSelector(shot.ready, { timeout: 40_000 });
     }
+    if (shot.act) await shot.act(page);
     // Long enough for the fade-ins every card runs on mount, and for the
     // second render when a page's slower query lands.
     await page.waitForTimeout(1_500);
-    const file = path.join(OUT, `${shot.name}.png`);
-    await page.screenshot({ path: file, fullPage: Boolean(shot.fullPage) });
-    console.log(`captured ${shot.name.padEnd(12)} ${url}`);
+    const text = (await page.locator("body").innerText()).toLowerCase();
+    if (ownName !== "localhost" && text.includes(ownName)) {
+      throw new Error("the page shows this computer's own name; nothing was saved");
+    }
+    const file = path.join(OUT, `${shot.name}${theme === "light" ? "-light" : ""}.png`);
+    if (shot.locator) await shot.locator(page).screenshot({ path: file, scale: shot.scale ?? "device" });
+    else await page.screenshot({ path: file, fullPage: Boolean(shot.fullPage), scale: shot.scale ?? "device" });
+    console.log(`captured ${shot.name.padEnd(12)} ${theme.padEnd(5)} ${url}`);
   } catch (error) {
-    failures.push(`${shot.name}: ${error.message.split("\n")[0]}`);
-    console.error(`FAILED   ${shot.name.padEnd(12)} ${url}`);
+    failures.push(`${shot.name} (${theme}): ${error.message.split("\n")[0]}`);
+    console.error(`FAILED   ${shot.name.padEnd(12)} ${theme.padEnd(5)} ${url}`);
   }
+}
+await context.close();
 }
 
 await browser.close();
@@ -150,4 +216,4 @@ if (failures.length > 0) {
   for (const failure of failures) console.error(`  ${failure}`);
   process.exit(1);
 }
-console.log(`\n${SHOTS.length} screenshots written to docs/assets/screenshots`);
+console.log(`\n${wanted.length * themes.length} screenshots written to docs/assets/screenshots`);

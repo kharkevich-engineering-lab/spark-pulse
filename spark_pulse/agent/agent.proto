@@ -265,6 +265,8 @@ message Command {
     ListNative list_native = 52;
     FetchArtifact fetch_artifact = 53;
     GetArtifact get_artifact = 54;
+    // Numbered clear of the fields a parallel change may add.
+    SetMemoryGuard set_memory_guard = 64;
   }
   // 33 was RunHostProbe, a shell line the control plane chose and the agent ran
   // under /bin/sh. Removed (#366): nothing sends a node a command to run.
@@ -310,6 +312,7 @@ message CommandResult {
     SnapshotServed snapshot_served = 32;
     SnapshotPruning snapshot_pruning = 33;
     ArtifactRef artifact = 34;
+    MemoryGuard memory_guard = 44;
   }
   reserved 20;
   reserved "host_probe";
@@ -922,7 +925,10 @@ message NodeStats {
   repeated DiskStat disks = 3;
   repeated GpuProcess processes = 4;
   uint32 cpu_count = 5;
-  double load_average_1m = 6;
+  // The one-minute load average. Absent when the node could not read it, and
+  // from an agent that left it at zero for "could not read" (an old agent's
+  // zero is not sent at all, so it also reads as absent).
+  optional double load_average_1m = 6;
   // Why a section is empty, when it is empty for a reason worth reporting —
   // no nvidia-smi on the node, an unreadable /proc. Empty means "nothing to
   // say", never "we did not look".
@@ -967,6 +973,67 @@ message NodeStats {
   // `include`. Absent from an agent older than the field; present and empty on a
   // node with no RoCE port.
   FabricStats fabric = 18;
+  // How busy the CPUs were between this read and the one before it, in percent
+  // (0-100) of the time they could have worked: all the cores together, and the
+  // one that was busiest. Waiting for I/O is not busy. Both are absent for the
+  // first read, when a counter went backwards or a core came or went in between,
+  // and from an agent older than the fields: unknown is never 0. Read with
+  // `load`.
+  optional double cpu_percent = 19;
+  optional double cpu_busiest_core_percent = 20;
+  // The hottest sensor the node publishes without root, in degrees Celsius, and
+  // which one it was (`acpitz (thermal_zone3)`, `coretemp Package id 0`). On a
+  // GB10 the GPU's own reading can sit well below the hottest zone, so the GPU
+  // figure alone can hide a node that is slowing down. Absent when the node
+  // publishes none (a Mac gives a program that is not root none), when no value
+  // is plausible (0, negative or above 125 is a misread, not a temperature),
+  // and from an agent older than the fields. Read with `gpus`.
+  optional double hottest_sensor_celsius = 21;
+  string hottest_sensor_name = 22;
+  // What the memory guard is doing on this node. Always present from an agent
+  // that has the guard; absent from one that does not, which is unknown and
+  // never "off". Numbered clear of the fields a parallel change may add.
+  MemoryGuard memory_guard = 28;
+}
+
+// Set the memory guard's mode. The agent keeps it in a file of its own, so a
+// node whose control plane is gone keeps it, and answers with what the guard
+// is doing now. The control plane sends it on connect and when the setting
+// changes; the agent writes the file only when the mode differs.
+message SetMemoryGuard {
+  // `off` or `warn`. Anything else is refused and the answer says so.
+  string mode = 1;
+}
+
+// The memory guard (#warn-before-freeze): a thread of the agent that watches
+// MemAvailable, PSI and swap-in and says so before a unified-memory node
+// freezes. It needs nothing from the control plane.
+message MemoryGuard {
+  // `off`, `warn` or `stop`: what it was told to do.
+  string mode = 1;
+  // `watching`, `warning` (a warn is open now), `off`, `starting`, `stalled`
+  // (the guard's thread has not ticked lately, or its writer has not, so that
+  // events cannot be delivered), `not_running` (this agent started no guard) or
+  // `unsupported` (this node has
+  // no PSI, is a Mac, a file it reads stopped answering, or it could not
+  // start), with the reason in `reason`. A state is never read as watching
+  // unless it says so.
+  string state = 2;
+  string reason = 3;
+  // Whether the guard's own memory is locked, so that it still runs when the
+  // node has none left. False is a guard that may be slow at the worst moment.
+  bool locked = 4;
+  // Warns since the last one that was sent as an event (the rest of a half
+  // hour's are counted, not sent), and the wall time of the last warn of any
+  // kind, in milliseconds; 0 when there has been none.
+  uint32 more_warns = 5;
+  int64 last_warn_unix_ms = 6;
+  // What the guard had to drop because a ring was full: samples for the
+  // record, verdicts, events for the control plane. A count that grows is a
+  // writer that cannot keep up, and is said.
+  uint64 dropped_samples = 7;
+  uint64 dropped_verdicts = 8;
+  uint64 dropped_events = 9;
 }
 
 message FabricStats {
@@ -1063,6 +1130,11 @@ message InstallBundle {
   // matches an SSH install byte for byte.
   string dir_name = 2;
   string version = 3;
+  // Install even a build this agent rolled back from (an operator's explicit
+  // Update). Without it the agent refuses that build with `UpdateRolledBack`,
+  // so a release that does not come up is not pushed again every sweep. An
+  // agent older than the field ignores it and installs.
+  bool retry_failed = 4;
 }
 
 message BundleInstalled {
@@ -1560,6 +1632,25 @@ message NodeFacts {
   string gpu_kind = 32;
   string gpu_model = 33;
   uint32 gpu_cores = 34;
+  // Why the container runtime could not be read this time (the daemon took the
+  // connection and did not answer in time). When `container_runtime` is empty
+  // too, the runtime is **unknown**, not "no container runtime"; when it is
+  // set, it is the last answer the agent had. Empty: the runtime was read, and
+  // empty `container_runtime` then means no daemon answered. Empty from an
+  // agent older than the field.
+  string container_runtime_unknown = 35;
+  // The digest and directory name of the build this agent last rolled back
+  // from (it did not come up cleanly after an update), empty when none. The
+  // control plane does not push that digest again; a different one, or an
+  // explicit Update, is tried.
+  string rolled_back_sha256 = 36;
+  string rolled_back_version = 37;
+  // The agent's own hard limit on open files (`RLIMIT_NOFILE`). A rootless
+  // container runtime cannot give a container more than it, so a plan lowers
+  // `nofile` to it instead of failing the start. Unset when the limit is
+  // unlimited or could not be read, and from an agent older than the field:
+  // unknown is never "no limit".
+  optional uint64 nofile_hard = 38;
 }
 
 // ── The privileged helper (#249) ────────────────────────────────────────────

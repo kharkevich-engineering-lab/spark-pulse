@@ -15,7 +15,9 @@ import { useI18n } from "@/lib/i18n";
 import { fetchFabric, fetchNodeDiagnostics, fetchNodeHelper, fetchNodeSignals, fetchNodes, probeNodeOutbound, updateNode } from "@/lib/api";
 import { isSchedulable } from "@/lib/nodeRole";
 import { useQuery } from "@/hooks/useQuery";
+import { isGb10 } from "@/lib/gpuClock";
 import { useNodeStats } from "@/hooks/useNodeStats";
+import StatsStreamNote from "@/components/StatsStreamNote";
 import { useUsageHistory } from "@/hooks/useUsageHistory";
 import { fabricSeries } from "@/lib/usageCharts";
 import { HealthHistoryChart } from "@/components/HealthHistoryChart";
@@ -35,6 +37,7 @@ import NodeSweep, { sweepProblems, sweepSpeaks } from "@/components/nodes/NodeSw
 import NodeRole from "@/components/nodes/NodeRole";
 import HelperChip from "@/components/nodes/HelperChip";
 import HelperInstallDialog, { helperNeedsInstall } from "@/components/nodes/HelperInstallDialog";
+import GpuClockLimit from "@/components/nodes/GpuClockLimit";
 import GpuWiredLimit from "@/components/nodes/GpuWiredLimit";
 import NodeGpu, { gpuThrottleFindings } from "@/components/nodes/NodeGpu";
 
@@ -164,6 +167,7 @@ export default function NodeDetailPage() {
   const usage = useUsageHistory(3600, id);
   const { deployments, nodeHealth } = useDeployments();
   const [findings, setFindings] = useState<NodeFinding[]>([]);
+  const [findingsError, setFindingsError] = useState<string | null>(null);
   // One connection: the deployments hook already holds the stream the sweep's
   // frames arrive on.
   const { health, loading: healthLoading, refetch: refetchHealth } = useSharedNodeHealth(id, nodeHealth);
@@ -221,7 +225,7 @@ export default function NodeDetailPage() {
           setSignalsError(e instanceof Error ? e.message : String(e));
         });
     };
-    load();
+    void load();
     // A hidden tab asks for nothing; it catches up when it is shown again.
     const tick = () => {
       if (!document.hidden) void load();
@@ -256,16 +260,20 @@ export default function NodeDetailPage() {
 
   const loadDiagnostics = useCallback(() => {
     fetchNodeDiagnostics()
-      .then((result) => setFindings(result.findings))
-      .catch(() => setFindings([]));
+      .then((result) => {
+        setFindings(result.findings);
+        setFindingsError(null);
+      })
+      // The last findings stay: a failed read is not "nothing found".
+      .catch((e) => setFindingsError(e instanceof Error ? e.message : String(e)));
   }, []);
   useEffect(loadDiagnostics, [loadDiagnostics]);
 
   // A repair can install the helper, so it is read again with the node.
   const reload = useCallback(() => {
-    refetch();
+    void refetch();
     loadDiagnostics();
-    refetchHelper();
+    void refetchHelper();
     refetchHealth();
   }, [refetch, loadDiagnostics, refetchHelper, refetchHealth]);
 
@@ -331,7 +339,11 @@ export default function NodeDetailPage() {
           ))}
         </div>
       ) : (
-        !sweepSpeaks(health) && <p className="text-[12.5px] text-muted">{t("nodesPage.noFindings")}</p>
+        !sweepSpeaks(health) &&
+        !findingsError && <p className="text-[12.5px] text-muted">{t("nodesPage.noFindings")}</p>
+      )}
+      {findingsError && (
+        <ErrorLine>{t("readErrors.failed", { what: t("readErrors.findings"), error: findingsError })}</ErrorLine>
       )}
     </Section>
   );
@@ -356,6 +368,7 @@ export default function NodeDetailPage() {
       />
 
       <ErrorLine>{actions.error}</ErrorLine>
+      <StatsStreamNote stats={stats} />
 
       <div className="space-y-3">
         <NodeStatStrip node={node} stats={live} layout={layout} loading={stats.loading} />
@@ -449,6 +462,18 @@ export default function NodeDetailPage() {
                 limit={(mb) => (
                   <GpuWiredLimit nodeId={node.id} limitMb={mb} canSet={canSetWiredLimit} onChanged={stats.refresh} />
                 )}
+              />
+            )}
+            {/* The limit rests on a GB10's own measurements: no other GPU is offered it. */}
+            {live && !isMac && isGb10(live.gpu) && (
+              <GpuClockLimit
+                nodeId={node.id}
+                nodeName={node.name}
+                peers={(nodes ?? [])
+                  .filter((n) => n.id !== node.id && isGb10(stats.nodes.find((s) => s.id === n.id)?.gpu ?? []))
+                  .map((n) => ({ id: n.id, name: n.name }))}
+                stats={live}
+                onChanged={stats.refresh}
               />
             )}
             <Section

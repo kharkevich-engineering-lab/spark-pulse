@@ -19,8 +19,13 @@ from spark_pulse.mock import node_service as mock_node_service
 
 @pytest.fixture
 def client():
+    from spark_pulse.mock import docker as mock_docker
+
     with TestClient(create_app()) as test_client:
         yield test_client
+    # The simulated containers outlive the test, and the next listing adopts
+    # them as runs that name no model, which then refuse every model deletion.
+    mock_docker.reset_mock()
 
 
 # ── Cache ────────────────────────────────────────────────────────────────────
@@ -212,7 +217,10 @@ class TestKillGpuProcess:
 
         assert result["killed"] is True
         assert result["container"] == created["container_name"]
-        assert tools.docker.get_container_by_deployment(created["id"]) is None
+        assert (
+            tools.docker._get_service().get_container_by_deployment(created["id"])
+            is None
+        )
 
     def test_a_stray_process_is_signalled_on_its_own_node(self, client):
         """The button used to work on exactly one machine, because the only

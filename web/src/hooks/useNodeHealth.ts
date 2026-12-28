@@ -50,7 +50,7 @@ function useHealthRead(id: string) {
   const { data, loading, refetch } = useQuery<NodeHealth>(read);
   const onChange = useCallback(
     (nodeId: string | null) => {
-      if (nodeId === null || nodeId === id) refetch();
+      if (nodeId === null || nodeId === id) void refetch();
     },
     [id, refetch],
   );

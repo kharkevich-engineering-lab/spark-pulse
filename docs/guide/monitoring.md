@@ -1,173 +1,152 @@
-# Monitoring
+---
+title: Monitoring
+description: What the Nodes pages and a run's page show about memory, the GPU, the fabric and the engine, and how to read a gap in them.
+---
 
-Two different things are called monitoring here, and they come from different places.
+Two things are called monitoring here. One is what the machines are doing, read from each node's agent. The other is what an engine is doing, read from the engine's own metrics.
 
 ## What the machines are doing
 
-`GET /api/memory` and the `/sse/metrics` stream ask **every registered node** for its own stats through that node's agent — including the machine the control plane runs on.
+The control plane asks every registered node, the machine it runs on included, for its stats through that node's agent. **Nodes** is the table, and a node's name opens its page. [A tour of the UI](tour.md#a-nodes-page) lists what is on a node's page. This page says how to read it.
 
-```mermaid
-sequenceDiagram
-  participant P as Nodes page
-  participant CP as Control plane
-  participant N1 as Agent · spark-a
-  participant N2 as Agent · spark-b
-  P->>CP: GET /api/memory
-  par every node, in parallel
-    CP->>N1: GetNodeStats
-    N1-->>CP: GPUs, memory, disks, GPU processes
-  and
-    CP->>N2: GetNodeStats
-    N2--xCP: no answer
-  end
-  CP->>N1: ListManagedContainers
-  N1-->>CP: which containers are ours, and for which deployment
-  CP-->>P: nodes: [spark-a …, spark-b unreachable + why]
-```
+**A reading that is absent stays absent.** A GB10 reports `[N/A]` for GPU memory because the CPU and GPU share one pool. So the page draws the node's memory, cut by run, and not an empty GPU bar. A figure the device does not report has no chart: a Mac has no temperature, and a GB10 has no memory clock, ECC or meaningful PCIe link, so those rows are missing, never "0".
 
-Two halves decide whether a GPU process is *ours*: the node says which container the process is in — it can read that, the control plane cannot — and the control plane's managed-container list says which containers it started and for which deployment. So a held GPU names the deployment holding it, and anything else is *untracked*.
+**A node that could not be asked keeps its last reading** and says *Could not be asked*, with why. A missing reading and an idle machine look the same on a page, and only one of them is fine. A stretch with no reading is shaded in a chart, never bridged.
 
-**Absent measurements stay absent.** A GB10 reports `[N/A]` for GPU memory because host and device share one pool. Every measurement in the protocol is optional, and the page draws the node's unified memory, cut by run, rather than an empty GPU bar for a full machine.
-
-**A node that could not be asked keeps its section** and says *Could not be asked*, with why. A missing section and an idle machine look identical on a page.
+**A GPU process is named after the run that holds it.** The node says which container a process is in. The control plane knows which containers it started. Anything else is *untracked*.
 
 ### The last hour
 
-The node page's **History** section draws GPU utilization, temperature, power and memory over the last 5, 15 or 60 minutes, and each node's card on **Overview** has a line of its GPU use over the last 15. Point at a line to read a moment. The control plane reads every node every ten seconds whether or not a page is open, so what happened before you looked is there. It is held in memory only: restarting Spark Pulse empties it.
-
-A stretch with no reading is shaded, never bridged. A node that stopped answering keeps its lines, the silence since is shaded, and the figure above the line is a dash. A figure the device doesn't report has no chart: a Mac has no temperature, and a GB10 has no GPU memory of its own. The same series is `GET /api/memory/history`.
+**History** on a node's page draws GPU utilization, temperature, power and memory over the last 5, 15 or 60 minutes. Each node's card on **Overview** has a line of GPU use over the last 15. Point at a line to read a moment. The control plane reads every node every ten seconds whether or not a page is open. The series is held in memory only, so restarting Spark Pulse empties it. For long-term history, scrape the engines' metrics with Prometheus.
 
 ### Fabric traffic
 
-**Nodes** draws the cable between each pair of nodes, or from each node to a switch, with the Gbit/s each way: green when it is up and configured, dashed when it has no link or the plan is not applied. The node page's **Fabric ports** adds each port's rate and 15 minutes of what the node sent and received. The rates include RDMA, which `ip -s link` and most network monitors do not show. They need this version's agent on the node.
+**Nodes** draws the cable between each pair of nodes, or from each node to a switch, with the Gbit/s each way: green when it is up and configured, dashed when it has no link or the plan was not applied. A node's **Fabric ports** adds each port's rate and 15 minutes of what the node sent and received. The rates include RDMA, which `ip -s link` and most network monitors do not show. They need this release's agent on the node.
 
 ### Clocks, throttling and ECC
 
-Where the NVML sensor answers (`spark-pulse-helper gpu-sensor`, run by the agent as its own user, so it needs the helper binary but not its root services), each GPU in `/api/memory` also carries its graphics, SM, video and memory clocks against their maxima (MHz), the performance state, `throttle_reasons`, ECC counters, the energy counter, the PCIe link and the driver and CUDA versions. Each node block says which reader answered in `gpu_source`: `nvml`, `nvidia-smi` (the fallback, which reads none of these) or `none`. A field the device does not support is `null`. A GB10 has no memory clock, no ECC and no meaningful PCIe link, so the node page's **GPU** section shows no row for them, and never "0 MHz".
+Where the NVML sensor answers, the **GPU** section shows each GPU's clocks against their maximums, the performance state, ECC counters, energy, the PCIe link and the driver and CUDA versions. The sensor is part of the helper binary, but it runs as the agent's own user, so it does not need the helper's root services.
 
-`throttle_reasons` is `null` when it was not measured and a list (possibly empty) when it was. `throttle_faults` lists the reasons that are faults, by kind: `power_cap` (`sw_power_cap`), `thermal` (`hw_thermal_slowdown`, `sw_thermal_slowdown`), `power_brake` and `hw_slowdown`. `idle`, `sync_boost` and the clock settings are not faults. A fault shows as a chip in the GPU section and in the node's **Findings**. A power cap alone is information, because a GPU under inference load holds at its cap. Thermal, power brake and hardware slowdown are warnings. Both are read off the live stats, so they go away on the poll that no longer reports the fault.
+A throttle fault shows as a chip in that section and as a line in **Findings**. Thermal slowdown, power brake and hardware slowdown are warnings. A power cap alone is information, because a GPU under inference load sits at its cap. Idle and clock-setting reasons are not faults. A fault goes away on the next reading that no longer reports it.
+
+### Limiting a GB10's GPU clock
+
+A GB10's graphics clock can be held at or below a limit you choose. The node page has a **GPU clock limit** card for a GB10 (no other GPU is offered it, and the helper and the API both refuse one elsewhere; taking a limit away is allowed anywhere). It is off until you click: **Limit to 2,200 MHz (suggested)**, **Other value** (1,400 MHz up to the GPU's own maximum, 3,003 on a GB10), or **Remove limit**. It is the node's helper that does it (`SetGpuClockLimit`: `nvidia-smi -lgc 1400,<limit>`), and it keeps the limit across a reboot with one small unit, `spark-pulse-gpu-clock.service`. The unit is retried up to five times if the driver is not ready at boot, gives up on each try after 30 seconds, and nothing waits for it. **Remove limit** disables and deletes that unit and runs `nvidia-smi -rgc`; with no limit of ours, **Reset the clocks** runs the same reset, which clears any limit, one set by hand included.
+
+- **Applied since the last start.** *Kept across restarts* and *applied* are read from the unit's own state (`systemctl is-enabled` and `is-active`). A limit whose unit failed at boot reads *Set to N MHz, but not applied since the last start*, with **Apply again**.
+- **What the card says is the limit this app set.** The driver reports no locked clock (`--query-supported-clocks=gr` answers `[N/A]` on a GB10), so a limit set by hand is not seen, and removing the limit resets the clock to the driver's default, a hand-set one included.
+- **Whether it holds is read from the clock under load.** With a limit set and the GPU at 30% or more, a graphics clock more than 50 MHz above the limit reads *Not in effect*. With no load it says to check under the next load.
+- **Two nodes, one limit.** A run over two nodes is only as fast as the slower one. The card is per node, so set the same value on both.
+- **Removing the helper leaves the limit.** Nothing uninstalls the helper's units today, so take the limit off first (**Remove limit**), or by hand: `sudo systemctl disable --now spark-pulse-gpu-clock.service`, `sudo rm /etc/systemd/system/spark-pulse-gpu-clock.service`, `sudo nvidia-smi -rgc`.
+- **The helper's unit must be able to write `/etc/systemd/system`.** It is declared with the action, so a helper installed with this release can; a unit installed long ago may not, and the card then says to reinstall the helper.
+- **A node whose helper is missing or too old** says so on the card; nothing is changed from outside the helper.
+
+`nvidia-smi -lgc` is not in NVIDIA's DGX Spark pages. The figures people quote for it, about 12 C cooler, 36% less power and 1% slower decode with two-node vLLM, are another user's measurements, not ours: it reads as less heat and power for about 1% speed until you measure your own run before and after.
+
+The idea comes from [local-ai-system-optimiser](https://github.com/0xWhiteMage/local-ai-system-optimiser) (MIT licence); no code is taken from it.
+
+### Measuring a setting before and after
+
+Under the clock-limit card, **Measure 2,200 MHz against now** benchmarks a chat run that is **already serving** nine times: a warm-up that is thrown away, then A B B A B A A B (A is the nodes as they were, B the limit tried). It says in one sentence whether decode speed was faster, slower or made **no measurable difference**, with temperature and power beside it. It starts no run: with none serving it offers nothing.
+
+![The clock limit card after a finished measurement](../assets/screenshots/clock-trial.png)
+
+*A finished measurement on the clock-limit card. The figures are simulated: this is the simulation backend, not a real GB10.*
+
+- **Every node of the run.** A run over two Sparks is only as fast as the slower one, so the limit is set, sampled and put back on every node of the run, all or nothing. If one node cannot be limited (no helper, not a GB10, not answering) it refuses before anything changes, naming the node. The sentence and the record name the nodes; power is the sum over them and temperature the hottest.
+- **The button says what it costs.** The minutes come from that run's own measured speed (20 when it was never measured; 30 or so for a slow run, and it says so on the button), and the run's real users will notice: the benchmark's requests share its engine, and the clock changes underneath it.
+- **How it decides.** Each leg is one reading: the mean decode speed of its three requests (three requests of one leg are not three independent samples, so the leg is the unit). The order A B B A B A A B puts both conditions at the same mean time, so a steady drift over the trial cancels, and a line for the drift is fitted anyway; the noise is judged from what the eight legs leave over (five degrees of freedom). Decode speed alone decides faster, slower or no measurable difference, and gives the range the change is in. Temperature and power sit beside it, each at a smaller share of the 5%, so that the three together wrongly call a difference less than one time in twenty (about 4%). A reading a node did not give is left out, not shown as 0.
+- **What it can find.** With a noise between legs of 1% it finds a **3.3%** change in decode speed eight times in ten, and with 2% a **6.5%** change; a smaller change is "no measurable difference", and the answer says what size it could have seen. **"No measurable difference" does not mean zero.** A cost of about 1% in speed is below what the trial can see: it means smaller than the size printed beside it. That size comes from an upper bound of the noise seen (four in five trials), with a floor, because a lucky quiet trial would otherwise promise what it cannot find; it is found at least three times in four (`tests/test_setting_trials_statistics.py`). It is checked by simulation in `tests/test_setting_trials_statistics.py`: under 5% false calls at 1% and 2% noise, with a steady drift, with a warm-up still settling, with readings that go together within a leg and with neighbouring legs that follow each other.
+- **Temperature is indicative.** A GPU takes minutes to reach its temperature after a clock change and a leg settles for a minute, so the answer calls temperature indicative. Power follows the clock at once and is not.
+- **Other traffic.** The benchmark sends one request at a time, so the engine's own gauges (running above one, anything waiting) say when somebody else uses it. Such a leg is voided and run once more; a second one ends the measurement with "Too much other traffic to tell". A setting never stays on because a measurement failed: every node is put back as it was, like a cancel, and **Apply anyway** is offered instead of Keep and Undo (so is it when a figure is missing). Applied that way it can be kept or undone like any other. Keep and Undo are offered whatever the verdict of the three real ones (faster, slower, no measurable difference). The gauges are sampled every few seconds, so a short request between two samples slips by, and an engine that publishes no gauges is marked "could not be checked", never quiet.
+- **The setting goes back, if it is still ours.** The value each node had, and the one the measurement set there, are written before anything changes, and the debt is worked out in the same transaction that ends the trial. **Cancel** ends the leg in flight (from any replica) and puts it back at once; a failed leg puts it back; and if the control plane restarts midway, the next one does within a minute and the record reads *interrupted*. Each node is read first and put back only where it still holds what the measurement set: a node somebody changed since is left as it is, and the answer says so. A node that cannot be reached stays owed, the page says why, and the leader loop tries again. It does not hold the node for ever: a node that is no longer registered is dropped from the debt at once with a note, one that stays away is given up after **24 hours** with a note naming what it may still hold and how to clear it (set the limit again from its page, or `sudo nvidia-smi -rgc` on it), and **Stop trying** drops it whenever a person says so. Each of those frees the node and the run for the next measurement.
+- **A value cannot be told from the measurement's own.** Setting a limit through Spark Pulse (the page, the API or MCP) while a restore is owed cancels the debt for that node, so a measurement never undoes a person's choice. By hand with `nvidia-smi` Spark Pulse cannot see it, so a limit set by hand to the very value the measurement set is put back within the 24 hours.
+- **Nobody else changes the node meanwhile.** While a measurement runs on a node, or on any node of its run, the limit cannot be changed there through Spark Pulse: the request is refused with 409 ("a measurement is running on this node: cancel it first") and the card says so instead of showing the form. A node changed on the node itself during a measurement (its value is neither what it held nor what the measurement set) ends it with that as the reason, and that node is left alone.
+- **One at a time.** A node, and a run, take part in one measurement at a time, enforced by a unique key written with the record.
+- **When it finishes** the setting stays at the tried value, and you choose **Keep** (stored on the server, so it is not offered again) or **Undo** (the same read-first rule). The legs are ordinary benchmarks, so **Compare the legs** opens the eight counted ones on the compare page. Old records are pruned (the newest 100, and nothing older than 60 days).
+- **API and MCP.** `GET /api/trials/runs?node_id=`, `GET /api/trials`, `GET /api/trials/{id}`, `POST /api/trials`, and `POST /api/trials/{id}/cancel`, `/keep` and `/undo` (MCP: `list_trial_runs`, `list_setting_trials`, `get_setting_trial`, `start_setting_trial`, `cancel_setting_trial`, `keep_setting_trial`, `undo_setting_trial`). Only a chat run and the GPU clock limit are measured today.
 
 ### The shape of free memory
 
-`MemAvailable` says how much memory is free, but not what shape it's in. On unified memory the GPU maps weights with large pages, and a large page needs a physically contiguous block under it. The agent reads `/proc/buddyinfo` (free blocks per order, summed over zones) along with the page size. `tools/memory_shape.py` turns that into **Contiguous free** on the node page: how much of the free memory is in blocks of 2 MiB or more, and the largest block. A card with memory of its own shows nothing, because the host's pool is not where its weights go.
+Free memory has a shape as well as a size. On unified memory, the GPU maps weights with large pages, and a large page needs a physically contiguous block. **Contiguous free** on a node's page is how much of the free memory is in blocks of 2 MiB or more, and the largest block. A card with memory of its own shows nothing there.
 
-The buddy allocator's free memory excludes the page cache, so it is usually far below `MemAvailable`. The pre-flight's **Memory shape** line reports that gap as cache the kernel can drop. It warns, and never blocks, when less than half of at least 1 GiB of free memory is in blocks of 2 MiB or more. The remedy it gives runs only with no engine on the node: `sudo sh -c 'sync; echo 3 > /proc/sys/vm/drop_caches; echo 1 > /proc/sys/vm/compact_memory'`. The 50% threshold is a first guess, to be moved by measurement.
+The pre-flight's **Memory shape** line warns, and never blocks, when less than half of at least 1 GiB of free memory is in such blocks. The kernel's page cache is not counted as free here, so the figure is usually far below what `free` reports. With no engine on the node, dropping the cache and compacting memory moves it:
 
-For reference, a DGX Spark runs 4 KiB pages with 14 orders, so its largest possible block is 32 MiB. On 2026-11-23, 21 days up with a run loaded, one had 1.5 GiB free, 52% of it in 2 MiB+ blocks, and 22 GiB of cache.
-
-### Compacting memory before a run
-
-Settings → **Memory** has two switches and an **Enable all** button, saved with the rest of the form. Both are off by default.
-
-**Compact before launch** (`memory.compact_before_launch`). After the images and the model are ready and before the first rank starts, the control plane asks each node of the run, in parallel, to run what the remedy above runs: `sync`, then `3` into `/proc/sys/vm/drop_caches`, then `1` into `/proc/sys/vm/compact_memory`. It is the agent's `CompactMemory` operation. When the node runs the privileged helper, its `actions` unit does the two writes; on a node without one, the agent is rootless, so each write goes through `sudo -n /usr/bin/tee <path>` with the value on stdin. Each event says which path wrote (`via the helper` or `via the sudo rule`), and with neither the event points you at the node's doctor, where the helper is installed. The agent installer's sudoers drop-in, `/etc/sudoers.d/spark-pulse-agent-memory`, grants exactly those two argument vectors, with no wildcard:
-
-```
-<user> ALL=(root) NOPASSWD: /usr/bin/tee /proc/sys/vm/drop_caches, /usr/bin/tee /proc/sys/vm/compact_memory
+```bash
+sudo sh -c 'sync; echo 3 > /proc/sys/vm/drop_caches; echo 1 > /proc/sys/vm/compact_memory'
 ```
 
-Because the rule names the whole command line, it cannot be used to write any other file. It is installed under the same opt-in as the network rule (the browser onboarding sets it); a node enrolled before this existed needs its agent reinstalled once.
-
-- **A node another run is on is skipped.** Dropping caches and compacting stall everything on the node, so a serving engine is left alone. The test is the one the port choice and memory budget use (`placement._occupied_nodes`), less the run being started.
-- **It never fails the deploy.** A missing helper and sudoers rule, an agent too old for the operation, a timeout (60 s per write) or a node that cannot be asked each leave an event saying so, and the run goes on.
-- Each node leaves one event on the run, for example `spark-b: 25.1 GiB → 80.3 GiB free in blocks of 2 MiB or more`. The deploy preview says memory will be compacted when the switch is on.
-
-**Lazy NCCL communicators** (`memory.lazy_nccl_communicators`, experimental). Sets `TORCH_DIST_USE_NCCL2=0` on every rank of a multi-node run, for any engine, so that torch builds NCCL communicators when first used rather than all at once. It applies to torch 2.16 and later; the claim that it returns memory on a head rank comes from one operator's three-node run and is not yet measured on our images. A recipe that sets the variable itself wins. It is part of how a run is deployed, not of what it is, so it does not change the run's `intent_hash`.
-
-### Memory the operating system holds
-
-DGX OS ships a full desktop, and on unified memory every MiB a background service holds is a MiB the model cannot have. Settings → **Memory** has a **Node clean-up** group with one switch per item, eight in all. **Enable all** there covers them too.
-
-Switching one on means *check this*. It adds a finding to each node's doctor, and nothing is applied to any node from Settings. Applying is a click on one node's doctor, per node and per item, and each has a **Restore**. The doctor shows `3 of 7 applied` and what each unit holds now (`systemctl show -p MemoryCurrent`). A unit the node does not have is *not present*, not a finding. The default is none selected, so a fresh install's doctor reports nothing new.
-
-| Item | Units | What it frees | What you lose | Undo |
-|---|---|---|---|---|
-| `desktop` | default target `multi-user.target`, `gdm3.service` | the GNOME session, about 1 GiB with a user logged in | an attached monitor shows a text console; SSH and the control plane are not affected | `set-default graphical.target`, `enable --now gdm3.service` |
-| `bluetooth` | `bluetooth.service` | the Bluetooth daemon | Bluetooth keyboards and audio | `enable --now bluetooth.service` |
-| `printing` | `cups.socket`, `cups.path`, `cups-browsed.service`, `cups.service` | the print server and its printer discovery | printing from the node | `enable --now` each unit |
-| `snapd` | `snapd.socket`, `snapd.seeded.service`, `snapd.snap-repair.timer`, `snapd.service` | the snap daemon and its refresh timers | installed snaps stop updating, and any service a snap runs stops | `enable --now` each unit |
-| `dgx_dashboard` | `dgx-dashboard.service`, `dgx-dashboard-admin.service` | the dashboard, whose update check peaks near 850 MiB and wakes fwupd and PackageKit | the dashboard page | `enable --now` each unit |
-| `fwupd_refresh` | `fwupd-refresh.timer`, and a `stop` of `fwupd.service` | the daily firmware metadata refresh | automatic firmware update checks; run `fwupdmgr` by hand | `enable --now fwupd-refresh.timer` |
-| `watermark_boost` | `vm.watermark_boost_factor` | up to 0.87 GiB of `MemAvailable` the kernel holds back after fragmentation | nothing measurable on a node that serves models | remove the file, set 15000 |
-| `swappiness` | `vm.swappiness`, set to 10 | engine memory the kernel would swap out while it still holds file cache | file cache goes first, so a model may be read from disk again | remove the file, set 60 |
-| `splash` | `splash` on the kernel command line (`/proc/cmdline`) | the boot splash | the graphical boot screen | add `splash` back, `update-grub`, reboot |
-
-Notes on the items that need care:
-
-- **The desktop and snapd ask first.** The node page puts a confirmation in front of both. The desktop's names the text console; snapd's lists every snap that would stop updating, read from `snap list`. Check that list first. On the node this was written from every snap was a desktop application, and Docker, the NVIDIA driver and Tailscale came from apt, so none of them were affected.
-- **fwupd stays installed.** It delivers EC, UEFI, ConnectX-7 and NVMe firmware. Only the refresh timer is disabled. The running `fwupd.service` is stopped with `systemctl stop fwupd.service`, a stop with no disable, and `fwupdmgr` starts it again on demand, so undoing the item has nothing to put back for it.
-- **The watermark boost** is written to `/etc/sysctl.d/90-watermark-boost.conf` and applied with `sysctl -w`. Restore removes the file and sets the kernel's default, 15000. The node's earlier value is not recorded, so a node that had a custom one gets the default back.
-- **Swappiness** works the same way through `/etc/sysctl.d/90-swappiness.conf`, and goes back to the kernel's default, 60. A value of 10 or less counts as applied, whoever set it. The doctor offers it on a node that is swapping even when it is not selected here, because it is the setting for that. It stops the kernel choosing an idle engine over file cache; it does not make memory, so a node that keeps swapping needs a smaller run.
-- **What is left alone.** `avahi-daemon`, `ModemManager`, `wpa_supplicant`, `udisks2`, `upower` and `multipathd` hold 2 to 25 MiB each. Several are how a node is found or reached (mDNS, Wi-Fi), and the saving is not worth a node that cannot be reached afterwards.
-- **`splash` is advice only.** The doctor reads `/proc/cmdline` and, when `splash` is there, says so, with no Apply and no Restore, because the fix is a GRUB edit and a reboot. The finding gives the steps: edit `GRUB_CMDLINE_LINUX_DEFAULT` in `/etc/default/grub` to drop `splash`, run `sudo update-grub`, reboot. To go back, add `splash` to that line, run `sudo update-grub` and reboot. It has no sudoers line.
-- **No packages are removed.** Disabling `gdm3` and the graphical target is the reversible equivalent of uninstalling GNOME: nothing is deleted, and Restore brings the desktop back.
-
-How it is applied follows how the doctor repairs anything ([how a repair picks its way in](doctor.md#repairs-and-how-one-picks-its-way-in)). Where the node's helper offers `SetTuning` (and `SetConsequentialTuning` for the desktop and snapd, the second only while sign-in is on), the helper does it and nothing below is needed. Otherwise, on a peer, over SSH with the control plane's key: each command runs through `sudo` with the password typed into the doctor, or none if the agent's sudoers drop-in is installed. On the control node, which the doctor reads over its own agent and never changes over SSH, each finding carries the exact `sudo` lines to run there, for both directions. The agent installer's third drop-in, `/etc/sudoers.d/spark-pulse-agent-tuning`, installed under the same opt-in as the other two, grants one literal command per line and no wildcard:
-
-```
-<user> ALL=(root) NOPASSWD: /usr/bin/systemctl disable --now bluetooth.service
-<user> ALL=(root) NOPASSWD: /usr/bin/systemctl enable --now bluetooth.service
-<user> ALL=(root) NOPASSWD: /usr/bin/systemctl set-default multi-user.target
-<user> ALL=(root) NOPASSWD: /usr/bin/systemctl set-default graphical.target
-<user> ALL=(root) NOPASSWD: /usr/bin/tee /etc/sysctl.d/90-watermark-boost.conf
-<user> ALL=(root) NOPASSWD: /usr/sbin/sysctl -w vm.watermark_boost_factor=0
-<user> ALL=(root) NOPASSWD: /usr/sbin/sysctl -w vm.watermark_boost_factor=15000
-<user> ALL=(root) NOPASSWD: /usr/bin/rm -f /etc/sysctl.d/90-watermark-boost.conf
-<user> ALL=(root) NOPASSWD: /usr/bin/tee /etc/sysctl.d/90-swappiness.conf
-<user> ALL=(root) NOPASSWD: /usr/sbin/sysctl -w vm.swappiness=10
-<user> ALL=(root) NOPASSWD: /usr/bin/rm -f /etc/sysctl.d/90-swappiness.conf
-<user> ALL=(root) NOPASSWD: /usr/sbin/sysctl -w vm.swappiness=60
-<user> ALL=(root) NOPASSWD: /usr/bin/systemctl stop fwupd.service
-```
-
-The file has the same pair of lines for every unit named above. A unit name is not data, so each is pinned, and the rule cannot disable a unit the catalogue does not name. Settings keeps the choice in `memory.node_tuning`, a list of ids that must come from the catalogue in `spark_pulse/agent/node_tuning.py`.
+**Settings → Runs → Compact memory before a start** does this for you before each run, on nodes with no other run, and never fails a deploy: a node it cannot reach leaves an event and the run goes on. It is off by default. It works through the helper where installed, and through a narrow sudo rule the agent installer adds otherwise.
 
 ### Pressure
 
-The node page's **Pressure** section charts the last hour of memory pressure: the kernel's PSI stall shares (`some` and `full`, ten-second averages) and reclaim stalls per minute, from `/proc/pressure/memory` and `/proc/vmstat`, read every five seconds. Where the helper's `serve` unit runs, it adds the time spent in direct reclaim and in compaction. The window is held in the control plane's memory only, and a restart empties it. A kernel without PSI says so rather than drawing zero. It is `GET /api/nodes/{id}/signals` and the `get_node_signals` tool.
+**Pressure** charts the last hour of memory pressure: how much time tasks stalled waiting for memory (`some` and `full`, ten-second averages) and reclaim stalls a minute. Where the helper runs, it adds the time spent in direct reclaim and compaction. A kernel without pressure information says so and draws nothing. It is held in memory only.
+
+### Memory guard
+
+On a Spark the CPU and the GPU share one pool of memory. A run that outgrows it does not fail: the node freezes, and only a power cycle brings it back. Each node's agent therefore watches its own memory and says so while it can still be heard.
+
+It warns when the available memory has been short (2.5% of the node, at least 3 GiB, never more than 10% of it) for 15 seconds **and** the kernel is stalling on memory or reading pages back from swap at a high rate. Swap that is merely large, or a low *free* figure that the page cache explains, does not warn. It says so again when memory has recovered, or when nothing has pressed for five minutes though memory is still low. A kernel without pressure information is not watched at all, and the node page says why. A Mac is not watched.
+
+The warning is a node event (**Memory running out**) with the numbers and the biggest process by memory, and it shows on the node's card on the Overview while it is open. Every warning leaves its series. One is an event per 30 minutes per node, unless a later one is clearly worse; the others are counted, and the node page says "N more since" with the time of the last. Around each warning the agent keeps the series in `memory-guard/records` beside its identity, written at the warning and appended every few seconds, so a node that freezes and is reset still leaves a file. The node page says whether the guard is watching, and for a node that cannot be asked, what it last said and how long ago.
+
+**Settings → Nodes → Memory guard** is `Warn` or `Off`. Each node keeps the mode, so it holds when the control plane is gone. Today the guard stops nothing.
+
+### Memory the system holds
+
+DGX OS ships a full desktop, and on unified memory every megabyte a background service holds is one the model cannot have. **Settings → Nodes → Node clean-up** chooses which of nine items each node's doctor checks. Applying one is a click on one node's doctor, with a **Restore** beside it. Nothing is applied from Settings.
+
+| Item | What it frees | What you lose |
+|---|---|---|
+| Desktop session | about 1 GiB with a user logged in | an attached monitor shows a text console. SSH and the control plane are not affected |
+| Bluetooth | the Bluetooth daemon | Bluetooth keyboards and audio |
+| Printing | the print server and printer discovery | printing from the node |
+| Snap daemon | snapd and its refresh timers | installed snaps stop updating, and a service a snap runs stops |
+| DGX dashboard | up to 850 MiB at its update check | the dashboard page |
+| Firmware refresh timer | the daily firmware metadata check | automatic firmware update checks. `fwupdmgr` still works by hand |
+| Watermark boost | up to 0.87 GiB the kernel holds back after fragmentation | nothing measurable on a node that serves models |
+| Swappiness | engine memory the kernel would swap out while it still holds file cache | file cache goes first, so a model may be read from disk again |
+| Boot splash | the boot splash | advice only: a GRUB edit and a reboot, done by hand |
+| Display memory | memory the firmware reserves for a screen | a tip, on a GB10 with no desktop: nothing is written. The setting is in the UEFI menu, Advanced > Advanced Menu > Platform Configuration > Display Reserved Memory (Auto, 0.5, 1, 2 (the default) or 4 GB), and needs a restart. NVIDIA recommends 0.5 GB when headless; a value too small can break a connected display. See [NVIDIA's UEFI settings](https://docs.nvidia.com/dgx/dgx-spark-uefi/advanced-tab.html) |
+
+The desktop and snapd ask first. The snapd confirmation lists every snap that would stop updating. Nothing is uninstalled. Read [the doctor](doctor.md) for how a repair picks its way in.
 
 ### Node events
 
-The node page's **Events** list is what the host itself reported: GPU Xid errors, OOM kills, reclaim stalls, RDMA registration failures, with the process and, where there is one, the container and the run it belongs to. Counters tell you something happened; this says what, when and to which process, and it is kept, so a kill at 03:00 is still there at 09:00.
+**Events** on a node's page is what the host itself reported: GPU Xid errors and throttling, OOM kills, reclaim stalls and RDMA registration failures. Each has the process and, where there is one, the container and the run. Counters tell you something happened. This says what, when and to which process. A kill at 03:00 is still there at 09:00.
 
-The control plane reads each node's agent every five seconds with a cursor and stores every event once, at most 1000 per node and 30 days. A restart of the agent, the helper or the control plane neither loses events nor repeats them. When events were lost before they were read (the helper restarted, a ring filled, or the agent restarted) the list says *events were missed here* and why, instead of hiding it; the loss is itself a stored event, so it is never forgotten. A node that cannot be asked says **Not reachable**, which is not the same as having nothing to report. The same list is `GET /api/nodes/{id}/events` and the `get_node_events` tool.
+The control plane reads each node's agent every five seconds and stores every event once, up to 1000 per node and 30 days. A restart of the agent, the helper or the control plane neither loses events nor repeats them. When events were lost before they were read, the list says *events were missed here* and why. A node that cannot be asked says **Not reachable**, which is different from having nothing to report.
 
-GPU Xid errors come from the NVML sensor, which watches for them as the agent's own user: `gpu.xid`, source `sensor`, with the code in `detail.xid`. It also records a performance-state or clock change that comes with a throttle reason that is a fault (power cap, hardware or thermal slowdown, power brake) as `gpu.throttle`; `idle` is not a fault and is never recorded, nor is a power cap alone while the GPU is idle (P8 or above). Faults that clear and return within 60 s are one event. When the sensor is not watching (no helper binary beside the agent, NVML did not start, the driver refused the Xid registration, a wait that hung), the Events list says **GPU errors are not being watched on this node** with the agent's reason, and the answer's `sources` entry for `sensor` says `available: false`. Before the sensor has answered, and while it is still registering, the entry is `available: null` and the list says it is not known yet. A quiet list therefore never reads as a healthy GPU.
+The list shows 25 events at a time, with **Newer** and **Older**. **Search events** looks through every stored event, for all the words you type: the kind, process, PID, container, run, detail (`reasons=sw_power_cap`) or UTC date (`2026-12-11`).
 
-The list shows 25 events at a time, with **Newer** and **Older** under it. **Search events** looks through every stored event, not only the page shown, for all the words typed: the kind, process, PID, container, run, detail (`reasons=sw_power_cap`) or UTC date (`2026-12-11`).
+GPU errors come from the sensor. When it is not watching (no helper binary beside the agent, NVML did not start, or the driver refused), the list says **GPU errors are not being watched on this node** and why. A quiet list never reads as a healthy GPU.
 
 ### Health sweep
 
-Failures that matter develop between visits: a clock that drifted, a link that fell to a lower rate, a node that started swapping. Every **Health sweep** interval (Settings, Features; 600 seconds by default, 0 turns it off, otherwise 60 to 86400) the control plane asks each node, through its own agent, for the doctor's light checks, one read per node, and keeps the answer. It never logs in and never repairs: a finding sends you to that node's doctor.
+Failures that matter develop between visits: a clock that drifted, a link that fell to a lower rate, a node that began swapping. Every **Health check interval** (10 minutes by default, set under **Settings → Nodes**), the control plane asks each node's agent for the doctor's light checks and keeps the answer. It never logs in and never repairs.
 
-The node page's **Findings** lists what the sweep found, and the Nodes list marks a node with a warning dot (a broken check is a warning on the node, never "dead"). A node that could not be asked at the last sweep keeps its previous findings and says **Could not ask this node**, with the reason; it is never shown as healthy. Checks that compare with the last reading (swap activity, fabric error counters) report from the second sweep on. A node a run is starting on is left alone until it is up. The result is `GET /api/nodes/{id}/health` and the `get_node_health` tool.
+The node's **Findings** lists what the sweep found, and **Nodes** marks the node with a dot. A node that could not be asked keeps its previous findings and says **Could not ask this node**. It is never shown as healthy. Checks that compare with the last reading, such as swap activity and fabric error counters, report from the second sweep on. A node a run is starting on is left alone until it is up.
 
-The node page's **Doctor history** keeps what the doctor found and did: a read that found something (or whose results changed), each treat, and every repair step with how it ran (helper, SSH or a line left for you) and whether it applied, with who ran it when sign-in is on. The newest 500 rows per node are kept, for 90 days; removing a node removes them. It is `GET /api/nodes/{id}/doctor/history` and the `get_node_doctor_history` tool.
+The node's **Doctor history** keeps what the doctor found and did: each read that found something, each repair step and how it ran, and who ran it when sign-in is on. It keeps the newest 500 rows per node for 90 days. [The doctor](doctor.md) is how you repair.
 
 ### Ending a process
 
-`DELETE /api/memory/processes/{pid}?node=…` works on any node:
-
-- If the process is inside a container this control plane started, the **container** is stopped. Killing the process inside would leave the container holding its ports, and whatever supervises it would start the process again.
-- Otherwise the process is signalled through that node's agent.
-
-The same pid on two Sparks is two different processes, which is why the node is part of the address.
+**Kill** on a GPU process works on any node. If the process is inside a container this control plane started, the **container** is stopped. Killing the process inside would leave the container holding its ports and let whatever supervises it start the process again. Otherwise the process is sent a termination signal through that node's agent. The same pid on two Sparks is two different processes, which is why the node is part of the request.
 
 ### Internet access
 
-A node's page has an **Internet** line: whether its agent can reach the Hugging Face Hub and the image registry the control plane pulls engines from. A check is one `HEAD` of a small public file on the Hub endpoint and one `GET /v2/` per registry host, with a short timeout and no credential; any HTTP answer, a 401 included, counts as reachable. *Check now* runs it at once (`POST /api/nodes/{id}/outbound-probe`).
+A node's **Internet** line says whether its agent can reach the Hugging Face Hub and the image registry the control plane pulls from. **Check now** runs it at once. Any HTTP answer counts as reachable, a 401 included. A host whose certificate the node does not trust still counts as reachable, and the line says *certificate not trusted*.
 
-A node makes no such request on its own. The checks run in the background only while a setting reads the answer: `models.download_on` set to anything but `control`, or `image_registry.host: off`. While one does, the checks repeat every ten minutes while the agent stays connected, and start or stop when the setting (or the model source's endpoint) is saved, with no reconnect; the save itself never waits on the nodes. *Not checked yet* means unknown, which is never read as down. A reading from *Check now* is dropped by the agent after 15 minutes, and any reading older than twenty minutes is shown as unknown.
-
-The agent honours `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` from its own environment (a tunnel through `CONNECT` for https, an absolute-URL request for http). `NO_PROXY` takes names, `host:port`, addresses, CIDR ranges and `*`. Loopback is never proxied, and nothing else from the environment decides. When a proxy carried a request the line says so. A registry named with a scheme (`http://mirror:5000`) is asked over that scheme; a bare host over https. Every distinct Hugging Face source endpoint is checked and listed on its own line. A host whose certificate the node does not trust still counts as reachable, and the line says *certificate not trusted*: it answered, and a private CA is an operator's call.
+A node makes this check on its own only while a setting needs the answer: **Download on** set to anything but the control plane, or the image registry turned off. Then it repeats every ten minutes. *Not checked yet* means unknown, never down. The agent follows `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` from its own environment, and the line says when a proxy carried the request.
 
 ## What an engine is doing
 
-Separately, a sampler scrapes each running deployment's own `/metrics` — Prometheus text — every five seconds into a ring of 720 readings: one hour, in memory, lost on restart. `GET /api/deployments/{id}/metrics` returns that window with an `available` / `reason` / `detail` triple, so a deployment publishing nothing (SGLang without `--enable-metrics`, an unreachable endpoint, a body nothing recognises) says which of those it is instead of showing an empty chart.
+Every five seconds a sampler reads each running run's own `/metrics` (Prometheus text) into a window of one hour. A run's page draws it as small charts, or says *Idle* when nothing was asked of the engine in that hour. It is held in memory only and is gone on a restart.
 
-A run's page draws the window as small charts, or says *Idle* when nothing was asked of the engine in it.
+- A run that publishes nothing says why instead of drawing an empty chart: SGLang without metrics turned on, an endpoint that does not answer, or a body nothing recognizes.
+- Token rates are worked out from counters. A counter that goes backwards is an engine restart, so that interval is a gap, never a negative spike.
+- There are no percentiles, because engines publish histograms only, and a p99 made up from a bucket would be a guess.
+- There is no long-term storage. Retention is Prometheus's job. The window is there so you can see the last hour without setting one up.
+- Image and video engines count no tokens. Their page shows requests running, queued and finished.
 
-Token throughput is differenced from counters. A counter that goes backwards is an engine restart, so that interval's rate is `null` — never a negative spike.
-
-There are no percentiles: both engines publish histograms only, and inventing a p99 from a histogram bucket would be making one up.
-
-There is deliberately no persistence. Retention is Prometheus's job; this window exists so you can see the last hour without deploying one.
+The metrics each engine publishes are listed in [Engine metrics](../engine-metrics.md).

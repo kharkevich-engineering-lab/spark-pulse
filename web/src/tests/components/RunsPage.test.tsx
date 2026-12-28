@@ -14,8 +14,9 @@ import { MemoryRouter, Route, Routes } from "react-router-dom";
 import RunsPage from "@/pages/RunsPage";
 import RunDetailPage from "@/pages/RunDetailPage";
 import { FUN_FACT_TOPICS, curlExample, curlKind, shellQuote } from "@/components/RunRow";
-import { translatorFor } from "@/lib/i18n";
-import type { BenchmarkResult, Deployment } from "@/lib/types";
+import { translatorFor } from "@/tests/translator";
+import { MEASURED_VIEW, benchmark, failed, measuring } from "@/tests/benchmarkFixtures";
+import type { Deployment } from "@/lib/types";
 
 vi.mock("@/lib/api", () => ({
   // Inert by default: only the tests that care about rank state stub it.
@@ -30,6 +31,7 @@ vi.mock("@/lib/api", () => ({
     Promise.resolve({ resource: "", events: [], total: 0, limit: 200 }),
   ),
   stopDeployment: vi.fn(),
+  removeDeployment: vi.fn(),
   connectLogStream: vi.fn(() => () => {}),
   runBenchmark: vi.fn(),
   fetchBenchmarks: vi.fn(() => Promise.resolve([])),
@@ -45,8 +47,9 @@ vi.mock("@/lib/api", () => ({
 /** The feature flag, readable by the tests that turn it off. */
 const appConfig = vi.hoisted(
   () =>
-    ({ benchmarking_enabled: true }) as {
+    ({ benchmarking_enabled: true, playground_enabled: false }) as {
       benchmarking_enabled: boolean;
+      playground_enabled: boolean;
       benchmarking_tool?: { available: boolean; reason: string; install: string };
     },
 );
@@ -61,6 +64,7 @@ import {
   fetchModelDownloads,
   fetchScheduledDeploys,
   fetchDeployments,
+  removeDeployment,
   runBenchmark,
   stopDeployment,
 } from "@/lib/api";
@@ -84,22 +88,6 @@ function deployment(over: Partial<Deployment> = {}): Deployment {
   };
 }
 
-function benchmark(over: Partial<BenchmarkResult> = {}): BenchmarkResult {
-  return {
-    benchmark_id: "b1",
-    deployment_id: "solo",
-    recipe_id: "qwen3-8b",
-    recipe_name: "Qwen3 8B",
-    baseline_id: null,
-    status: "completed",
-    started_at: "2026-01-02T00:00:00+00:00",
-    completed_at: "2026-01-02T00:01:00+00:00",
-    params: {},
-    results: { throughput: 45.2, latency_ms: 12.3 },
-    ...over,
-  };
-}
-
 const SOLO = deployment();
 const GANG = deployment({
   id: "gang",
@@ -117,6 +105,7 @@ function show(path = "/jobs") {
       <Routes>
         <Route path="/jobs" element={<RunsPage />} />
         <Route path="/jobs/:id" element={<RunDetailPage />} />
+        <Route path="/playground" element={<p>playground page</p>} />
       </Routes>
     </MemoryRouter>,
   );
@@ -130,6 +119,7 @@ async function openTab(label: string) {
 
 beforeEach(() => {
   appConfig.benchmarking_enabled = true;
+  appConfig.playground_enabled = false;
   appConfig.benchmarking_tool = undefined;
 });
 
@@ -266,17 +256,34 @@ describe("RunsPage tabs", () => {
     );
   });
 
-  it("offers the benchmarks tab only when the feature is on", async () => {
+  it("offers no Try it while the playground is off", async () => {
     show();
-    expect(await screen.findByRole("tab", { name: /^Benchmarks/ })).toBeInTheDocument();
+    await screen.findByTestId("deployment-r1");
+    expect(screen.queryByRole("button", { name: "Try it" })).toBeNull();
   });
 
-  it("hides the benchmarks tab, and the launcher, when the feature is off", async () => {
-    appConfig.benchmarking_enabled = false;
+  it("offers Try it on a live run once the playground is on, and opens it on that run", async () => {
+    appConfig.playground_enabled = true;
+    show();
+    const row = await screen.findByTestId("deployment-r1");
+    await userEvent.click(within(row).getByRole("button", { name: "Try it" }));
+    expect(await screen.findByText("playground page")).toBeInTheDocument();
+  });
+
+  it("has no Benchmarks pill: what was measured is a page of its own", async () => {
     show();
 
     await screen.findByTestId("deployment-r1");
     expect(screen.queryByRole("tab", { name: /^Benchmarks/ })).toBeNull();
+    expect(screen.getByRole("tab", { name: /^Live/ })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: /^Finished/ })).toBeInTheDocument();
+  });
+
+  it("reads no benchmarks, and still offers the launcher, when the feature is off", async () => {
+    appConfig.benchmarking_enabled = false;
+    show();
+
+    await screen.findByTestId("deployment-r1");
     expect(fetchBenchmarks).not.toHaveBeenCalled();
   });
 
@@ -291,9 +298,9 @@ describe("RunsPage tabs", () => {
 
     const notice = await screen.findByTestId("benchmarking-off");
     expect(notice).toHaveTextContent("Benchmarking is off");
-    expect(within(notice).getByRole("link", { name: "Turn it on in Settings → Features" })).toHaveAttribute(
+    expect(within(notice).getByRole("link", { name: "Turn it on in Settings → General" })).toHaveAttribute(
       "href",
-      "/settings#features",
+      "/settings#general",
     );
     const dialog = screen.getByRole("dialog");
     expect(within(dialog).getByRole("button", { name: /Start|Run/ })).toBeDisabled();
@@ -326,7 +333,7 @@ describe("RunsPage tabs", () => {
    *  dialog brings it up. The dialog says what is in the way now. */
   it("brings up no past failure, on the row or in the dialog", async () => {
     vi.mocked(fetchBenchmarks).mockResolvedValue([
-      benchmark({ deployment_id: "r1", status: "error", results: { error: "connection refused on :9000" } }),
+      failed("connection refused on :9000", { deployment_id: "r1" }),
     ]);
     show();
 
@@ -339,7 +346,7 @@ describe("RunsPage tabs", () => {
 
   it("says the benchmark is measuring while it runs", async () => {
     vi.mocked(fetchBenchmarks).mockResolvedValue([
-      benchmark({ deployment_id: "r1", status: "running", results: null, completed_at: null }),
+      measuring({ deployment_id: "r1" }),
     ]);
     show();
 
@@ -716,21 +723,25 @@ describe("RunsPage row", () => {
    *  nobody has measured it. */
   it("carries the latest benchmark's numbers on the row", async () => {
     vi.mocked(fetchBenchmarks).mockResolvedValue([
-      benchmark({ benchmark_id: "old", started_at: "2026-01-01T00:00:00+00:00", results: { throughput: 1 } }),
+      benchmark({
+        benchmark_id: "old",
+        started_at: "2026-01-01T00:00:00+00:00",
+        view: { headline: { ...MEASURED_VIEW.headline!, value: 1 } },
+      }),
       benchmark({ benchmark_id: "new" }),
     ]);
     show();
 
     const row = await screen.findByTestId("deployment-solo");
     await waitFor(() => expect(row).toHaveTextContent("45.2 tok/s"));
-    expect(row).toHaveTextContent("12.3 ms");
+    expect(row).toHaveTextContent("0.4 s");
   });
 
   it("writes an em dash for a run nobody has benchmarked", async () => {
     show();
 
     const row = await screen.findByTestId("deployment-legacy");
-    expect(within(row).getByText("Throughput").parentElement).toHaveTextContent("—");
+    expect(within(row).getByText("Last benchmark").parentElement).toHaveTextContent("—");
   });
 
   it("says how long a live run has been serving", async () => {
@@ -778,6 +789,7 @@ describe("RunsPage teardown", () => {
     vi.mocked(connectLogStream).mockReturnValue(() => {});
     vi.mocked(fetchDeployments).mockResolvedValue([RUNNING, PENDING, FINISHED]);
     vi.mocked(stopDeployment).mockResolvedValue(undefined);
+    vi.mocked(removeDeployment).mockResolvedValue(undefined);
   });
 
   it("calls stopping a running model what it is, and terminates it once confirmed", async () => {
@@ -819,7 +831,9 @@ describe("RunsPage teardown", () => {
     expect(screen.queryByText(/Its containers go/)).toBeNull();
 
     await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Remove" }));
-    await waitFor(() => expect(stopDeployment).toHaveBeenCalledWith("old1"));
+    await waitFor(() => expect(removeDeployment).toHaveBeenCalledWith("old1"));
+    // A removal is its own request: a stop of a finished run clears nothing.
+    expect(stopDeployment).not.toHaveBeenCalled();
   });
 
   it("leaves the run alone when the confirmation is dismissed", async () => {
@@ -878,7 +892,7 @@ describe("RunsPage benchmark launcher", () => {
 
   it("names the run it is about to measure and sends its own id, not a typed one", async () => {
     const user = userEvent.setup();
-    vi.mocked(runBenchmark).mockResolvedValue({ benchmark_id: "b1" } as never);
+    vi.mocked(runBenchmark).mockResolvedValue(benchmark());
     show();
 
     const row = await screen.findByTestId("deployment-run1");
@@ -898,7 +912,7 @@ describe("RunsPage benchmark launcher", () => {
           deployment_id: "run1",
           recipe_id: "qwen3-8b",
           recipe_name: "running job",
-          params: { benchmarks: ["throughput", "latency"], context_length: 4096 },
+          params: { pp: [512], tg: [128], depth: [0], concurrency: [1], runs: 2 },
         }),
       ),
     );
@@ -907,40 +921,119 @@ describe("RunsPage benchmark launcher", () => {
     );
   });
 
-  it("carries the metrics and the context length the operator chose", async () => {
+  it("sends what the chosen preset says it asks, as the tool's own parameters", async () => {
     const user = userEvent.setup();
-    vi.mocked(runBenchmark).mockResolvedValue({ benchmark_id: "b1" } as never);
     show();
 
     const row = await screen.findByTestId("deployment-run1");
     await user.click(within(row).getByRole("button", { name: "Benchmark" }));
-
     const dialog = within(screen.getByRole("dialog"));
-    await user.click(dialog.getByLabelText("latency"));
-    await user.click(dialog.getByLabelText("gpu memory"));
-    fireEvent.change(dialog.getByLabelText("Context length"), { target: { value: "8192" } });
+    await user.click(dialog.getByTestId("preset-users"));
     await user.click(dialog.getByRole("button", { name: "Run" }));
 
     await waitFor(() =>
       expect(runBenchmark).toHaveBeenCalledWith(
         expect.objectContaining({
-          params: { benchmarks: ["throughput", "gpu_memory"], context_length: 8192 },
+          params: { pp: [512], tg: [128], depth: [0], concurrency: [1, 2, 4, 8], runs: 2 },
         }),
       ),
     );
   });
 
-  it("will not start a measurement of nothing", async () => {
+  it("sizes the long-context preset by the run's own context limit, and says when it cannot", async () => {
+    const user = userEvent.setup();
+    vi.mocked(fetchDeployments).mockResolvedValue([
+      deployment({ id: "run1", name: "running job", status: "running", params: { max_model_len: 20000 } }),
+    ]);
+    show();
+
+    const row = await screen.findByTestId("deployment-run1");
+    await user.click(within(row).getByRole("button", { name: "Benchmark" }));
+    const dialog = within(screen.getByRole("dialog"));
+    await user.click(dialog.getByTestId("preset-context"));
+    await user.click(dialog.getByRole("button", { name: "Run" }));
+
+    // 65536 does not fit 20000 tokens, 16384 plus a prompt and a reply does.
+    await waitFor(() =>
+      expect(runBenchmark).toHaveBeenCalledWith(
+        expect.objectContaining({ params: expect.objectContaining({ depth: [0, 4096, 16384] }) }),
+      ),
+    );
+  });
+
+  it("will not offer a long prompt for a run that states no context limit", async () => {
     const user = userEvent.setup();
     show();
 
     const row = await screen.findByTestId("deployment-run1");
     await user.click(within(row).getByRole("button", { name: "Benchmark" }));
     const dialog = within(screen.getByRole("dialog"));
-    await user.click(dialog.getByLabelText("throughput"));
-    await user.click(dialog.getByLabelText("latency"));
 
+    expect(dialog.getByTestId("preset-context")).toBeDisabled();
+    expect(dialog.getByTestId("preset-context")).toHaveTextContent("does not state a context limit");
+  });
+
+  it("sends the Advanced fields as typed, and refuses a list that is not numbers", async () => {
+    const user = userEvent.setup();
+    show();
+
+    const row = await screen.findByTestId("deployment-run1");
+    await user.click(within(row).getByRole("button", { name: "Benchmark" }));
+    const dialog = within(screen.getByRole("dialog"));
+    await user.click(dialog.getByText("Advanced"));
+    const users = await dialog.findByLabelText("Parallel users");
+    fireEvent.change(users, { target: { value: "1, x" } });
     expect(dialog.getByRole("button", { name: "Run" })).toBeDisabled();
+    expect(dialog.getByText(/whole numbers above zero/)).toBeInTheDocument();
+
+    fireEvent.change(users, { target: { value: "1, 3" } });
+    fireEvent.change(dialog.getByLabelText("Context before the prompt, tokens"), { target: { value: "0, 1024" } });
+    await user.click(dialog.getByRole("button", { name: "Run" }));
+
+    await waitFor(() =>
+      expect(runBenchmark).toHaveBeenCalledWith(
+        expect.objectContaining({
+          params: { pp: [512], tg: [128], depth: [0, 1024], concurrency: [1, 3], runs: 2 },
+        }),
+      ),
+    );
+  });
+
+  it("warns that a benchmark loads a run other people may be using", async () => {
+    const user = userEvent.setup();
+    show();
+
+    const row = await screen.findByTestId("deployment-run1");
+    await user.click(within(row).getByRole("button", { name: "Benchmark" }));
+
+    expect(await screen.findByTestId("benchmark-shared-warning")).toHaveTextContent("other people may be using");
+  });
+
+  it("says how long a preset takes only when an earlier benchmark of the recipe allows it", async () => {
+    const user = userEvent.setup();
+    vi.mocked(fetchBenchmarks).mockResolvedValue([benchmark({ recipe_id: "qwen3-8b" })]);
+    show();
+
+    const row = await screen.findByTestId("deployment-run1");
+    await user.click(within(row).getByRole("button", { name: "Benchmark" }));
+
+    // Three passes of reading 512 tokens at 2100 tok/s and writing 128 at 45.2: 9 s, rounded up.
+    expect(await screen.findByTestId("preset-quick")).toHaveTextContent("Up to about 10 s");
+    // The basis is said once, under the cards, not on each of them.
+    expect(screen.getByTestId("benchmark-estimate-basis")).toHaveTextContent("Times are ceilings, judged by the last benchmark");
+    expect(screen.getByTestId("preset-quick")).not.toHaveTextContent("judged");
+  });
+
+  it("says there is nothing to judge the time by when the recipe was never measured", async () => {
+    const user = userEvent.setup();
+    vi.mocked(fetchBenchmarks).mockResolvedValue([]);
+    show();
+
+    const row = await screen.findByTestId("deployment-run1");
+    await user.click(within(row).getByRole("button", { name: "Benchmark" }));
+
+    expect(await screen.findByTestId("benchmark-estimate-basis")).toHaveTextContent("No earlier benchmark");
+    expect(screen.getByTestId("preset-quick")).not.toHaveTextContent("Up to about");
   });
 
   it("explains a refused benchmark rather than closing on a failure", async () => {

@@ -1,4 +1,7 @@
-# Releases and provenance
+---
+title: Releases and provenance
+description: How a release is built, what is attested, how to verify a binary by hand, and how the helper is updated.
+---
 
 Every release is built by `.github/workflows/release.yml`. The node agent
 (`spark-pulse-agent-<target>`) and the privileged helper
@@ -14,9 +17,18 @@ stale by design; both binaries bake that version in. The agent matrix builds
 `aarch64-unknown-linux-musl` and `x86_64-unknown-linux-musl`; the helper
 matrix builds the BPF objects (`scripts/build-helper-ebpf.sh`, a pinned
 nightly and `bpf-linker`) and then the glibc helper for
-`aarch64-unknown-linux-gnu` and `x86_64-unknown-linux-gnu`. The release job
-collects them into `spark_pulse/agent/bin/` and runs semantic-release, whose
-`scripts/release.sh` builds the UI, writes the version and builds the wheel.
+`aarch64-unknown-linux-gnu` and `x86_64-unknown-linux-gnu`. The `wheel` job
+collects them into `spark_pulse/agent/bin/` and runs `scripts/release.sh`, which
+builds the UI, writes the version and builds the wheel. That job has
+`contents: read` and no OIDC token, so nothing in the build can tag or publish;
+it hands the wheel to the release job as an artifact. The release job runs
+semantic-release (no build command) and publishes that wheel to PyPI after
+checking its version is the one being released.
+
+Every action is pinned by commit SHA (the version is in a comment on the line),
+semantic-release and its plugins are pinned to exact versions, the agent is built
+with `--locked` in a Rust image pinned by digest, and the toolchain on the macOS
+runner is pinned. `tests/test_workflow_pinning.py` checks the actions.
 
 The Mac's agent (`aarch64-apple-darwin`) is built on a macOS runner and signed ad
 hoc, which arm64 macOS needs to run a binary at all. That is enough for the join
@@ -47,7 +59,7 @@ Apple did not notarize is not shipped. A join with
 All three agent binaries are required: `release.sh` stops when one is missing,
 because the wheel would install and then fail to enrol a node of that kind. The
 helper is not, yet: a missing helper is a warning in the log and the wheel ships
-without it, until signing and its guard land (#299, #300).
+without it, until signing and its guard land.
 
 ## Verifying a binary by hand
 

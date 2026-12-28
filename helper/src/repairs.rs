@@ -546,16 +546,17 @@ impl Action for EnableLinger {
             ));
         }
         let was_on = env.linger_dir.join(&agent.name).exists();
-        let output = std::process::Command::new(&env.loginctl)
-            .arg("enable-linger")
-            .arg(&agent.name)
-            .env_clear()
-            .output()
-            .map_err(|e| failed(format!("cannot run {}: {e}", env.loginctl.display())))?;
-        if !output.status.success() {
+        let output = crate::tunings::run_captured(
+            &env.loginctl,
+            &["enable-linger", &agent.name],
+            Duration::from_secs(20),
+            &[],
+        )
+        .map_err(failed)?;
+        if !output.success {
             return Err(failed(format!(
                 "loginctl enable-linger failed: {}",
-                String::from_utf8_lossy(&output.stderr).trim()
+                output.stderr.trim()
             )));
         }
         Ok(proto::LingerEnabled { changed: !was_on })

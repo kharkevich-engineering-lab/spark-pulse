@@ -46,7 +46,12 @@ from spark_pulse.agent import onboarding
 from spark_pulse.agent.doctor_checks import helper_currency
 from spark_pulse.agent import runtime as agent_runtime
 from spark_pulse.agent.bootstrap import ExistingIdentity
-from spark_pulse.agent.errors import NodeOperationError, NodeUnreachable
+from spark_pulse.agent.errors import (
+    NodeOperationError,
+    NodeUnreachable,
+    UnreachableReason,
+    agent_too_old,
+)
 from spark_pulse.config import config
 from spark_pulse.agent.bootstrap_transport import (
     AuthFailed,
@@ -303,7 +308,12 @@ def _agent_currency(connection: Any | None) -> dict[str, Any]:
     from spark_pulse.version import __version__
 
     if connection is None:
-        return {"version": "", "current": None, "control_plane_version": __version__}
+        return {
+            "version": "",
+            "current": None,
+            "control_plane_version": __version__,
+            "rolled_back": "",
+        }
     version = str(connection.agent_version or connection.facts.agent_version or "")
     digest = str(getattr(connection.facts, "binary_sha256", "") or "")
     if digest:
@@ -315,6 +325,8 @@ def _agent_currency(connection: Any | None) -> dict[str, Any]:
         "version": version,
         "current": current,
         "control_plane_version": __version__,
+        # Why the release is not pushed (`needs a look: ...`), empty when it is.
+        "rolled_back": tools.agent_update.rolled_back_reason(connection.facts),
     }
 
 
@@ -323,7 +335,8 @@ def _container_runtime(connection: Any | None) -> dict[str, Any] | None:
 
     ``None`` without a connection to ask. ``name`` is empty when the agent
     is too old to say, or when no daemon answered it — unknown, which is not
-    the same as Docker.
+    the same as Docker. ``unknown`` is the agent's reason when the daemon took
+    the connection and did not answer in time.
     """
     if connection is None:
         return None
@@ -332,6 +345,9 @@ def _container_runtime(connection: Any | None) -> dict[str, Any] | None:
         "name": str(getattr(facts, "container_runtime", "") or ""),
         "version": str(getattr(facts, "runtime_version", "") or ""),
         "rootless": bool(getattr(facts, "rootless", False)),
+        # Why the runtime could not be read just now; with an empty ``name`` it
+        # is unknown, which is not "no container runtime".
+        "unknown": str(getattr(facts, "container_runtime_unknown", "") or ""),
         "cdi_devices": list(getattr(facts, "cdi_devices", ()) or ()),
     }
 
@@ -448,7 +464,7 @@ def mint_join_token(request: Request, body: dict[str, Any] = Body(...)):
             detail=f"ttl_seconds must be {JOIN_TTL_MIN} to {JOIN_TTL_MAX}",
         )
     flags: dict[str, bool] = {}
-    for key in ("preapproved", "sudoers", "helper"):
+    for key in ("preapproved", "sudoers", "helper", "boot"):
         value = body.get(key, False)
         if not isinstance(value, bool):
             raise HTTPException(status_code=400, detail=f"{key} is true or false")
@@ -529,6 +545,7 @@ def mint_join_token(request: Request, body: dict[str, Any] = Body(...)):
             binaries=binaries,
             sudoers=flags["sudoers"],
             helper=flags["helper"],
+            boot=flags["boot"],
         )
     except Exception as exc:  # noqa: BLE001 - the token is useless without it
         server.revoke_token(secret)
@@ -947,6 +964,149 @@ def set_gpu_wired_limit(
     return {"limit_mb": int(reply.limit_mb)}
 
 
+#: The lowest graphics clock limit offered, and the one recommended. The ceiling
+#: is the GPU's own (`clocks.max.gr`), which the node's helper reads.
+GPU_CLOCK_MIN_MHZ = 1400
+GPU_CLOCK_RECOMMENDED_MHZ = 2200
+
+
+def _optional(reply: Any, field: str) -> bool | None:
+    """A field that is only present when it was read, or ``None``."""
+    try:
+        return bool(getattr(reply, field)) if reply.HasField(field) else None
+    except ValueError:  # a reply whose fields are always present (the set)
+        return bool(getattr(reply, field))
+
+
+def _measuring(node_id: str) -> bool:
+    """Whether a before-and-after measurement is running on a run that spans this node."""
+    try:
+        return tools.setting_trials.running_on(node_id) is not None
+    except Exception:  # noqa: BLE001 - unread is not refused
+        return False
+
+
+def _gpu_clock_payload(reply: Any, node_id: str = "") -> dict[str, Any]:
+    return {
+        # A measurement changes this setting: while it runs, nobody else does.
+        "measuring": bool(node_id) and _measuring(node_id),
+        "supported": True,
+        "reason": "",
+        "detail": "",
+        "limit_mhz": int(reply.limit_mhz),
+        "max_mhz": int(reply.max_mhz),
+        # Absent from the reply when systemd did not answer: null, not false.
+        "persisted": _optional(reply, "persisted"),
+        "active": _optional(reply, "active"),
+        "min_mhz": GPU_CLOCK_MIN_MHZ,
+        "recommended_mhz": GPU_CLOCK_RECOMMENDED_MHZ,
+    }
+
+
+def _gpu_clock_unsupported(reason: str, detail: str = "") -> dict[str, Any]:
+    return {
+        "measuring": False,
+        "supported": False,
+        "reason": reason,
+        "detail": detail,
+        "limit_mhz": None,
+        "max_mhz": None,
+        "persisted": None,
+        "active": None,
+        "min_mhz": GPU_CLOCK_MIN_MHZ,
+        "recommended_mhz": GPU_CLOCK_RECOMMENDED_MHZ,
+    }
+
+
+@router.get("/{node_id}/gpu-clock-limit")
+def get_gpu_clock_limit(node_id: str) -> dict[str, Any]:
+    """The graphics clock limit a node's helper holds, and what it can be set to.
+
+    ``{supported, reason, detail, limit_mhz, max_mhz, persisted, min_mhz,
+    recommended_mhz}``. ``limit_mhz`` is 0 for none; it is the limit this app
+    set (kept in a unit on the node), because the driver reports no locked clock
+    and a limit set by hand cannot be seen. When it cannot be read ``supported``
+    is false and ``reason`` says why: ``no_helper``, ``helper_down``,
+    ``helper_old`` (it does not know the action), ``not_linux`` (a Mac), ``no_gpu``, ``unreachable`` or
+    ``failed`` (with ``detail``). Never an error for a node that has none.
+    """
+    node = _reachable_or_404(node_id)
+    try:
+        reply = tools.helper.invoke(node, helper_pb2.GetGpuClockLimit())
+    except tools.helper.HelperUnavailable as exc:
+        absent = exc.state in ("ABSENT", "UNKNOWN")
+        return _gpu_clock_unsupported("no_helper" if absent else "helper_down")
+    except tools.helper.HelperRefused as exc:
+        if "not an action of this platform" in exc.detail:
+            return _gpu_clock_unsupported("not_linux")
+        if exc.kind in ("UNSUPPORTED", "INVALID_ARGUMENT"):
+            return _gpu_clock_unsupported("helper_old")
+        if "nvidia-smi is missing" in exc.detail:
+            return _gpu_clock_unsupported("no_gpu")
+        return _gpu_clock_unsupported("failed", exc.detail or str(exc))
+    except (tools.helper.HelperError, NodeOperationError, NodeUnreachable):
+        return _gpu_clock_unsupported("unreachable")
+    return _gpu_clock_payload(reply, node_id)
+
+
+@router.post("/{node_id}/gpu-clock-limit")
+def set_gpu_clock_limit(
+    node_id: str, max_mhz: int = Body(..., embed=True, ge=0, le=10_000)
+) -> dict[str, Any]:
+    """Limit a GB10's graphics clock, or take the limit away with 0.
+
+    The node's helper sets it (``nvidia-smi -lgc``), keeps it across a reboot in
+    one unit, and takes both away again for 0. It holds the bounds: 1400 MHz up
+    to the GPU's own maximum. Nothing sets a limit but this request. Answers the
+    same as the read. 400 for a figure out of bounds or a GPU that is not a GB10 (0 is allowed anywhere), 409 when the helper cannot
+    be asked, changed the node only in part or a measurement is running on it (or on a node of its run), 502 when the node or the helper
+    did not answer; the limit may then have been set.
+    """
+    node = _reachable_or_404(node_id)
+    if _measuring(node_id):
+        # The measurement's next leg would overwrite it, silently.
+        raise HTTPException(status_code=409, detail=tools.setting_trials.MEASURING)
+    if max_mhz:
+        # Only a GB10 is offered a limit; taking one away is allowed anywhere.
+        # A GPU the control plane has not read is left to the helper, which
+        # names the GPUs itself and refuses the same way.
+        try:
+            names = [
+                str(g.get("name", ""))
+                for g in tools.node_stats.for_node(node).get("gpu", [])
+            ]
+        except Exception:  # noqa: BLE001 - unread, so the helper decides
+            names = []
+        if names and not any("GB10" in name for name in names):
+            raise HTTPException(
+                status_code=400,
+                detail="this node's GPU is not a GB10: a limit is only offered on a GB10",
+            )
+    try:
+        reply = tools.helper.invoke(node, helper_pb2.SetGpuClockLimit(max_mhz=max_mhz))
+    except tools.helper.HelperRefused as exc:
+        bad = exc.kind == "INVALID_ARGUMENT"
+        raise HTTPException(
+            status_code=400 if bad else 409, detail=exc.detail or str(exc)
+        ) from exc
+    except tools.helper.HelperOutcomeUnknown as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=f"{exc}; the limit may have been set, so read it again before retrying",
+        ) from exc
+    except (tools.helper.HelperError, NodeOperationError) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except NodeUnreachable as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    # The limit is now the person's own, and a value cannot be told from a
+    # measurement's: no measurement may put it back.
+    try:
+        tools.setting_trials.forget_owed(node_id)
+    except Exception:  # noqa: BLE001 - the limit is set either way
+        logger.exception("could not clear a measurement's debt on %s", node_id)
+    return _gpu_clock_payload(reply, node_id)
+
+
 @router.post("/{node_id}/helper/install")
 async def install_node_helper(
     node_id: str, request: Request, body: dict[str, Any] = Body(...)
@@ -1214,10 +1374,10 @@ async def update_node_agent(node_id: str):
         raise HTTPException(
             status_code=503, detail="the agent transport is not running"
         )
-    report = await asyncio.to_thread(tools.agent_update.update_node, node)
+    report = await asyncio.to_thread(tools.agent_update.update_node, node, True)
     # The helper rides the same bundle: say where it stands, now.
     report["helper_update"] = await asyncio.to_thread(
-        tools.agent_update.helper_after_update, node, report
+        tools.agent_update.helper_after_update, node, report, True
     )
     return report
 
@@ -1240,7 +1400,7 @@ def probe_node_outbound(node_id: str):
         return tools.outbound.probe_node(node)
     except Exception as exc:  # noqa: BLE001 — the transport's own words
         text = str(exc)
-        if "carries no op" in text:
+        if agent_too_old(exc):
             text = "this node's agent is too old to check; update it"
         raise HTTPException(
             status_code=502, detail=text or exc.__class__.__name__
@@ -1593,9 +1753,10 @@ def deny_node(node_id: str):
 def remove_node(node_id: str):
     """Forget a node.
 
-    This is *forget* — it drops what we know about a machine that is already
-    gone. Wiping a node's identity and uninstalling its agent while keeping
-    that identity are separate actions, and they arrive with the agent.
+    This is *forget*: it drops what we know about a machine, and it ends the
+    node's identity with it. Its ledger entry goes, so its certificate no longer
+    opens a session or renews, and a live session is closed. The agent on the
+    machine is not uninstalled; that is a separate action.
     """
     try:
         node = tools.node_registry.remove_node(node_id)
@@ -1603,23 +1764,38 @@ def remove_node(node_id: str):
         raise HTTPException(status_code=404, detail=f"No such node: {node_id}") from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    if node.state == "awaiting_approval":
-        # Its identity goes too: left in the ledger, a rerun of the join would
-        # find an awaiting identity for a node nobody knows and keep it.
-        runtime = agent_runtime.current()
-        if runtime is not None:
+    # Its identity goes too, whatever its state: left in the ledger, the node's
+    # certificate would still open a session and renew, and a rerun of the join
+    # would find an identity for a node nobody knows and keep it.
+    runtime = agent_runtime.current()
+    if runtime is not None:
+        try:
+            runtime.server.ledger.remove(node_id)
+        except Exception:
+            # Put the exact record back: forgotten here and still known there
+            # is the inconsistent half. If even that fails, say so and let the
+            # operator see the original error; a retry of the delete finishes.
             try:
-                runtime.server.ledger.remove(node_id)
-            except Exception:
-                # Roll the row back: forgotten here and still known there is
-                # the inconsistent half.
-                tools.node_registry.register_joined(
-                    node_id=node.id,
-                    name=node.name,
-                    address=node.address,
-                    state="awaiting_approval",
+                tools.node_registry.restore_node(node)
+            except Exception:  # noqa: BLE001
+                logger.exception(
+                    "could not put node %s back after its identity was kept", node_id
                 )
-                raise
+            raise
+
+        def end_session() -> None:
+            live = runtime.server.hub.get(node_id)
+            if live is not None:
+                live.abandon(UnreachableReason.DISCONNECTED, "the node was removed")
+
+        # The hub's connections belong to the agent runtime's event loop; this
+        # handler runs in a worker thread.
+        try:
+            runtime.loop.call_soon_threadsafe(end_session)
+        except RuntimeError:
+            # The loop is closed (shutdown): the session is gone with it, and
+            # the delete itself has already happened.
+            logger.warning("could not close the session of removed node %s", node_id)
     tools.agent_update.forget_node(node_id)
     _forget_history_writes(node_id)
     try:

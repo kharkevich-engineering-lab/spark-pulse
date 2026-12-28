@@ -9,15 +9,13 @@ import { createContext, useCallback, useContext, useEffect, useState } from "rea
 export interface AppConfig {
   auth_enabled: boolean;
   mcp_enabled: boolean;
-  cluster_enabled: boolean;
   benchmarking_enabled: boolean;
+  playground_enabled: boolean;
   /** Whether llama-benchy is installed, and the command when it is not. */
   benchmarking_tool?: { available: boolean; reason: string; install: string };
   simulation_mode: boolean;
   /** `off` when this control plane runs no agent of its own (control-only). */
   control_agent?: "auto" | "off";
-  /** The deployment runtime. "native" — containers we drive ourselves — is the only one. */
-  runtime: string;
   /** False when the control plane started without its agent transport; `error` says why. */
   agent_layer?: { available: boolean; error: string | null };
 }
@@ -25,10 +23,9 @@ export interface AppConfig {
 const DEFAULT_CONFIG: AppConfig = {
   auth_enabled: false,
   mcp_enabled: true,
-  cluster_enabled: false,
   benchmarking_enabled: false,
+  playground_enabled: false,
   simulation_mode: true,
-  runtime: "native",
 };
 
 let cachedConfig: AppConfig | null = null;

@@ -249,6 +249,37 @@ def test_a_unit_that_is_not_running_fails_as_the_agent_does(state):
     )
 
 
+@pytest.mark.parametrize("form", ["UnknownOp", "ValueError"])
+def test_a_simulated_old_agent_is_read_the_same_in_both_forms(form, monkeypatch):
+    # The typed answer and the legacy `ValueError` are one finding.
+    from spark_pulse.mock.docker import MockDockerService
+
+    monkeypatch.setattr(MockDockerService, "unknown_op_type", form)
+    svc = service()
+    report = helper.status(object(), resolver(svc))
+    assert {u.state for u in report.units} == {"UNKNOWN"}
+    assert "older" in report.reason
+    with pytest.raises(helper.HelperUnavailable) as caught:
+        helper.invoke(object(), helper_pb2.PollEvents(), services=resolver(svc))
+    assert caught.value.state == "UNKNOWN"
+
+
+@pytest.mark.parametrize("form", ["UnknownOp", "ValueError"])
+def test_self_update_reads_both_forms_strictly(form):
+    from spark_pulse.agent.errors import NO_OP_TEXT, NodeOperationError
+    from spark_pulse.tools import agent_update
+
+    exact = NodeOperationError("n", form, NO_OP_TEXT)
+    assert agent_update._is_unknown_op(exact)
+    # Mentioning the words is not enough for a ValueError.
+    assert form == "UnknownOp" or not agent_update._is_unknown_op(
+        NodeOperationError("n", form, f"bad input: {NO_OP_TEXT} was claimed")
+    )
+    assert not agent_update._is_unknown_op(
+        NodeOperationError("n", "RuntimeError", NO_OP_TEXT)
+    )
+
+
 def test_an_agent_too_old_to_relay_is_unknown_for_a_request_too():
     svc = service()
     with pytest.raises(helper.HelperUnavailable) as caught:
@@ -489,25 +520,30 @@ def test_the_catalogue_has_a_read_only_tool_for_the_route():
     assert tool.path == "/nodes/{node_id}/helper" and tool.read_only
 
 
-def test_the_invoke_timeout_outlasts_the_longest_action_plus_the_agents_margin():
+def test_the_invoke_timeout_outlasts_the_longest_declared_action_plus_the_agents_margin():
     import re
     from pathlib import Path
 
-    root = Path(__file__).resolve().parents[1] / "helper" / "src"
-    longest = max(
-        int(n)
-        for n in re.findall(
-            r"const TIMEOUT: Duration = Duration::from_secs\((\d+)\)",
-            (root / "catalogue.rs").read_text(),
-        )
-    )
+    from spark_pulse.agent import helper_registry
+
+    longest = max(a.timeout_seconds for a in helper_registry.actions())
+    assert longest >= 160  # SetKernelCmdlineSnippet: the longest today
     margin = int(
         re.search(
             r"const MARGIN: Duration = Duration::from_secs\((\d+)\)",
-            (root / "client.rs").read_text(),
+            (Path(__file__).resolve().parents[1] / "helper/src/client.rs").read_text(),
         ).group(1)
     )
+    assert helper.AGENT_READ_MARGIN == margin
     assert helper.INVOKE_TIMEOUT >= longest + margin + 20
+
+
+def test_every_action_that_runs_work_declares_a_timeout():
+    from spark_pulse.agent import helper_registry
+
+    plumbing = {"Hello", "Ping", "PollEvents", "ReadStallSummaries"}
+    for decl in helper_registry.actions():
+        assert (decl.timeout_seconds == 0) == (decl.name in plumbing), decl.name
 
 
 def test_the_route_says_how_each_running_unit_stands_against_the_shipped_helper(
@@ -585,3 +621,13 @@ def test_a_mac_runs_the_actions_unit_and_no_other():
     # Unreadable, it is still the one unit, unknown with the reason.
     unknown = helper.unreadable(NodeUnreachable("n1"), ("ACTIONS",))
     assert [(u.unit, u.state) for u in unknown.units] == [("ACTIONS", "UNKNOWN")]
+
+
+def test_a_request_waits_for_its_own_actions_declared_time_not_the_slowest():
+    short = helper.invoke_timeout(helper_pb2.EnableLinger())
+    slow = helper.invoke_timeout(helper_pb2.SetKernelCmdlineSnippet())
+    assert short == 20 + helper.AGENT_READ_MARGIN + helper.INVOKE_SLACK
+    assert slow == 160 + helper.AGENT_READ_MARGIN + helper.INVOKE_SLACK
+    assert short < slow <= helper.INVOKE_TIMEOUT
+    # Plumbing declares none: it waits the longest.
+    assert helper.invoke_timeout(helper_pb2.Hello()) == helper.INVOKE_TIMEOUT

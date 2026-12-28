@@ -18,14 +18,22 @@ vi.mock("@/lib/api", () => ({
   fetchDeploymentEvents: vi.fn(),
   fetchMemory: vi.fn(),
   fetchUsageHistory: vi.fn(() => Promise.reject(new Error("not asked"))),
-  connectMetricsStream: vi.fn(),
   fetchNodes: vi.fn(),
   fetchNodeDiagnostics: vi.fn(),
   fetchRecipes: vi.fn(() => Promise.resolve([])),
 }));
 
+// The metrics stream is the shared SSE hook; its callback is kept so a test
+// can push a frame.
+let metricsFrame: (event: string, data: unknown) => void = () => {};
+vi.mock("@/hooks/useSSEConnection", () => ({
+  useSSEConnection: vi.fn((url: string, cb: (event: string, data: unknown) => void) => {
+    if (url === "/sse/metrics") metricsFrame = cb;
+    return { state: "connected", reconnect_attempts: 0 };
+  }),
+}));
+
 import {
-  connectMetricsStream,
   fetchDeploymentEvents,
   fetchDeployments,
   fetchMemory,
@@ -109,10 +117,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   pushMetrics = null;
   vi.mocked(fetchMemory).mockResolvedValue({ nodes: [stats(), stats({ id: "n2", name: "spark-02", is_control_plane: false, processes: [] })] });
-  vi.mocked(connectMetricsStream).mockImplementation((cb) => {
-    pushMetrics = cb;
-    return () => {};
-  });
+  pushMetrics = (event, data) => metricsFrame(event, data);
   vi.mocked(fetchDeployments).mockResolvedValue([run(), run({ id: "old", name: "old run", status: "stopped", phase: "stopped", created_at: "2026-11-01T00:00:00Z" })]);
   vi.mocked(fetchNodes).mockResolvedValue([NODE]);
   vi.mocked(fetchNodeDiagnostics).mockResolvedValue({
@@ -216,6 +221,77 @@ describe("OverviewPage", () => {
     expect(await screen.findByText("stats unavailable")).toBeInTheDocument();
   });
 
+  it("says when the registry, the findings or the stored activity could not be read, instead of showing none", async () => {
+    vi.mocked(fetchNodes).mockRejectedValue(new Error("registry down"));
+    vi.mocked(fetchNodeDiagnostics).mockRejectedValue(new Error("diagnostics down"));
+    vi.mocked(fetchDeploymentEvents).mockRejectedValue(new Error("events down"));
+    show();
+    expect(await screen.findByText("Could not read the node list: registry down")).toBeInTheDocument();
+    expect(await screen.findByText("Could not read the node findings: diagnostics down")).toBeInTheDocument();
+    expect(await screen.findByText("Could not read the run's events: events down")).toBeInTheDocument();
+  });
+
+  it("keeps a run's earlier events when a later read of them fails", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      vi.mocked(fetchDeployments).mockResolvedValueOnce([run()]);
+      show();
+      const activity = await screen.findByTestId("overview-activity");
+      expect(await within(activity).findByText("ready in 94s")).toBeInTheDocument();
+
+      // The runs are read again on a timer; a second run appears, and the read
+      // of the first run's events fails this time.
+      vi.mocked(fetchDeployments).mockResolvedValue([run(), run({ id: "r2", name: "second", created_at: "2026-11-22T11:00:00Z" })]);
+      vi.mocked(fetchDeploymentEvents).mockImplementation((id) =>
+        id === "r1" ? Promise.reject(new Error("events down")) : Promise.resolve({ resource: id, total: 0, limit: 8, events: [] }),
+      );
+      await act(async () => void (await vi.advanceTimersByTimeAsync(10500)));
+
+      expect(await screen.findByText("Could not read the run's events: events down")).toBeInTheDocument();
+      expect(within(screen.getByTestId("overview-activity")).getByText("ready in 94s")).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not keep what a read the page had moved on from brought back", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      let answerOld!: (v: unknown) => void;
+      let failNew!: (e: Error) => void;
+      vi.mocked(fetchDeployments).mockResolvedValueOnce([run()]);
+      vi.mocked(fetchDeploymentEvents).mockImplementationOnce(() => new Promise((r) => (answerOld = r)) as never);
+      show();
+      await screen.findByTestId("overview-runs");
+      await act(async () => {});
+
+      // A second run appears: the effect runs again, and its read of r1 is pending too.
+      vi.mocked(fetchDeployments).mockResolvedValue([run(), run({ id: "r2", name: "second", created_at: "2026-11-22T11:00:00Z" })]);
+      vi.mocked(fetchDeploymentEvents).mockImplementation((id) =>
+        id === "r1"
+          ? (new Promise((_, reject) => (failNew = reject)) as never)
+          : (Promise.resolve({ resource: id, total: 0, limit: 8, events: [] }) as never),
+      );
+      await act(async () => void (await vi.advanceTimersByTimeAsync(10500)));
+
+      // The first read lands late, after its effect was cancelled; then the new one fails.
+      await act(async () =>
+        answerOld({
+          resource: "r1",
+          total: 1,
+          limit: 8,
+          events: [{ event_id: "old", type: "deployment_ready", message: "from a cancelled read", resource: "r1", timestamp: "2026-11-22T10:02:00Z" }],
+        }),
+      );
+      await act(async () => failNew(new Error("events down")));
+
+      expect(await screen.findByText("Could not read the run's events: events down")).toBeInTheDocument();
+      expect(screen.queryByText("from a cancelled read")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("shows no uptime for a run that is not yet serving", async () => {
     vi.mocked(fetchDeployments).mockResolvedValue([
       run({ status: "pulling", phase: "pulling", port: null, started_at: null }),
@@ -244,6 +320,53 @@ describe("NodeCard", () => {
       </MemoryRouter>,
     );
     expect(screen.getByText("Memory not reported")).toBeInTheDocument();
+  });
+
+  it("shows an open memory warning on the card, and only a current one", () => {
+    const guard = (over: object) => ({
+      mode: "warn" as const,
+      state: "warning" as const,
+      reason: null,
+      locked: true,
+      age_seconds: 3,
+      last_known: false,
+      ...over,
+    });
+    const draw = (memory_guard: object | null) =>
+      render(
+        <MemoryRouter>
+          <NodeCard stats={stats({ memory_guard } as never)} layout={null} />
+        </MemoryRouter>,
+      );
+    const first = draw(guard({}));
+    expect(screen.getByTestId("node-memory-warning")).toHaveTextContent("Memory is running out");
+    first.unmount();
+    // A node that cannot be asked shows no warning it cannot vouch for.
+    const second = draw(guard({ last_known: true }));
+    expect(screen.queryByTestId("node-memory-warning")).toBeNull();
+    second.unmount();
+    draw(guard({ state: "watching" }));
+    expect(screen.queryByTestId("node-memory-warning")).toBeNull();
+  });
+
+  it("keeps the warning, the CPU figure and the three GPU figures on one card", () => {
+    render(
+      <MemoryRouter>
+        <NodeCard
+          stats={stats({
+            cpu_percent: 41.6,
+            cpu_busiest_core_percent: 88,
+            memory_guard: { mode: "warn", state: "warning", reason: null, locked: true, age_seconds: 3, last_known: false },
+          } as never)}
+          layout={null}
+        />
+      </MemoryRouter>,
+    );
+    expect(screen.getByTestId("node-memory-warning")).toBeInTheDocument();
+    expect(screen.getByText("42%")).toBeInTheDocument();
+    // Four figures, two a row on a phone: the warning is its own line above.
+    const grid = screen.getByText("42%").closest(".grid");
+    expect(grid?.className).toContain("grid-cols-2");
   });
 
   it("reads the condition from reachability, the agent and the registry", () => {

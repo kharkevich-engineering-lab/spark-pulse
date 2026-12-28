@@ -24,10 +24,12 @@ pub mod cache;
 pub mod checks;
 pub mod containers;
 pub mod copy;
+pub mod cpu;
 pub mod download;
 pub mod fabric;
 pub mod gpu_sensor;
 mod gpu_settle;
+pub mod guard;
 pub mod helper;
 pub mod host_events;
 pub mod images;
@@ -43,6 +45,8 @@ pub mod serve;
 pub mod snapshots;
 pub mod socket;
 pub mod stats;
+pub mod thermal;
+pub mod waiting;
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -197,6 +201,9 @@ struct Stored {
 /// Executes commands against this machine's Docker daemon.
 pub struct Executor {
     docker: Option<bollard::Docker>,
+    /// The last runtime a detection answered with, kept for when the daemon
+    /// accepts a connection and never answers.
+    last_runtime: std::sync::Mutex<Option<facts::ContainerRuntime>>,
     /// The unix socket the daemon answered on, when it is one: where
     /// Podman's own API is reached for a create (#167).
     socket: Option<std::path::PathBuf>,
@@ -227,6 +234,62 @@ pub struct Executor {
     serve_identity: Option<serve::Identity>,
 }
 
+/// The `CommandFailure.type` of a command whose operation this agent does not
+/// know (the oneof arrived empty: it is from a newer control plane). Agents
+/// from before this answered the same words as `ValueError`; the control plane
+/// reads both through `spark_pulse.agent.errors.agent_too_old`, and
+/// `tests/test_agent_text_contract.py` holds the two sides to one another.
+pub const UNKNOWN_OP: &str = "UnknownOp";
+
+/// The words that go with it, and the older agents' whole answer.
+pub const NO_OP_TEXT: &str = "command carries no op";
+
+/// How long runtime detection may take. A daemon that accepts the connection
+/// and never answers would otherwise hold the Hello and every heartbeat (both
+/// collect facts) for as long as the request timeout, and the node would read
+/// as gone while it is up.
+const RUNTIME_DETECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Run `detect` for at most `limit`. An answer is remembered; a daemon that
+/// did not answer in time keeps the last answer (or none, when it never has
+/// answered), and the reason is logged: a wedged daemon is not a stopped one,
+/// and neither erases what was known.
+async fn bounded_runtime(
+    last: &std::sync::Mutex<Option<facts::ContainerRuntime>>,
+    limit: std::time::Duration,
+    detect: impl std::future::Future<Output = facts::ContainerRuntime>,
+) -> facts::ContainerRuntime {
+    match tokio::time::timeout(limit, detect).await {
+        Ok(runtime) => {
+            // An empty answer is the daemon not answering a question it was
+            // asked, not news: it does not displace a real one.
+            if !runtime.name.is_empty() {
+                *last.lock().unwrap_or_else(|e| e.into_inner()) = Some(runtime.clone());
+            }
+            runtime
+        }
+        Err(_) => {
+            let kept = last.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            tracing::warn!(
+                limit_secs = limit.as_secs(),
+                kept = kept.as_ref().map_or("none", |r| r.name.as_str()),
+                "the container daemon accepted a connection and did not answer; \
+                 keeping the last known runtime"
+            );
+            let reason = format!(
+                "the container daemon accepted a connection and did not answer within {}s",
+                limit.as_secs()
+            );
+            // The last answer, said to be old; or nothing, said to be unknown
+            // (an empty runtime with this reason is not "none installed").
+            facts::ContainerRuntime {
+                unknown: reason,
+                ..kept.unwrap_or_default()
+            }
+        }
+    }
+}
+
 impl Executor {
     /// Connect to the node's daemon, or record that we could not.
     ///
@@ -239,6 +302,7 @@ impl Executor {
         let daemon = socket::connect().await;
         Self {
             docker: daemon.docker,
+            last_runtime: std::sync::Mutex::new(None),
             socket: daemon.socket,
             epoch: Arc::new(AtomicU64::new(0)),
             epoch_dir: None,
@@ -590,6 +654,19 @@ impl Executor {
     /// `/info` failing on its own leaves the runtime named and `rootless`
     /// false rather than losing the version too.
     pub async fn container_runtime(&self) -> facts::ContainerRuntime {
+        if self.docker.is_none() {
+            return facts::ContainerRuntime::default();
+        }
+        bounded_runtime(
+            &self.last_runtime,
+            RUNTIME_DETECT_TIMEOUT,
+            self.detect_runtime(),
+        )
+        .await
+    }
+
+    /// The questions themselves; [`Executor::container_runtime`] bounds them.
+    async fn detect_runtime(&self) -> facts::ContainerRuntime {
         let Some(docker) = &self.docker else {
             return facts::ContainerRuntime::default();
         };
@@ -600,6 +677,7 @@ impl Executor {
                     name: "podman".to_string(),
                     version,
                     rootless: facts::podman_rootless(socket),
+                    unknown: String::new(),
                 };
             }
         }
@@ -634,6 +712,7 @@ impl Executor {
             name: facts::runtime_from_components(true, &names).to_string(),
             version: version.version.unwrap_or_default(),
             rootless,
+            unknown: String::new(),
         }
     }
 
@@ -691,7 +770,7 @@ impl Executor {
     pub async fn execute(&self, command: Command, context: CommandContext) -> CommandResult {
         let id = command.command_id.clone();
         let Some(op) = command.op else {
-            return failure(id, "ValueError", "command carries no op");
+            return failure(id, UNKNOWN_OP, NO_OP_TEXT);
         };
         if self.is_stale(command.epoch) {
             return failure(
@@ -881,6 +960,10 @@ impl Executor {
                         let stats = blocking!(stats::collect_with_stalls(&req, &paths));
                         return ok!(Outcome::Stats(stats));
                     }
+                    Op::SetMemoryGuard(req) => {
+                        let fact = attempt!(blocking!(set_memory_guard(&req.mode)));
+                        return ok!(Outcome::MemoryGuard(fact));
+                    }
                     Op::DownloadSnapshot(req) => {
                         let done = attempt!(self.download_snapshot(req, context).await);
                         return ok!(Outcome::SnapshotTransfer(done));
@@ -1052,6 +1135,10 @@ impl Executor {
             Op::CleanCache(req) => {
                 let cleaned = blocking!(cache::clean(&req));
                 ok!(Outcome::CacheClean(cleaned))
+            }
+            Op::SetMemoryGuard(req) => {
+                let fact = attempt!(blocking!(set_memory_guard(&req.mode)));
+                ok!(Outcome::MemoryGuard(fact))
             }
             Op::GetHostEvents(req) => {
                 let hub = self.host_events.clone();
@@ -1260,6 +1347,16 @@ fn not_on_a_mac(what: &str) -> String {
     format!("{what} needs Linux; this node runs macOS")
 }
 
+/// Take `mode` as the memory guard's, and say what the guard is doing.
+fn set_memory_guard(mode: &str) -> DockerResult<crate::proto::MemoryGuard> {
+    let guard = guard::global()
+        .ok_or_else(|| OpError::new("RuntimeError", "this agent's memory guard is not running"))?;
+    guard
+        .set_mode(mode)
+        .map_err(|why| OpError::new("RuntimeError", why))?;
+    Ok(guard.fact(None))
+}
+
 /// What `op` does that only Linux has. Pure.
 fn linux_only(op: &command::Op) -> Option<&'static str> {
     use command::Op;
@@ -1307,6 +1404,42 @@ pub fn failure(id: String, kind: &str, message: impl Into<String>) -> CommandRes
 mod tests {
     use super::*;
     use command::Op;
+
+    fn docker_runtime() -> facts::ContainerRuntime {
+        facts::ContainerRuntime {
+            name: "docker".into(),
+            version: "27.0".into(),
+            rootless: false,
+            unknown: String::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_daemon_that_never_answers_keeps_the_last_known_runtime_and_does_not_hold_the_caller()
+    {
+        let last = std::sync::Mutex::new(None);
+        let limit = std::time::Duration::from_millis(100);
+        let first = bounded_runtime(&last, limit, async { docker_runtime() }).await;
+        assert_eq!(first.name, "docker");
+        let started = std::time::Instant::now();
+        let wedged = bounded_runtime(&last, limit, std::future::pending()).await;
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+        assert_eq!(wedged.name, "docker", "the last answer is kept");
+        assert!(
+            wedged.unknown.contains("did not answer"),
+            "and said to be old"
+        );
+        assert!(first.unknown.is_empty());
+        // A daemon that answers "nothing here" is reported, not papered over.
+        let stopped =
+            bounded_runtime(&last, limit, async { facts::ContainerRuntime::default() }).await;
+        assert!(stopped.name.is_empty() && stopped.unknown.is_empty());
+        // Never answered at all: unknown, not invented.
+        let fresh = std::sync::Mutex::new(None);
+        let none = bounded_runtime(&fresh, limit, std::future::pending()).await;
+        // Empty, and said to be unknown: not the same as "none installed".
+        assert!(none.name.is_empty() && !none.unknown.is_empty());
+    }
 
     #[test]
     fn what_only_linux_has_is_named_and_the_rest_is_not() {

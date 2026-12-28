@@ -7,11 +7,13 @@
 //! name a path or a command. `gpu-sensor` is the unprivileged NVML reader the
 //! agent supervises (#251), and `gpu-settle` what it runs after a stop (#545).
 
+pub mod budget;
 pub mod catalogue;
 pub mod client;
 pub mod config;
 pub mod ebpf;
 pub mod gpu;
+pub mod gpu_clock;
 pub mod gpu_events;
 pub mod kernel;
 pub mod mac;

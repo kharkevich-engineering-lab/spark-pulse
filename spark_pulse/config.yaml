@@ -4,9 +4,8 @@ control_plane:
   # `off` is a control-only deployment: no local agent, no control node row,
   # every GPU node an agent-only peer. Env SPARK_PULSE_CONTROL_AGENT wins.
   agent: auto
-# Offers recipes marked `cluster_only`. The recipes page reads it.
-cluster_enabled: false
 benchmarking_enabled: false
+playground_enabled: true
 job_retention_days: 7
 deploy_ready_timeout_seconds: 900
 # Seconds of *silence* from a docker pull — no bytes at all, not merely slow
@@ -75,6 +74,10 @@ memory:
   # long is recorded as a node event (needs the helper's eBPF probe); shorter
   # ones are only counted. 100 to 60000.
   stall_event_ms: 500
+  # The memory guard in every node's agent: `warn` says so (a node event, and
+  # the series around it kept on the node) when available memory has been short
+  # for fifteen seconds with the kernel stalling on memory; `off` turns it off.
+  guard: warn
   # Which node clean-ups the doctor checks (desktop, bluetooth, printing, snapd,
   # dgx_dashboard, fwupd_refresh, watermark_boost, swappiness). Checking is all this does:
   # a node is changed only when an operator applies one from its doctor.

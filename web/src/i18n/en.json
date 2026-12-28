@@ -7,10 +7,8 @@
     "close": "Close",
     "confirm": "Confirm",
     "customize": "Customize",
-    "days": "days",
     "delete": "Delete",
     "disabled": "disabled",
-    "enabled": "enabled",
     "error": "Error",
     "loading": "Loading…",
     "no": "no",
@@ -22,7 +20,6 @@
     "save": "Save",
     "saved": "Saved!",
     "saving": "Saving…",
-    "milliseconds": "milliseconds",
     "seconds": "seconds",
     "uninstall": "Uninstall",
     "unknownError": "Unknown error",
@@ -33,7 +30,9 @@
     "copied": "Copied",
     "copyFailed": "Could not copy",
     "disable": "Disable",
-    "enable": "Enable"
+    "enable": "Enable",
+    "on": "On",
+    "off": "Off"
   },
   "status": {
     "running": "Running",
@@ -80,7 +79,8 @@
     "sectionOperate": "Operate",
     "sectionLibrary": "Library",
     "sectionSystem": "System",
-    "mods": "Mods"
+    "mods": "Mods",
+    "playground": "Playground"
   },
   "brand": {
     "product": "Spark Pulse",
@@ -103,20 +103,6 @@
     "heading": "Not here.",
     "body": "Spark Pulse has no page at this address. If you followed a link from somewhere inside the application, the route it pointed at has been renamed or removed.",
     "home": "Back to recipes"
-  },
-  "preferences": {
-    "appearance": "Appearance",
-    "theme": "Colour theme",
-    "themeNote": "Remembered in this browser. It is a preference of yours, not a setting of the control plane's — nothing here is sent to the server or shared with anyone else signing in.",
-    "themeSystem": "System",
-    "themeSystemHint": "Follow the operating system",
-    "themeLight": "Light",
-    "themeLightHint": "Always light",
-    "themeDark": "Dark",
-    "themeDarkHint": "Always dark",
-    "language": "Language",
-    "languageLabel": "Interface language",
-    "languageNote": "Also remembered in this browser. Recipes, logs and anything the engines report stay in the language they were written in."
   },
   "cache": {
     "clean": "Clean",
@@ -283,8 +269,7 @@
   "recipes": {
     "assets": "Assets",
     "clusterHint": "Cluster recipes need two or more nodes. You have {count}.",
-    "clusterHintAddNode": "Add a node",
-    "clusterHintForce": "Force cluster mode in Settings",
+    "clusterHintAddNode": "Join a node",
     "customRecipeCount": {
       "one": "{count} custom recipe",
       "other": "{count} custom recipes"
@@ -303,6 +288,9 @@
     "downloadStartedBody": "{model} is downloading. \"{name}\" will deploy on its own when it finishes — follow the progress on the Models page, where you can also call it off.",
     "managedRecipe": "Managed recipe — cannot be deleted",
     "missingModelTitle": "This model is not downloaded yet",
+    "memoryFitTitle": "This model is larger than the node's memory",
+    "memoryFitBody": "{name} will not fit: {reason}. To start it anyway, choose Deploy anyway.",
+    "memoryFitRisk": "The engine may fail while loading the model.",
     "newMod": "New mod",
     "newRecipe": "New recipe",
     "noCustomMods": "No custom mods",
@@ -357,7 +345,7 @@
     "running": "Running",
     "clusterOnly": "Cluster only",
     "resetToOriginal": "Reset to original",
-    "clusterRequired": "This recipe requires cluster mode.",
+    "clusterRequired": "This recipe needs two or more nodes, and it can still be installed.",
     "solo": "Single node",
     "cluster": "Cluster",
     "custom": "Custom",
@@ -365,7 +353,8 @@
     "notHere": "Won't run here: {reason}",
     "notHereBanner": "This recipe won't run on this fleet: {reason}. It can be read, not deployed.",
     "queued": "Queued",
-    "tight": "Tight fit"
+    "tight": "Tight fit",
+    "joinNode": "Join a node"
   },
   "registry": {
     "versions": "Available versions",
@@ -432,6 +421,14 @@
     "compactionStallMs": "Compaction (ms/min)",
     "stallsUnavailable": "Stall times unavailable: {reason}",
     "compactionUnavailable": "Compaction time is not measured: {reason}",
+    "guardWatching": "Memory guard: watching this node.",
+    "guardUnlocked": "Memory guard: watching, but its own memory is not locked, so it may be slow when memory is gone.",
+    "guardAgentOld": "Memory guard is not watching: this node's agent is too old to have it. Update the agent.",
+    "guardStalled": "Memory guard has stopped running: {reason}",
+    "guardLastKnown": "{text} Last known {minutes} min ago; the node cannot be asked now.",
+    "guardWarning": "Memory is short on this node now.",
+    "guardOff": "Memory guard is off on this node.",
+    "guardUnsupported": "Memory guard cannot watch this node: {reason}",
     "stallsDegraded": "Stall probe degraded: {reason}",
     "reasons": {
       "unreachable": "The node could not be asked.",
@@ -441,7 +438,10 @@
       "no_data": "The node answered with no pressure data."
     },
     "about": "About these figures",
-    "volatileCaption": "Read from the node's /proc and held in the control plane's memory only. Restarting Spark Pulse loses this window."
+    "volatileCaption": "Read from the node's /proc and held in the control plane's memory only. Restarting Spark Pulse loses this window.",
+    "guardNotRunning": "Memory guard is not running: {reason}",
+    "guardMore": "{count} more since, the last at {time}.",
+    "guardDropped": "The guard dropped {count} records because its writer could not keep up."
   },
   "nodeEvents": {
     "heading": "Events",
@@ -454,7 +454,9 @@
     "kindLabel": {
       "oomKill": "OOM kill",
       "reclaimStall": "Reclaim stall",
-      "rdmaRegistration": "RDMA registration failed"
+      "rdmaRegistration": "RDMA registration failed",
+      "guardWarn": "Memory running out",
+      "guardClear": "Memory recovered"
     },
     "where": "Container",
     "detail": "Detail",
@@ -469,7 +471,8 @@
     "noMatch": "No stored event matches.",
     "storeFailed": "The node answered but its events could not be stored. They are asked for again on the next poll.",
     "notRead": "This node's events have not been read yet.",
-    "agentOld": "This node's agent is too old to report host events; update it."
+    "agentOld": "This node's agent is too old to report host events; update it.",
+    "afterRestart": "reported after the agent restarted"
   },
   "customFiles": {
     "files": "Files",
@@ -519,7 +522,6 @@
     "warnings": "Warnings",
     "info": "Info",
     "allNodes": "All nodes",
-    "timeline": "Run timeline",
     "noEvents": "No events to display",
     "retention": "Events older than 30 days are dropped. At most 1000 events per run."
   },
@@ -540,7 +542,7 @@
     "forget": "Forget this node",
     "forgetTitle": "Forget node",
     "forgetConfirm": "Forget",
-    "forgetBody": "Forget \"{name}\"? This drops what we know about the node. It does not touch the node itself — uninstalling an agent and wiping a node's identity are separate actions.",
+    "forgetBody": "Forget \"{name}\"? This drops what we know about the node and ends its identity: its certificate no longer opens a session or renews, and it must join again to return. The agent on the node is not uninstalled.",
     "controlPlane": "Control plane",
     "none": "No nodes registered yet.",
     "addNote": "Adding registers the node. Installing the agent on it is the next step, and it starts as soon as this is added.",
@@ -718,6 +720,8 @@
       "sudoersHint": "Installs the sudo rules the doctor needs, as onboarding over SSH does.",
       "helper": "Install the helper",
       "helperHint": "Adds the privileged helper. Asks for sudo on the node.",
+      "boot": "Start at boot (Mac only)",
+      "bootHint": "A Mac starts the agent with nobody logged in. Asks for sudo there; any other node ignores it.",
       "preapproved": "Admit on arrival",
       "preapprovedNeedsAuth": "Needs sign-in. With it off, a node waits for approval.",
       "preapprovedHint": "Skips approval. Use it only for a node you are about to run this on.",
@@ -826,6 +830,8 @@
       "one": "{count} node, ranks 0-{last}",
       "other": "{count} nodes, ranks 0-{last}"
     },
+    "environment": "Environment",
+    "mounts": "Mounts",
     "fromCommand": "(from the command)",
     "privileged": "privileged",
     "unprivileged": "unprivileged",
@@ -860,125 +866,39 @@
     "yamlOnly": "Please upload a .yaml or .yml file"
   },
   "settings": {
-    "access": "Access",
-    "auth": "Authentication",
-    "authOff": "This API answers every caller that can reach it. The browser boundary is the origin check.",
-    "authOn": "OIDC sign-in is required.",
-    "benchmarking": "Benchmarking",
-    "benchmarkingHelp": "Show the Benchmarking page and its API.",
-    "cacheDirs": "Cache directories",
-    "cacheDirsHelp": "One per line. Mounted into every container, so a compiled kernel survives the container that built it — the difference between a warm start and several minutes of recompilation.",
-    "caches": "Caches and entrypoint",
     "clearToken": "Clear token",
-    "clusterMode": "Force cluster mode",
-    "clusterModeHelp": "Forces recipes that need more than one node on. They are offered anyway once a second node is enrolled, so this is for a cluster still being built.",
     "defaultPath": "{backend} (default path)",
-    "defaults": "Run defaults",
     "discover": "Discover",
     "discoveryIdle": "Detects this node's interfaces and the NCCL defaults they imply. Reports only — nothing is saved.",
     "ethernet": "Ethernet",
-    "externalUrl": "External URL",
-    "externalUrlHelp": "Pins the OIDC redirect. Empty means it is worked out from the request, which trusts the Host header.",
-    "features": "Optional features",
-    "featuresHelp": "Switches that change what this control plane offers, not how a run behaves. Turning one off removes its page and its route.",
     "hfActive": "Active ···{tail}",
-    "hfHelp": "Passed as HF_TOKEN when launching a run and used to fetch gated models. Stored in ~/.config/spark-pulse/secrets.json; it is never sent back to this page.",
     "hfReplace": "Enter new token to replace…",
-    "hfToken": "HuggingFace token",
     "hideToken": "Hide token",
-    "idp": "Identity provider",
-    "imageRegistry": "Image registry",
-    "imageRegistryLocal": "A full registry on this node. Worker nodes pull from here rather than from the internet.",
     "imageRegistryProxy": "Pull-through cache of {upstream}. Worker nodes pull from here rather than from the internet.",
     "registryControlOnly": "Control-only: this control plane runs no Docker of its own, so it keeps no image registry. Nodes pull images from upstream.",
-    "controlAgent": "Control agent",
-    "controlAgentHelp": "auto runs an agent for this machine; off is a control-only deployment with no node of its own. Set in settings.json or SPARK_PULSE_CONTROL_AGENT.",
     "infiniband": "InfiniBand",
-    "keepEntrypoint": "Keep the image entrypoint",
-    "keepEntrypointHelp": "Off means the launch script runs as PID 1, which is what puts the engine's output in the run log.",
-    "limits": "Container limits",
-    "limitsHelp": "Applied on top of the engine's own profile, so a value here overrides what the engine asked for. Leave a limit empty to let the engine decide.",
     "localIp": "Local IP",
-    "mcpEndpoint": "MCP endpoint",
-    "mcpFeatureHelp": "Lets an MCP client drive this control plane. Set in the environment, so it is shown here rather than switched.",
-    "mcpHelp": "Model Context Protocol, on this same app and behind the same auth.",
-    "memLimit": "Memory limit (GB)",
-    "memLimitHelp": "Empty means no limit — which is not the same as a limit of zero.",
-    "modAllow": "Allow — mods may reach the network",
-    "modDeny": "Deny — refuse a mod that reaches out",
-    "modPolicy": "Network access policy",
-    "modPolicyHelp": "A mod is a shell script that runs inside the container before the engine starts. One that downloads something is installing code nobody reviewed.",
-    "modPolicyLabel": "Mod network access policy",
-    "modWarn": "Warn — allowed, but reported",
-    "mode600": "mode 600",
-    "mods": "Mods",
     "ncclDisabled": "NCCL IB disabled",
     "ncclHca": "NCCL IB HCA",
     "ncclNote": "Detected on this node. Interface pinning is per node, not global: record these on the node's entry in the Fleet page's registry, which is what a deploy reads.",
     "ncclSocket": "NCCL socket",
     "networkHealthy": "Network: Healthy",
     "networkIssues": "Network: Issues found",
-    "noLimit": "no limit",
-    "nofile": "Open file limit",
     "notPinned": "not pinned",
-    "origins": "Allowed origins",
-    "originsHelp": "Browser origins that may call this API. Never a wildcard.",
-    "pids": "Process limit",
-    "portRange": "Port range",
-    "portRangeEnd": "Port range end",
-    "portRangeHelp": "A run that does not ask for a port is given a free one from this range.",
-    "portRangeStart": "Port range start",
-    "privileged": "Privileged mode",
-    "privilegedHelp": "Full host access. The GPU devices need it; nothing else here does.",
-    "pullTimeout": "Image pull stall timeout",
-    "pullTimeoutHelp": "A pull making no progress for this long is abandoned rather than left hanging. Measured from the last byte, not from the start.",
-    "readyTimeout": "Readiness timeout",
-    "readyTimeoutHelp": "How long a run may take to answer its readiness probe before it is called failed. A large model loading from cold disk is slow.",
-    "retention": "Run history retention",
-    "retentionHelp": "Stopped and failed runs older than this are removed automatically. 0 = keep forever.",
-    "runtime": "Runtime",
-    "runtimeNote": "How this process is configured. Read-only here on purpose: these are set in settings.json or the environment, and a browser that could change them would be a way past every other check.",
-    "runtimeRow": "Runtime",
-    "runtimeRowHelp": "How runs are launched.",
     "save": "Save settings",
     "saveFailed": "Failed to save settings",
     "savedTo": "Saved to",
-    "secrets": "Secrets",
-    "shm": "Shared memory (GB)",
     "showToken": "Show token",
-    "stateStore": "State store",
-    "stateStoreHelp": "Runs, nodes, sessions and the enrolment ledger.",
-    "swapLimit": "Memory + swap limit (GB)",
-    "swapLimitHelp": "Total of memory and swap. Set it equal to the memory limit to forbid swapping.",
-    "tabContainers": "Containers",
-    "tabDeployment": "Runs",
-    "tabEnvironment": "Environment",
-    "tabFeatures": "Features",
-    "tabPreferences": "Preferences",
-    "tabSecrets": "Secrets",
     "theUpstream": "the upstream",
-    "timeouts": "Timeouts and history",
     "title": "Settings",
     "tokenClearFailed": "Failed to clear token",
     "tokenSaveFailed": "Failed to save token",
     "unsaved": "Unsaved changes on this page.",
-    "webuiPort": "Web UI port",
-    "webuiPortEnv": "Controlled by the WEBUI_PORT environment variable.",
-    "workerThreads": "Worker threads",
-    "workerThreadsHelp": "Blocking work is offloaded here rather than run on the event loop.",
-    "agentAutoUpdate": "Automatically update agents",
-    "healthSweep": "Health sweep",
-    "healthSweepHelp": "How often each node's light checks are read through its agent, in seconds. 0 turns the sweep off; otherwise 60 to 86400. It repairs nothing.",
-    "agentAutoUpdateHelp": "Keep each node's agent on the version this control plane ships. A node running an older binary is updated over its own stream, no SSH. On by default.",
     "heading": "Settings",
-    "envBadge": "env",
     "discard": "Discard",
     "more": "More about this",
-    "registrySection": "Image registry",
-    "registrySectionHelp": "Where engine images are kept so nodes do not each pull from the internet.",
-    "registryHost": "Registry host",
-    "registryHostHelp": "This machine, a node of your choice, or none. With none, every node pulls from upstream.",
-    "registryHostDefault": "Default ({host})",
+    "registryHostDefault": "This control plane (default)",
+    "registryHostDefaultOff": "Off, pull from upstream (default)",
     "registryHostControl": "This control plane",
     "registryHostOff": "Off, pull from upstream",
     "registryHostUnknown": "{id} (not a registered node)",
@@ -1058,32 +978,15 @@
     "narrowAfterStartOff": "Forbidden"
   },
   "mcp": {
-    "status": "Server status",
     "active": "Active",
     "disabled": "Disabled",
-    "notMounted": "The MCP endpoint is not mounted.",
     "turnOn": "Turn it on either way, then restart Spark Pulse:",
-    "endpoint": "Endpoint",
-    "transport": "Transport",
-    "transportValue": "Streamable HTTP · MCP 2026-07-28 and 2025",
-    "security": "Security",
-    "guides": "Setup guides",
-    "curl": "curl — quick test",
-    "toolsNote": "These are what MCP would expose. None of them can be called while it is disabled.",
-    "claudeCode": "Claude Code",
-    "remote": "Claude Desktop, Cursor, VS Code (remote HTTP)",
-    "stdio": "Any client that starts a process (stdio)",
     "stdioBody": "spark-pulse mcp bridges stdio to this endpoint, from any machine with spark-pulse installed. Add to your",
     "readOnly": "read-only",
     "destructive": "destructive",
-    "securityOpen": "Open while sign-in is off",
-    "securityOAuth": "Sign in with OAuth",
-    "claudeCodeBodyOpen": "Add it once. Sign-in is off, so there is nothing to send.",
-    "claudeCodeBodyOAuth": "Add it once. The first time, Claude Code opens your browser to sign in and approve it.",
     "remoteBodyOpen": "For a client that connects to a URL itself. Sign-in is off, so the URL is all it needs.",
     "remoteBodyOAuth": "For a client that connects to a URL itself. It opens your browser to sign in and approve it.",
     "clients": "Connected clients",
-    "clientsHint": "Clients you approved. Disconnecting one stops its tokens at once.",
     "noClients": "No client has connected yet.",
     "clientsFailed": "Could not read the connected clients.",
     "disconnect": "Disconnect",
@@ -1092,37 +995,12 @@
     "stdioSignIn": "The first time, it opens your browser to sign in and approve it."
   },
   "benchmarking": {
-    "title": "Benchmarking",
-    "history": "History",
-    "summary": "Summary",
-    "comparison": "Comparison",
-    "empty": "No benchmarks run yet.",
-    "emptyHint": "Start a benchmark from a live run to see results here.",
-    "noData": "No benchmark data yet.",
-    "noDataHint": "Run benchmarks to see model comparison here.",
-    "colModel": "Model",
-    "colThroughput": "Throughput",
-    "colLatency": "Latency",
-    "colDecode": "Decode latency",
-    "colPrefill": "Pre-fill speed",
-    "colBenchmarked": "Benchmarked",
-    "colMetric": "Metric",
-    "baseline": "Baseline (optional)",
-    "baselinePlaceholder": "benchmark-id",
-    "types": "Benchmark types",
-    "contextLength": "Context length",
-    "runFailed": "Failed to run benchmark",
-    "compareFailed": "Failed to compare benchmarks",
-    "delete": "Delete this run",
-    "deleteTitle": "Delete benchmark run?",
-    "deleteMessage": "\"{name}\" and its measurements are removed for good. Nothing else changes.",
-    "deleteFailed": "Failed to delete the benchmark",
-    "offNotice": "Benchmarking is off, so nothing would be measured.",
-    "turnOn": "Turn it on in Settings → Features",
     "toolMissing": "llama-benchy, the tool that measures a run, is not installed on the control plane. Install it, then restart the control plane:",
     "toolMissingHint": "Click the command to copy it. Run it in the control plane's own Python environment.",
     "copyInstall": "Copy the install command {command}",
     "installCopied": "Copied to clipboard",
+    "offNotice": "Benchmarking is off, so nothing would be measured.",
+    "turnOn": "Turn it on in Settings → General",
     "imageHint": "Pictures are asked for one after another and timed; the first is a warm-up and is not counted. Empty fields take the defaults.",
     "videoHint": "A clip takes minutes, so one short clip is made and timed unless you ask for more. Empty fields take the defaults.",
     "pictures": "Pictures",
@@ -1135,7 +1013,36 @@
     "embeddingRequests": "Requests",
     "batchSize": "Texts per request",
     "textWords": "Words per text",
-    "colTextsPerSecond": "Texts / s",
+    "speechHint": "Phrases are spoken one after another and timed against the length of the speech they make; the first is a warm-up and is not counted, and one more is asked for in the streaming form to time the first sound. Empty fields take the defaults: eight phrases, English and Russian, in the server's first voice.",
+    "phrases": "Phrases",
+    "voice": "Voice",
+    "language": "Language",
+    "phrase": "Phrase",
+    "phrasePlaceholder": "Two built-in phrases, English and Russian",
+    "transcriptionHint": "A recording the control plane carries (FLEURS, CC BY 4.0) is transcribed one time after another and timed; what was heard is scored against what was said. The first is a warm-up and is not counted.",
+    "transcriptions": "Transcriptions",
+    "recording": "Recording",
+    "recordingEn": "English, 10.8 s",
+    "recordingRu": "Russian, 11.5 s",
+    "api": "API",
+    "apiAuto": "Either, as the engine answers",
+    "musicHint": "Songs are made one after another and timed against the length of what came back. A song takes from a dozen seconds to a few minutes; on ACE-Step the first one loads the models and is not counted. Empty fields take the defaults: one 30-second song with a verse and a chorus.",
+    "songs": "Songs",
+    "songSeconds": "Song length, seconds",
+    "songStyle": "Style",
+    "songStylePlaceholder": "An upbeat indie pop song with bright female vocals",
+    "instrumental": "Instrumental, no lyrics",
+    "decisionHint": "Every question the control plane carries (written for it, English and Russian, a third each of choices, yes/no statements and scores) is asked once and scored; temperatures are fitted on a quarter of them to show what calibration would give, without changing the run. Then batches of questions about one state are timed for at least ten seconds. Empty fields take the defaults.",
+    "questionSet": "Questions",
+    "questionSetAll": "English and Russian, 160",
+    "questionSetEn": "English, 80",
+    "questionSetRu": "Russian, 80",
+    "questionBatch": "Questions per batch",
+    "runFailed": "Failed to run benchmark",
+    "delete": "Delete",
+    "deleteTitle": "Delete this benchmark?",
+    "deleteMessage": "\"{name}\" and its measurements are removed for good. Nothing else changes.",
+    "deleteFailed": "Failed to delete the benchmark",
     "kind": {
       "chat": "Chat",
       "image": "Pictures",
@@ -1146,122 +1053,346 @@
       "music": "Music",
       "decision": "Decisions"
     },
-    "colPerPicture": "Per picture",
-    "colRange": "Fastest–slowest",
-    "colPerMinute": "Per minute",
-    "colMegapixels": "Megapixels / s",
-    "colPerStep": "Per step",
-    "colPerClip": "Per clip",
-    "colClipLength": "Clip length",
-    "colComputePerSecond": "Work per clip second",
-    "colFramesPerSecond": "Frames / s",
-    "colRequestsPerSecond": "Requests / s",
-    "colTokensPerSecond": "Tokens / s",
-    "colPerRequest": "Per request",
-    "colPeakMemory": "Peak node memory",
-    "colGpuMemory": "Peak GPU memory",
-    "colDimensions": "Vector size",
-    "colGpuBusy": "GPU busy",
-    "colGpuPower": "GPU power",
-    "colEnergyRun": "GPU energy / run",
-    "colEnergyPicture": "GPU energy / picture",
-    "colEnergyClip": "GPU energy / clip",
-    "colEnergyRequest": "GPU energy / request",
-    "colReady": "Time to ready",
-    "compareKinds": "These runs measured different kinds of work — chat, pictures, video or embeddings — and their figures do not compare. Select runs of one kind.",
-    "metric": {
-      "seconds_per_item": "Seconds for one",
-      "seconds_min": "Fastest, seconds",
-      "seconds_max": "Slowest, seconds",
-      "items_per_minute": "Per minute",
-      "items": "Measured",
-      "warmup_seconds": "Warm-up, seconds",
-      "requests_per_second": "Requests a second",
-      "texts_per_second": "Texts a second",
-      "tokens_per_second": "Tokens a second",
-      "seconds_per_request": "Seconds for one request",
-      "requests": "Requests",
-      "texts": "Texts",
-      "tokens": "Tokens",
-      "dimensions": "Vector size",
-      "megapixels_per_second": "Megapixels a second",
-      "seconds_per_step": "Seconds for one step",
-      "clip_seconds": "Clip length, seconds",
-      "clip_frames": "Clip length, frames",
-      "compute_seconds_per_clip_second": "Seconds of work for a second of clip",
-      "frames_per_second": "Frames a second",
-      "node_memory_peak_gb": "Peak node memory, GB",
-      "node_memory_rise_gb": "Node memory rise, GB",
-      "gpu_memory_peak_gb": "Peak GPU memory, GB",
-      "gpu_utilization_mean": "GPU busy, mean %",
-      "gpu_utilization_peak": "GPU busy, peak %",
-      "gpu_power_mean_w": "GPU power, mean W",
-      "gpu_energy_wh_per_item": "GPU energy for one, Wh",
-      "host_samples": "Node readings",
-      "ready_seconds": "Time to ready, seconds",
-      "audio_seconds": "Audio, seconds",
-      "compute_seconds_per_audio_second": "Seconds of work for a second of audio",
-      "first_audio_seconds": "First sound, seconds",
-      "sample_rate": "Sample rate, Hz",
-      "word_error_rate": "Word error rate",
-      "accuracy": "Accuracy",
-      "accuracy_choice": "Accuracy on choices",
-      "accuracy_noul": "Accuracy on yes/no",
-      "accuracy_score": "Accuracy on scores",
-      "brier": "Brier score",
-      "brier_calibrated": "Brier score after fitting",
-      "ece": "Calibration error (ECE)",
-      "ece_calibrated": "Calibration error after fitting",
-      "question_seconds_p50": "One question, seconds (p50)",
-      "question_seconds_p95": "One question, seconds (p95)",
-      "batch_seconds_p50": "A batch, seconds (p50)",
-      "batch_seconds_p95": "A batch, seconds (p95)"
+    "title": "Benchmarks",
+    "newBenchmark": "New benchmark",
+    "count": "{count} benchmarks",
+    "search": "Search benchmarks",
+    "allKinds": "All",
+    "allResults": "All results",
+    "latestOnly": "Latest per model",
+    "empty": "No benchmarks yet",
+    "emptyHint": "Start one on a live run to see how fast it is.",
+    "noMatch": "No benchmark matches",
+    "noMatchHint": "Change the search or the filter.",
+    "nodes": {
+      "one": "{count} node",
+      "other": "{count} nodes"
     },
-    "speechHint": "Phrases are spoken one after another and timed against the length of the speech they make; the first is a warm-up and is not counted, and one more is asked for in the streaming form to time the first sound. Empty fields take the defaults: eight phrases, English and Russian, in the server's first voice.",
-    "transcriptionHint": "A recording the control plane carries (FLEURS, CC BY 4.0) is transcribed one time after another and timed; what was heard is scored against what was said. The first is a warm-up and is not counted.",
-    "phrases": "Phrases",
-    "voice": "Voice",
-    "voiceCloned": "cloned",
-    "language": "Language",
-    "phrase": "Phrase",
-    "phrasePlaceholder": "Two built-in phrases, English and Russian",
-    "transcriptions": "Transcriptions",
-    "recording": "Recording",
-    "recordingEn": "English, 10.8 s",
-    "recordingRu": "Russian, 11.5 s",
-    "api": "API",
-    "apiAuto": "Either, as the engine answers",
-    "colAudioPerRequest": "Audio per request",
-    "colWorkPerAudioSecond": "Work per audio second",
-    "colFirstAudio": "First sound",
-    "colWordErrorRate": "Word error rate",
-    "musicHint": "Songs are made one after another and timed against the length of what came back. A song takes from a dozen seconds to a few minutes; on ACE-Step the first one loads the models and is not counted. Empty fields take the defaults: one 30-second song with a verse and a chorus.",
-    "songs": "Songs",
-    "songSeconds": "Song length, seconds",
-    "songStyle": "Style",
-    "songStylePlaceholder": "An upbeat indie pop song with bright female vocals",
-    "instrumental": "Instrumental, no lyrics",
-    "colPerTrack": "Per track",
-    "colTrackLength": "Track length",
-    "colWorkPerTrackSecond": "Work per track second",
-    "colEnergyTrack": "GPU energy / track",
-    "decisionHint": "Every question the control plane carries (written for it, English and Russian, a third each of choices, yes/no statements and scores) is asked once and scored; temperatures are fitted on a quarter of them to show what calibration would give, without changing the run. Then batches of questions about one state are timed for at least ten seconds. Empty fields take the defaults.",
-    "questionSet": "Questions",
-    "questionSetAll": "English and Russian, 160",
-    "questionSetEn": "English, 80",
-    "questionSetRu": "Russian, 80",
-    "questionBatch": "Questions per batch",
-    "colAccuracy": "Accuracy",
-    "colAccuracyChoice": "Choice",
-    "colAccuracyNoul": "Yes/No",
-    "colAccuracyScore": "Score",
-    "colBrier": "Brier (raw → fitted)",
-    "colEce": "ECE (raw → fitted)",
-    "colQuestionP50": "One question, p50",
-    "colQuestionP95": "One question, p95",
-    "colBatchP50": "Batch, p50",
-    "colQuestionsPerMinute": "Questions / min",
-    "colEnergyQuestion": "GPU energy / question"
+    "measuring": "Measuring",
+    "measuringPercent": "Measuring, {percent}%",
+    "failedRow": "Failed: {reason}",
+    "failedNoReason": "Failed",
+    "nothingRow": "Measured nothing",
+    "selectForCompare": "Select {name} to compare",
+    "compareSelected": "Compare {count}",
+    "clearSelection": "Clear selection",
+    "pickRun": {
+      "title": "New benchmark",
+      "body": "Pick the run to measure. It keeps serving while it is measured.",
+      "none": "No run is live. Start one first, then benchmark it here.",
+      "next": "Continue"
+    },
+    "back": "Benchmarks",
+    "runAgain": "Run again",
+    "openRun": "Open the run",
+    "compareWith": "Compare with",
+    "compareWithNone": "Compare with…",
+    "ranAt": "Measured {when}",
+    "changeFrom": "{change} than the previous one ({when})",
+    "changeFromNeutral": "Previous one: {when}",
+    "noPrevious": "No earlier benchmark of this recipe with the same engine, nodes and settings to compare with.",
+    "viewPrevious": "Open the previous one",
+    "measuredNothing": "This benchmark measured nothing: no request returned a figure. It is not a result, and nothing counts it.",
+    "failedWhy": "It failed: {reason}",
+    "sectionCharts": "How it scales",
+    "sectionTests": "Every test",
+    "sectionNode": "What the node did",
+    "sectionSettings": "Settings used",
+    "sectionRaw": "Raw result",
+    "moreFigures": "More figures",
+    "chartUsers": "Speed against parallel users",
+    "chartUsersX": "Parallel users",
+    "chartUsersUnit": "tok/s",
+    "lineTotal": "All users together",
+    "linePer": "Each user",
+    "chartContext": "First word against prompt length",
+    "chartContextX": "Prompt, tokens",
+    "chartContextUnit": "s",
+    "lineFirst": "First word",
+    "colUsers": "Users",
+    "colPrompt": "Prompt, tokens",
+    "colReply": "Reply, tokens",
+    "colRead": "Reading, tok/s",
+    "colTotal": "Speed, tok/s",
+    "colPeak": "Peak, tok/s",
+    "colFirst": "First word, s",
+    "setting": {
+      "users": "Parallel users",
+      "context_tokens": "Prompt, tokens",
+      "reply_tokens": "Reply, tokens",
+      "engine": "Engine",
+      "nodes": "Nodes",
+      "size": "Size",
+      "steps": "Steps",
+      "seconds": "Length, seconds",
+      "batch_size": "Texts per request",
+      "words": "Words per text",
+      "language": "Language",
+      "api": "API",
+      "min_seconds": "At least, seconds",
+      "latency_requests": "Batches timed",
+      "instrumental": "Instrumental",
+      "num_frames": "Frames",
+      "fps": "Frames a second",
+      "guidance_scale": "Guidance",
+      "tokens": "Counted from",
+      "response_format": "Format",
+      "stream": "Streamed",
+      "voice": "Voice"
+    },
+    "tokenCounting": {
+      "token_ids": "The engine's token ids",
+      "usage": "The engine's usage count",
+      "tokenizer": "A local tokenizer",
+      "chunks": "One token per chunk, roughly"
+    },
+    "yes": "Yes",
+    "rawHint": "The tool's own report, as stored.",
+    "direction": {
+      "higher": "Higher is better",
+      "lower": "Lower is better",
+      "neutral": "Neither is better"
+    },
+    "say": {
+      "chat": "{value} tok/s for one user",
+      "chatUsers": "{value} tok/s for {users} users",
+      "image": "{value} s a picture",
+      "imageAt": "{value} s a picture, {size}",
+      "video": "{value} s a clip",
+      "embedding": "{value} texts a second",
+      "speech": "{value} s of work for each second of speech",
+      "transcription": "{value} s of work for each second of audio",
+      "music": "{value} s of work for each second of music",
+      "decision": "{value}% of questions right"
+    },
+    "sayBeside": {
+      "first_token_seconds": "first word in {value} s",
+      "word_error_rate": "{value}% of words wrong",
+      "first_audio_seconds": "first sound in {value} s"
+    },
+    "change": {
+      "faster": "faster",
+      "slower": "slower",
+      "better": "better",
+      "worse": "worse",
+      "same": "about the same"
+    },
+    "compare": {
+      "title": "Compare benchmarks",
+      "need": "Pick at least two benchmarks of one kind to compare.",
+      "base": "Compared with",
+      "baseTag": "base",
+      "figure": "Figure",
+      "differ": "These ran with different settings, so the figures are not like for like:",
+      "noFigures": "These benchmarks share no figure to compare.",
+      "failed": "Could not compare these benchmarks: {error}",
+      "kinds": "These benchmarks measured different kinds of work. Their figures do not compare; pick benchmarks of one kind.",
+      "empty": "One of these measured nothing, so there is nothing to compare.",
+      "running": "One of these is still measuring. Compare them once it has finished.",
+      "failedRun": "One of these failed, so there is nothing to compare.",
+      "and": "{first} and {second}"
+    },
+    "preset": {
+      "heading": "What do you want to know?",
+      "quick": {
+        "title": "Quick check",
+        "says": "How fast is it for one person?"
+      },
+      "users": {
+        "title": "Several users",
+        "says": "How does it hold up when several people ask at once?"
+      },
+      "context": {
+        "title": "Long context",
+        "says": "How much slower does a long prompt make it?"
+      }
+    },
+    "contextUnknown": "The recipe does not state a context limit, so a long prompt cannot be sized safely.",
+    "takes": "Up to about {time}",
+    "takesUnknown": "No earlier benchmark of this recipe to judge the time by.",
+    "advanced": "Advanced",
+    "advancedHint": "What the tool is given. Lists are comma-separated.",
+    "advPrompt": "Prompt sizes, tokens",
+    "advReply": "Reply sizes, tokens",
+    "advDepth": "Context before the prompt, tokens",
+    "advUsers": "Parallel users",
+    "advRuns": "Runs for each test",
+    "advInvalid": "Each list takes whole numbers above zero, separated by commas.",
+    "warnShared": "A benchmark sends real requests to a run other people may be using. They will notice it slow down while it is measured.",
+    "metric": {
+      "single_user_tps": {
+        "label": "Speed for one user",
+        "help": "How many tokens a second it writes when one person is asking."
+      },
+      "base_tps": {
+        "label": "Speed",
+        "help": "Tokens a second at the fewest users measured."
+      },
+      "best_total_tps": {
+        "label": "Best total speed",
+        "help": "The most tokens a second it writes for everyone together, and with how many users."
+      },
+      "prefill_tps": {
+        "label": "Reading speed",
+        "help": "How fast it reads the prompt, in tokens a second."
+      },
+      "first_token_seconds": {
+        "label": "First word",
+        "help": "How long until the first word of the answer appears."
+      },
+      "seconds_per_item": {
+        "label": "Time for one",
+        "help": "How long one picture, clip, phrase, track or question took."
+      },
+      "items_per_minute": {
+        "label": "Per minute",
+        "help": "How many it makes in a minute, one after another."
+      },
+      "megapixels_per_second": {
+        "label": "Pixels a second",
+        "help": "Millions of pixels drawn each second, so sizes can be compared."
+      },
+      "seconds_per_step": {
+        "label": "Time for one step",
+        "help": "How long one denoising step took."
+      },
+      "compute_seconds_per_clip_second": {
+        "label": "Work for a second of clip",
+        "help": "Seconds of work for each second of video made. Under 1 is faster than real time."
+      },
+      "frames_per_second": {
+        "label": "Frames a second",
+        "help": "Video frames made each second."
+      },
+      "compute_seconds_per_audio_second": {
+        "label": "Work for a second of sound",
+        "help": "Seconds of work for each second of sound. Under 1 is faster than real time."
+      },
+      "first_audio_seconds": {
+        "label": "First sound",
+        "help": "How long until the first sound is heard."
+      },
+      "warmup_seconds": {
+        "label": "First request",
+        "help": "The extra time the very first request took while the engine loaded what it needed."
+      },
+      "texts_per_second": {
+        "label": "Texts a second",
+        "help": "How many texts it turns into vectors each second."
+      },
+      "requests_per_second": {
+        "label": "Requests a second",
+        "help": "How many requests it answers each second."
+      },
+      "tokens_per_second": {
+        "label": "Tokens a second",
+        "help": "How many tokens of text it reads each second."
+      },
+      "seconds_per_request": {
+        "label": "Time for a request",
+        "help": "How long one request took."
+      },
+      "word_error_rate": {
+        "label": "Words wrong",
+        "help": "The share of words it heard wrongly."
+      },
+      "accuracy": {
+        "label": "Questions right",
+        "help": "The share of the test questions it answered correctly."
+      },
+      "accuracy_choice": {
+        "label": "Right, multiple choice",
+        "help": "Right answers among the multiple-choice questions."
+      },
+      "accuracy_noul": {
+        "label": "Right, yes or no",
+        "help": "Right answers among the yes or no statements."
+      },
+      "accuracy_score": {
+        "label": "Right, scores",
+        "help": "Right answers among the questions asking for a score."
+      },
+      "brier": {
+        "label": "Brier score",
+        "help": "How far its confidence was from the truth. 0 is perfect."
+      },
+      "brier_calibrated": {
+        "label": "Brier score, fitted",
+        "help": "The same after rescaling its confidence to fit the answers."
+      },
+      "ece": {
+        "label": "Calibration error",
+        "help": "How much its stated confidence differs from how often it is right."
+      },
+      "ece_calibrated": {
+        "label": "Calibration error, fitted",
+        "help": "The same after rescaling its confidence."
+      },
+      "question_seconds_p95": {
+        "label": "Slow question",
+        "help": "How long the slower 1 in 20 questions took."
+      },
+      "batch_seconds_p50": {
+        "label": "A batch, usually",
+        "help": "How long a batch of questions usually took."
+      },
+      "batch_seconds_p95": {
+        "label": "A batch, slow",
+        "help": "How long the slower 1 in 20 batches took."
+      },
+      "gpu_power_mean_w": {
+        "label": "GPU power",
+        "help": "The average power the GPU drew while it measured."
+      },
+      "gpu_utilization_mean": {
+        "label": "GPU busy",
+        "help": "How busy the GPU was on average while it measured."
+      },
+      "node_memory_peak_gb": {
+        "label": "Memory, peak",
+        "help": "The most memory the node used at any moment."
+      },
+      "node_memory_rise_gb": {
+        "label": "Memory, added",
+        "help": "How much more memory the node used than before it began."
+      },
+      "gpu_memory_peak_gb": {
+        "label": "GPU memory, peak",
+        "help": "The most memory the GPU held at any moment."
+      },
+      "ready_seconds": {
+        "label": "Time to start",
+        "help": "How long the run took to start answering."
+      }
+    },
+    "atUsers": "Reached with {users} users.",
+    "group": {
+      "speed": "Speed",
+      "wait": "Waiting",
+      "quality": "Quality",
+      "node": "Node"
+    },
+    "energyFor": {
+      "chat": "Energy, whole benchmark",
+      "image": "Energy a picture",
+      "video": "Energy a clip",
+      "embedding": "Energy a request",
+      "speech": "Energy a request",
+      "transcription": "Energy a request",
+      "music": "Energy a track",
+      "decision": "Energy a question"
+    },
+    "energyHelp": {
+      "chat": "What the GPU drew over the whole benchmark, in watt-hours.",
+      "image": "What the GPU drew to make one picture, in watt-hours.",
+      "video": "What the GPU drew to make one clip, in watt-hours.",
+      "embedding": "What the GPU drew for one request, in watt-hours.",
+      "speech": "What the GPU drew for one request, in watt-hours.",
+      "transcription": "What the GPU drew for one request, in watt-hours.",
+      "music": "What the GPU drew to make one track, in watt-hours.",
+      "decision": "What the GPU drew to answer one question, in watt-hours."
+    },
+    "takesBasis": "Times are ceilings, judged by the last benchmark of this recipe."
   },
   "oci": {
     "noRegistries": "No registries configured",
@@ -1342,7 +1473,6 @@
     "heading": "Runs",
     "tabLive": "Live",
     "tabFinished": "Finished",
-    "tabBenchmarks": "Benchmarks",
     "empty": "No runs yet — deploy a recipe.",
     "emptyHint": "Recipes are on the Deploy page.",
     "noneLive": "Nothing is serving.",
@@ -1351,8 +1481,8 @@
     "noneFinishedHint": "A run you stop stays here, with its logs.",
     "seeAll": "See the runs.",
     "thisNode": "this node",
-    "throughput": "Throughput",
-    "firstToken": "First token",
+    "throughput": "Last benchmark",
+    "firstToken": "First word",
     "serving": "Serving",
     "ended": "Ended",
     "uptime": "up {duration}",
@@ -1384,10 +1514,6 @@
     "noLogs": "No logs yet…",
     "vsBaseline": "vs baseline",
     "compare": "Compare selected",
-    "selected": {
-      "one": "{count} run selected",
-      "other": "{count} runs selected"
-    },
     "head": "head",
     "rank": "rank {rank}",
     "orphanRank": "Rank {rank} could not be confirmed stopped",
@@ -1460,10 +1586,6 @@
       "net_rdma_reg_mr_failed": "RDMA registration",
       "other": "Host event"
     },
-    "secondsPerPicture": "{seconds} s / picture",
-    "secondsPerClip": "{seconds} s / clip",
-    "textsPerSecond": "{texts} texts/s",
-    "secondsPerAudioSecond": "{seconds} s / audio second",
     "speechText": "Here is something surprising about {topic}.",
     "songLyrics": "[verse]\nI heard a story about {topic}\nAnd sang it all the way home",
     "songStyle": "A bright acoustic pop song, warm female vocals, 100 BPM",
@@ -1482,7 +1604,8 @@
     "copyCurlDecision": "Copy a curl that asks this run two questions about a message",
     "copyCurlDecisionTitle": "Copy a ready-to-run curl: a choice and a yes/no question about one support message, answered with probabilities",
     "copyCurlSongJobTitle": "Copy a ready-to-run snippet: a 30 s song job released, polled until it is done and saved as song.wav (needs jq; the first song loads the models and takes longer)",
-    "details": "Details"
+    "details": "Details",
+    "tryIt": "Try it"
   },
   "library": {
     "cacheUnreachable": "Could not ask",
@@ -1584,10 +1707,6 @@
     "killError": "Could not kill PID {pid}"
   },
   "settingsPage": {
-    "tabMcp": "MCP",
-    "shmHelp": "/dev/shm. Tensor-parallel workers pass tensors through it; too small shows up as a hang, not an error.",
-    "pidsHelp": "Processes and threads a container may hold. An engine with many workers needs more than the Docker default.",
-    "nofileHelp": "Open file descriptors a container may hold. A large model is thousands of shards.",
     "defaultEngineHint": "Used by a recipe that does not name one.",
     "indexTtlHint": "How long a fetched index is reused before it is read again.",
     "sourcesHint": "Where a model is downloaded from. A name here is what the download form and a recipe's source field select.",
@@ -1597,22 +1716,15 @@
     "runNow": "Run now",
     "autoUpdateSkipped": "Skipped.",
     "autoUpdateDone": "{count} recipe(s) updated.",
-    "mcpSameOrigin": "This page is served by the backend, so {endpoint} is the same origin.",
     "mcpDevServer": "This page is the Vite dev server on port {devPort}; MCP lives on the backend, at {endpoint}.",
-    "mcpOffHint": "This server started with MCP disabled.",
     "mcpNotMountedBody": "Nothing is listening at /mcp — a client pointed there would be refused. No endpoint is shown until it is turned back on.",
     "envVarLabel": "environment variable",
-    "callToolLabel": "call get_memory",
-    "toolsHeading": "Tools ({count})",
-    "toolsHint": "What the endpoint offers a client, read from the server — not a list kept by hand here.",
     "toolsFailed": "Could not read the tool list from {endpoint}.",
-    "guidesHint": "Each snippet carries the endpoint above, so there is nothing to fill in.",
     "indexesFromEnv": "Set by SPARK_PULSE_ENGINE_INDEXES in this process's environment; change it there.",
     "useDefaultIndex": "Use the default index",
     "indexFetched": "· {count} engines, fetched {time}",
     "indexNeverFetched": "· not fetched yet",
-    "addServerLabel": "add the server",
-    "discoverLabel": "discover the server"
+    "addServerLabel": "add the server"
   },
   "deployPort": {
     "label": "API port",
@@ -1684,9 +1796,11 @@
     "freeOf": "free of {total}",
     "memSystem": "System and other processes",
     "memOther": "GPU processes not started by Spark Pulse",
+    "memoryRunningOut": "Memory is running out",
     "memoryUnknown": "Memory not reported",
     "agentOutdated": "Agent outdated",
     "gpu": "GPU",
+    "cpu": "CPU",
     "temp": "Temp",
     "power": "Power",
     "liveRuns": "Live runs",
@@ -1805,6 +1919,12 @@
     "runChecksAgain": "Run again",
     "checksIdle": "Checks log into the node. Run them when needed.",
     "noGpu": "No GPU reported.",
+    "cpu": "CPU",
+    "cpuBusiestCore": "busiest core {percent}%",
+    "cpuUse": "CPU use",
+    "cpuBusiestCoreSeries": "Busiest core",
+    "hottestSensorValue": "hottest sensor {celsius}°C",
+    "hottestSensor": "Hottest sensor",
     "memoryShape": "Contiguous free",
     "memoryShapeDetail": "{contiguous} of {free} in blocks of 2 MiB or more · largest {largest}",
     "memoryShapeFragmented": "Fragmented. Compact it before the next run.",
@@ -1835,25 +1955,11 @@
     "historyCaption": "Read from the node every ten seconds and held in the control plane's memory only. Restarting Spark Pulse empties it."
   },
   "memorySettings": {
-    "tab": "Memory",
-    "title": "Memory",
-    "hint": "How free memory is prepared before a run starts.",
     "enableAll": "Enable all",
-    "compact": "Compact before launch",
-    "compactHelp": "Drops caches and compacts memory on each idle node before a run starts. Needs the agent's sudoers rule.",
-    "lazyNccl": "Lazy NCCL communicators",
-    "lazyNcclHelp": "Experimental, torch 2.16 and later. Multi-node ranks build NCCL communicators on first use.",
-    "previewCompact": "Memory is compacted on each idle node before launch.",
-    "checkLaunch": "Check memory before launch",
-    "checkLaunchHelp": "Waits for free memory, dropping caches if needed, before a run starts.",
-    "launchWait": "Memory wait",
-    "launchWaitHelp": "Seconds a launch waits for memory before it fails. 0 checks once.",
-    "stallEvent": "Stall event threshold",
-    "stallEventHelp": "A single reclaim or compaction stall at least this long is recorded as a node event. Shorter ones only count in the totals."
+    "previewCompact": "Memory is compacted on each idle node before launch."
   },
   "nodeCleanup": {
     "title": "Node clean-up",
-    "settingsHint": "Checked by each node's doctor. Nothing is applied from here.",
     "items": {
       "desktop": {
         "name": "Desktop session",
@@ -1890,6 +1996,10 @@
       "splash": {
         "name": "Boot splash",
         "help": "Reads the kernel command line. Advisory: a GRUB edit and a reboot, done by hand."
+      },
+      "display_memory": {
+        "name": "Display memory",
+        "help": "A tip: no desktop is running, which is not the same as no screen connected. Without a screen, the firmware menu can give display memory back. A restart is needed."
       }
     },
     "doctor": {
@@ -1901,7 +2011,8 @@
         "applied": "Applied",
         "notApplied": "Not applied",
         "notPresent": "Not on this node",
-        "unknown": "Not read"
+        "unknown": "Not read",
+        "tip": "Check in firmware"
       },
       "holds": "Holds {size}",
       "apply": "Apply",
@@ -2000,6 +2111,83 @@
       "sweep": "sweep"
     }
   },
+  "gpuClock": {
+    "title": "GPU clock limit",
+    "subtitle": "Keeps the GPU at or below this clock.",
+    "aboutLabel": "About the GPU clock limit",
+    "about": "Caps how fast the GPU clock may run (nvidia-smi -lgc) and keeps the cap after a restart. Another user measured less heat and power for about 1% speed; nothing here has measured it on your node. A limit set by hand cannot be read back, and Reset the clocks clears any limit, one set by hand included. Remove it before removing the helper, which leaves it in place: sudo systemctl disable --now spark-pulse-gpu-clock.service, then sudo rm /etc/systemd/system/spark-pulse-gpu-clock.service and sudo nvidia-smi -rgc.",
+    "none": "No limit set by Spark Pulse",
+    "limited": "Limited to {mhz} MHz",
+    "kept": "Kept across restarts",
+    "applyRecommended": "Limit to {mhz} MHz (suggested)",
+    "other": "Other value",
+    "remove": "Remove limit",
+    "apply": "Apply",
+    "mhz": "MHz",
+    "mhzLabel": "Limit in MHz",
+    "range": "From {min} to {max} MHz.",
+    "effect": {
+      "wait": "Check under the next load.",
+      "in": "In effect: {mhz} MHz under load.",
+      "not": "Not in effect: {mhz} MHz under load, above the limit."
+    },
+    "reason": {
+      "no_helper": "This node has no helper, which sets the limit.",
+      "helper_down": "This node's helper is not running.",
+      "helper_old": "This node's helper is too old for this. Update it.",
+      "no_gpu": "This node has no NVIDIA driver.",
+      "unreachable": "The node did not answer.",
+      "failed": "The limit could not be read: {detail}"
+    },
+    "peerAt": "{name} is at {mhz} MHz",
+    "peerNone": "{name} has no limit",
+    "differ": "A run over several nodes is only as fast as the slowest: {nodes}.",
+    "notApplied": "Set to {mhz} MHz, but not applied since the last start",
+    "applyAgain": "Apply again",
+    "reset": "Reset the clocks",
+    "resetNote": "Clears any limit, one set by hand included.",
+    "trial": {
+      "noLimit": "no limit",
+      "running": "Measuring {run}: step {step} of {total}",
+      "realUsers": "Real users of this run will notice.",
+      "cancel": "Cancel and put it back",
+      "runLabel": "Run to measure",
+      "start": "Measure {mhz} MHz against now (about {minutes} min)",
+      "noRun": "Measuring needs a chat run already serving on this node. Nothing is started for you.",
+      "speed": {
+        "change": "speed {percent}% (between {low}% and {high}%)"
+      },
+      "temperature": {
+        "change": "{delta} °C"
+      },
+      "power": {
+        "change": "{percent}% power"
+      },
+      "verdict": "At {mhz} MHz on {nodes}: {parts}.",
+      "noDifference": "No measurable difference in speed at {mhz} MHz on {nodes}; a change of {detectable}% would have shown.",
+      "keep": "Keep {mhz} MHz",
+      "undo": "Undo",
+      "undone": "Put back to: {before}.",
+      "compare": "Compare the legs",
+      "ended": {
+        "cancelled": "Cancelled.",
+        "error": "It failed.",
+        "interrupted": "The control plane stopped while it measured."
+      },
+      "restored": "The setting was put back as it was.",
+      "notRestored": "A node could not be put back yet; it is tried again until it is, for up to a day.",
+      "everyNode": "Changes {nodes}, all of them.",
+      "traffic": "Too much other traffic to tell.",
+      "unknown": "No answer: a measurement is missing.",
+      "trafficUnchecked": "Other traffic on the engine could not be checked.",
+      "indicative": "(indicative: the GPU needs longer to settle)",
+      "applyAnyway": "Apply {mhz} MHz anyway",
+      "putBack": "Nothing was left on: every node is as it was.",
+      "owedWhy": "{node} is still to be put back: {why}",
+      "stopTrying": "Stop trying"
+    },
+    "measuring": "A measurement is running on this node: cancel it first."
+  },
   "nodeGpu": {
     "heading": "GPU",
     "graphicsClock": "Graphics clock",
@@ -2034,16 +2222,455 @@
     "wiredLimitDefault": "Set by macOS",
     "whyNotNvml": "Why not NVML",
     "whyNoClock": "Why there is no clock",
-    "finding": "{gpu} is throttled: {reasons}.",
+    "finding": "{gpu}: {reasons}.",
     "fault": {
-      "powerCap": "Power cap",
-      "thermal": "Thermal",
-      "powerBrake": "Power brake",
-      "hwSlowdown": "Hardware slowdown"
+      "powerCap": "Held at the power limit",
+      "thermal": "Slowed down by heat",
+      "powerBrake": "Slowed down by the power brake",
+      "hwSlowdown": "Slowed down by the hardware"
     }
   },
   "nodeEventSources": {
     "notWatching": "GPU errors are not being watched on this node.",
     "unknown": "Whether GPU errors are being watched is not known yet."
+  },
+  "streams": {
+    "logGap": "Some lines were not read: more were written than one read holds.",
+    "readingsStale": "Live readings stopped. These are the last ones received.",
+    "logRepeated": "The last lines repeat: new ones may be hidden among them.",
+    "serverError": "The stream reported: {message}",
+    "lost": "The live connection was lost. Last update: {time}.",
+    "reconnecting": "Reconnecting to the live stream.",
+    "refused": "The server refused the live connection."
+  },
+  "settingsConflict": {
+    "changedElsewhere": "Changed elsewhere since this page loaded: {keys}. Nothing was saved; check the values and save again."
+  },
+  "readErrors": {
+    "failed": "Could not read {what}: {error}",
+    "engines": "the engines",
+    "models": "the models",
+    "nodes": "the nodes",
+    "registry": "the node list",
+    "findings": "the node findings",
+    "events": "the run's events",
+    "metrics": "the engine's metrics",
+    "helper": "the helper's status",
+    "versions": "the collection versions",
+    "downloads": "the downloads",
+    "scheduled": "the waiting deploys",
+    "pulls": "the image pulls",
+    "nodesHeld": "Deploy is off until they load.",
+    "retry": "Retry"
+  },
+  "helperUpdate": {
+    "pending": "A helper update is waiting.",
+    "pendingUnits": "A helper update is waiting for: {units}.",
+    "unavailable": "Helper updates are off here: {reason}"
+  },
+  "settingsForm": {
+    "sections": {
+      "general": "General",
+      "runs": "Runs",
+      "nodes": "Nodes",
+      "access": "Access",
+      "about": "About"
+    },
+    "rows": {
+      "theme": {
+        "name": "Colour theme",
+        "help": "System follows your operating system."
+      },
+      "language": {
+        "name": "Language",
+        "help": "Recipes, logs and what engines report stay in the language they were written in."
+      },
+      "hf_token": {
+        "name": "Hugging Face token",
+        "help": "Lets runs download gated or private models. It is kept on this machine in secrets.json and only its last four characters are ever shown."
+      },
+      "benchmarking": {
+        "name": "Benchmarks page",
+        "help": "Turns the Benchmarks page and its API on or off."
+      },
+      "playground": {
+        "name": "Playground page",
+        "help": "Turns the Playground page and its API on or off. It lets you try a run from the app."
+      },
+      "port_range": {
+        "name": "Port range",
+        "help": "A run that does not name a port gets a free one from this range."
+      },
+      "ready_timeout": {
+        "name": "Time to become ready",
+        "help": "How long a run may take to answer its readiness check before it is called failed. A large model loading from a cold disk is slow."
+      },
+      "retention": {
+        "name": "Keep finished runs",
+        "help": "Stopped and failed runs older than this are removed. 0 keeps them for ever."
+      },
+      "memory_check": {
+        "name": "Check memory before a start",
+        "help": "Waits for free memory, dropping caches if needed, before a run starts."
+      },
+      "launch_wait": {
+        "name": "Longest wait for memory",
+        "help": "How long a start waits for memory before it fails. 0 checks once."
+      },
+      "compact": {
+        "name": "Compact memory before a start",
+        "help": "Drops caches and compacts memory on each idle node first. The helper does it when it is installed on the node; otherwise it needs the agent's sudo rule."
+      },
+      "mod_policy": {
+        "name": "Mods that fetch from the network",
+        "help": "A mod is a script run in the container before the engine. This looks for curl, wget and pip in its run.sh and reports or refuses it; it does not stop a mod that reaches out another way."
+      },
+      "privileged": {
+        "name": "Privileged containers",
+        "help": "Gives each run's containers every host device, which the GPU needs. Turn it off only for engines that work without it."
+      },
+      "memory_limit": {
+        "name": "Memory limit",
+        "help": "The most memory one container may use. Empty means no limit, which is not the same as 0."
+      },
+      "swap_limit": {
+        "name": "Memory and swap limit",
+        "help": "Set equal to the memory limit to forbid swapping. Empty means no limit."
+      },
+      "shm": {
+        "name": "Shared memory",
+        "help": "/dev/shm. Tensor-parallel workers pass tensors through it; too small shows up as a hang, not an error."
+      },
+      "pids": {
+        "name": "Process limit",
+        "help": "Processes and threads one container may hold. An engine with many workers needs more than Docker's default."
+      },
+      "nofile": {
+        "name": "Open file limit",
+        "help": "File descriptors one container may hold. A large model is thousands of shards."
+      },
+      "cache_dirs": {
+        "name": "Cache directories",
+        "help": "One per line. Mounted into every container, so a compiled kernel survives the container that built it."
+      },
+      "pull_stall": {
+        "name": "Image pull stall timeout",
+        "help": "A pull that makes no progress for this long is abandoned. Measured from the last byte, not from the start. 0 turns it off."
+      },
+      "lazy_nccl": {
+        "name": "Lazy NCCL communicators",
+        "help": "Experimental, torch 2.16 and later: multi-node ranks build NCCL communicators on first use."
+      },
+      "agent_auto_update": {
+        "name": "Update agents automatically",
+        "help": "Keeps each node's agent on the version this control plane ships, over its own connection."
+      },
+      "sweep": {
+        "name": "Health check interval",
+        "help": "How often each node's light checks are read. 0 turns it off; otherwise a minute to a day. It repairs nothing."
+      },
+      "memory_guard": {
+        "name": "Memory guard",
+        "help": "Each node's agent watches its memory and says so when the node is about to run out, before it freezes. It stops nothing."
+      },
+      "registry_host": {
+        "name": "Image registry",
+        "help": "Where engine images are kept so nodes do not each pull from the internet. Off means every node pulls from upstream."
+      },
+      "node_cleanup": {
+        "name": "Node clean-up",
+        "help": "Services each node's doctor checks and can free. Nothing is changed from here; a repair is something you choose on a node."
+      },
+      "stall_event": {
+        "name": "Stall event threshold",
+        "help": "A single reclaim or compaction stall at least this long is recorded as a node event. Shorter ones only count in the totals."
+      },
+      "sign_in": {
+        "name": "Sign-in",
+        "help": "Whether the interface and the API ask who you are."
+      },
+      "external_url": {
+        "name": "External address",
+        "help": "Pins the sign-in redirect. Empty means it is worked out from the request."
+      },
+      "origins": {
+        "name": "Allowed origins",
+        "help": "Browser origins that may call this API. Never a wildcard."
+      },
+      "mcp": {
+        "name": "MCP",
+        "help": "Lets an MCP client drive this control plane, behind the same sign-in."
+      },
+      "version": {
+        "name": "Version",
+        "help": "The control plane you are using."
+      },
+      "database": {
+        "name": "Database",
+        "help": "Runs, nodes, sessions and the enrolment ledger."
+      },
+      "config_file": {
+        "name": "Configuration file",
+        "help": "Where the settings on this page are saved."
+      },
+      "webui_port": {
+        "name": "Web UI port",
+        "help": "Where this control plane listens."
+      },
+      "control_agent": {
+        "name": "Control agent",
+        "help": "Whether this machine is a node of its own."
+      },
+      "environment": {
+        "name": "Fixed by the environment",
+        "help": "Variables set for this process. A setting they fix cannot be changed here."
+      }
+    },
+    "options": {
+      "memory_guard": {
+        "warn": "Warn",
+        "off": "Off"
+      },
+      "mod_policy": {
+        "allow": "Allow",
+        "warn": "Warn, and still run it",
+        "deny": "Refuse it"
+      }
+    },
+    "units": {
+      "seconds": "seconds",
+      "minutes": "minutes",
+      "days": "days",
+      "ms": "ms",
+      "gb": "GB"
+    },
+    "applies": {
+      "nextRun": "Applies from the next run.",
+      "nextPull": "Applies from the next image pull.",
+      "nextCheck": "Applies at the next health check.",
+      "nextCleanup": "Applies at the next clean-up of old runs.",
+      "now": "Applies as soon as it is saved."
+    },
+    "noLimit": "no limit",
+    "default": "Default: {value}",
+    "fixedBy": "Fixed by {variable} in this process's environment; change it there.",
+    "resetRow": "Reset {name} to its default",
+    "unitOf": "Unit of {name}",
+    "advanced": "Advanced",
+    "advancedChanged": {
+      "one": "{count} changed",
+      "other": "{count} changed"
+    },
+    "registryDefault": "Default ({host})",
+    "registryNow": "Now: {where}",
+    "registryNone": "no registry is running",
+    "portStart": "Port range start",
+    "portEnd": "Port range end",
+    "thisBrowser": "This browser",
+    "thisBrowserHint": "Kept in this browser, not sent to the control plane.",
+    "controlPlane": "Control plane",
+    "theme": {
+      "system": "System",
+      "light": "Light",
+      "dark": "Dark",
+      "systemHint": "Follow the operating system",
+      "lightHint": "Always light",
+      "darkHint": "Always dark"
+    },
+    "languageFailed": "The language could not be loaded, so nothing changed.",
+    "hfNotSet": "Not set.",
+    "turnAllOff": "Turn all off",
+    "runsHint": "Changes apply from the next run unless a row says otherwise.",
+    "nodesHint": "How the machines are kept.",
+    "reach": "Who can reach this",
+    "signInOn": "Sign-in is on: the interface and the API need a session from your identity provider.",
+    "signInOff": "Sign-in is off: anyone who can reach this address can use it. A browser on another site is still refused by the origin check.",
+    "signInDocs": "How sign-in works",
+    "nothingFixed": "Nothing is fixed by the environment.",
+    "search": "Search settings",
+    "noMatch": "No setting matches \"{query}\".",
+    "unsaved": {
+      "one": "{count} unsaved change on this page.",
+      "other": "{count} unsaved changes on this page."
+    },
+    "refused": "Not saved: a setting was refused.",
+    "leaveTitle": "Leave without saving?",
+    "controlAgentAuto": "This machine also runs models.",
+    "controlAgentOff": "Control only: no models run on this machine.",
+    "leaveBody": {
+      "one": "{count} change on this page is not saved and will be lost.",
+      "other": "{count} changes on this page are not saved and will be lost."
+    },
+    "leave": "Leave",
+    "mcp": {
+      "tools": {
+        "one": "{count} tool",
+        "other": "{count} tools"
+      },
+      "filterTools": "Filter tools",
+      "noTool": "No tool matches.",
+      "signedIn": "Clients sign in through OAuth.",
+      "open": "Open while sign-in is off.",
+      "otherClients": "Other clients"
+    },
+    "cards": {
+      "runs": "Starting a run",
+      "nodes": "Upkeep",
+      "about": "This installation"
+    }
+  },
+  "playground": {
+    "title": "Playground",
+    "description": "Try a running model, and check that it works.",
+    "run": "Run",
+    "runLabel": "{model} on {node} ({kind})",
+    "later": "comes in a later release",
+    "laterNote": "Video and music runs are long jobs. The Playground does not talk to them yet.",
+    "kept": "Nothing here is stored: a conversation stays in this page and is gone when you leave it.",
+    "failed": "Could not read the runs: {error}",
+    "save": "Save",
+    "copy": "Copy",
+    "copied": "Copied",
+    "empty": {
+      "title": "No run is ready to try.",
+      "action": "Open Recipes"
+    },
+    "check": {
+      "button": "Check this model",
+      "works": "It works.",
+      "looksWrong": "It answered, but it looks wrong: {reason}.",
+      "failed": "It failed.",
+      "firstToken": "first token {value}",
+      "total": "total {value}",
+      "rate": "{value} tokens a second",
+      "tokens": "{value} tokens",
+      "reason": {
+        "empty_text": "the text is empty",
+        "zero_vector": "the vector is all zeros",
+        "bad_vector": "the vector is not made of numbers",
+        "no_answers": "no probabilities came back",
+        "bad_picture": "the picture cannot be decoded",
+        "silent_audio": "the audio is silent",
+        "bad_audio": "the audio cannot be decoded",
+        "unknown": "the answer is not usable"
+      },
+      "note": {
+        "only_thought": "It only thought: no words came back inside the budget.",
+        "cut_short": "The answer was cut short.",
+        "cloned_sample": "It needs a voice to copy: it spoke with the bundled sample."
+      },
+      "back": {
+        "characters": "{value} characters",
+        "dimensions": "{value} numbers",
+        "picture": "{width}×{height} picture",
+        "seconds": "{value} of sound",
+        "words": "{value} words",
+        "answers": "{value} answers"
+      }
+    },
+    "chat": {
+      "system": "System prompt",
+      "maxTokens": "Max tokens",
+      "temperature": "Temperature",
+      "modelDefault": "Model default",
+      "thinking": "Thinking",
+      "thinkingHint": "Some models think anyway.",
+      "thinkingOff": "Off",
+      "conversation": "Conversation",
+      "pictureSent": "A picture was attached.",
+      "thought": "Thinking",
+      "stopped": "Stopped.",
+      "message": "Message",
+      "placeholder": "Write a message",
+      "send": "Send",
+      "stop": "Stop",
+      "clear": "Clear",
+      "attach": "Attach a picture",
+      "keys": "Enter sends. Shift+Enter starts a new line.",
+      "firstToken": "first token {value}",
+      "rate": "{value} tokens a second",
+      "tokensIn": "{value} tokens in",
+      "tokensOut": "{value} tokens out",
+      "took": "took {value}",
+      "options": "Options",
+      "optionsChanged": "{count} changed",
+      "cutShort": "Cut short: the stream ended before the model finished.",
+      "thinksAnyway": "This model thinks even with Thinking off."
+    },
+    "embedding": {
+      "first": "Text",
+      "second": "Second text",
+      "secondHint": "Optional. With two texts you get how alike they are.",
+      "embed": "Embed",
+      "dimensions": "Dimensions",
+      "similarity": "Similarity",
+      "tokens": "Tokens",
+      "preview": "First values",
+      "took": "Took"
+    },
+    "decision": {
+      "state": "Situation",
+      "type": "Type",
+      "choice": "Choice",
+      "yesNo": "Yes or no",
+      "score": "Score",
+      "question": "Question",
+      "options": "Options",
+      "optionsHint": "Separated by commas",
+      "remove": "Remove question",
+      "add": "Add a question",
+      "ask": "Ask",
+      "unknown": "unknown",
+      "took": "took {value}",
+      "example": {
+        "state": "Order 4417 arrived broken. I was charged twice. Please send my money back today.",
+        "team": "Which team should take this ticket?",
+        "teams": "billing, technical support, delivery",
+        "refund": "The customer asks for a refund.",
+        "urgent": "How urgent is it?",
+        "levels": "low, normal, high, critical"
+      },
+      "stateHint": "What the model judges: a message, a record, a report."
+    },
+    "image": {
+      "prompt": "Prompt",
+      "size": "Size",
+      "sizeHint": "Width x height, such as 512x512.",
+      "steps": "Steps",
+      "seed": "Seed",
+      "engineDefault": "Engine default",
+      "newEachTime": "New each time",
+      "make": "Make a picture",
+      "undecodable": "The engine answered, but the picture cannot be read.",
+      "took": "took {value}, seed {seed}"
+    },
+    "speech": {
+      "text": "Text to speak",
+      "voice": "Voice",
+      "engineDefault": "Engine default",
+      "speak": "Speak",
+      "undecodable": "The engine answered, but the audio cannot be read.",
+      "silent": "The audio is silent.",
+      "took": "took {value}, {length} of sound",
+      "cloneTitle": "This model copies a voice",
+      "cloneExplain": "It has no voices of its own. Give it a recording and what is said in it, or use the bundled sample.",
+      "cloneFile": "Recording",
+      "cloneText": "What the recording says",
+      "cloneSample": "Use the bundled sample"
+    },
+    "transcription": {
+      "file": "Recording",
+      "language": "Language",
+      "languageHint": "Optional, such as en.",
+      "transcribe": "Transcribe",
+      "record": "Record",
+      "stopRecording": "Stop recording",
+      "micInsecure": "The microphone works only on a secure page (https, or localhost). This page is on plain http, so choose a file instead.",
+      "micUnsupported": "This browser cannot record. Choose a file instead.",
+      "nothingHeard": "Nothing was heard.",
+      "took": "took {value}"
+    },
+    "runLabelNoNode": "{model} ({kind})",
+    "fileUnreadable": "That file could not be read."
   }
 }
