@@ -1,16 +1,19 @@
 /** Chat: a streamed conversation with the run.
  *
  * The conversation lives in this component and nowhere else. A model's words
- * are untrusted: they are drawn as text, never as markup, and a picture is
+ * are untrusted: they are drawn from Markdown with no HTML, and a picture is
  * only ever the one the person attached (a data URL), so nothing remote loads.
  */
 
 import { useRef, useState } from "react";
-import AnswerText from "./AnswerText";
+import AnswerText from "@/components/chat/AnswerText";
+import Composer from "@/components/chat/Composer";
+import ToEnd from "@/components/chat/ToEnd";
+import { useStickToEnd } from "@/hooks/useStickToEnd";
 import { usePlaygroundCalls, wasAborted } from "@/hooks/usePlaygroundCalls";
-import { ImagePlus, Send, Square, Trash2 } from "lucide-react";
+import { ImagePlus, Trash2 } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
-import { Button, ErrorLine, Field, Input, Select, Textarea } from "@/ui";
+import { ErrorLine, Field, IconButton, Input, Select, Spinner } from "@/ui";
 import { formatNumber } from "@/lib/benchmarks";
 import {
   answerFigures,
@@ -140,80 +143,79 @@ export default function ChatPanel({ run }: { run: PlaygroundRun }) {
     setMessages([]);
   };
 
-  return (
-    <div className="overflow-hidden rounded-md border border-line bg-surface" data-testid="chat-panel">
-      {messages.length === 0 && (
-        <p className="px-4 py-10 text-center text-[13px] text-muted">{t("playground.chat.empty")}</p>
-      )}
-      <ol className={cn("space-y-3", messages.length > 0 && "p-4")} aria-label={t("playground.chat.conversation")} aria-busy={busy} data-testid="chat-log">
-        {messages.map((m, i) => (
-          <li
-            key={i}
-            data-role={m.role}
-            aria-live={m.role === "assistant" && i === messages.length - 1 && !busy ? "polite" : "off"}
-            className={cn("max-w-[46rem] rounded-md border border-line p-3 text-[14px]", m.role === "user" ? "ml-auto bg-bg2" : "bg-surface")}
-          >
-            {m.picture && <p className="mb-1 text-[12.5px] text-muted">{t("playground.chat.pictureSent")}</p>}
-            {m.thinking && (
-              <details className="mb-2 text-[13px] text-muted">
-                <summary className="cursor-pointer">{t("playground.chat.thought")}</summary>
-                <p className="mt-1 whitespace-pre-wrap break-words">{m.thinking}</p>
-              </details>
-            )}
-            {m.role === "assistant" ? <AnswerText text={m.text} /> : <p className="whitespace-pre-wrap break-words">{m.text}</p>}
-            {m.error && <ErrorLine>{m.error}</ErrorLine>}
-            {m.stopped && <p className="mt-1 text-[12.5px] text-muted">{t("playground.chat.stopped")}</p>}
-            {m.thinkingWasOff && m.thinking && <p className="mt-1 text-[12.5px] text-muted">{t("playground.chat.thinksAnyway")}</p>}
-            {m.cutShort && <p className="mt-1 text-[12.5px] text-warn">{t("playground.chat.cutShort")}</p>}
-            {m.figures && <Figures figures={m.figures} />}
-          </li>
-        ))}
-      </ol>
+  const log = useStickToEnd<HTMLDivElement>(messages);
 
-      <div className="space-y-2 border-t border-line p-4">
-        <Textarea
-          rows={3}
-          value={input}
-          aria-label={t("playground.chat.message")}
-          placeholder={t("playground.chat.placeholder")}
-          onChange={(e) => setInput(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-              e.preventDefault();
-              void send();
-            }
-          }}
-        />
-        <div className="flex flex-wrap items-center gap-2">
-          <Button variant="primary" icon={Send} onClick={() => void send()} disabled={busy || (!input.trim() && !picture)}>
-            {t("playground.chat.send")}
-          </Button>
-          {busy && (
-            <Button icon={Square} onClick={() => abort.current?.abort()}>
-              {t("playground.chat.stop")}
-            </Button>
+  return (
+    <div className="flex min-h-[420px] flex-1 flex-col overflow-hidden rounded-md border border-line bg-surface" data-testid="chat-panel">
+      <div className="relative min-h-0 flex-1">
+        {/* The log scrolls on its own: the box to write in stays where it is. */}
+        {/* eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- a scrolling region is reached with the keyboard to be scrolled */}
+        <div ref={log.ref} onScroll={log.onScroll} tabIndex={0} role="region" aria-label={t("playground.chat.conversation")} className="h-full overflow-y-auto px-4" data-testid="chat-scroll">
+          {messages.length === 0 && (
+            <p className="flex h-full items-center justify-center px-4 text-center text-[13px] text-muted">{t("playground.chat.empty")}</p>
           )}
-          <Button icon={Trash2} onClick={clear} disabled={messages.length === 0 && !busy}>
-            {t("playground.chat.clear")}
-          </Button>
-          <Button icon={ImagePlus} onClick={() => pictureInput.current?.click()}>
-            {picture ? picture.name : t("playground.chat.attach")}
-          </Button>
-          <input
-            ref={pictureInput}
-            type="file"
-            accept="image/*"
-            hidden
-            data-testid="chat-picture"
-            onChange={(e) => setPicture(e.target.files?.[0] ?? null)}
-          />
-          <span className="ml-auto text-[12.5px] text-muted max-[600px]:hidden">{t("playground.chat.keys")}</span>
+          <ol className={cn("mx-auto max-w-[52rem] space-y-5", messages.length > 0 && "py-5")} aria-busy={busy} data-testid="chat-log">
+            {messages.map((m, i) => (
+              <li
+                key={i}
+                data-role={m.role}
+                aria-live={m.role === "assistant" && i === messages.length - 1 && !busy ? "polite" : "off"}
+                className={cn("text-[14px]", m.role === "user" && "ml-auto w-fit max-w-[85%] rounded-md border border-line bg-bg2 px-3 py-2")}
+              >
+                {m.picture && <img src={m.picture} alt={t("playground.chat.pictureSent")} className="mb-2 max-h-48 max-w-full rounded-sm" />}
+                {m.thinking && (
+                  <details className="mb-2 text-[13px] text-muted">
+                    <summary className="cursor-pointer">{t("playground.chat.thought")}</summary>
+                    <p className="mt-1 whitespace-pre-wrap break-words border-l-2 border-line pl-3">{m.thinking}</p>
+                  </details>
+                )}
+                {m.role === "assistant" ? <AnswerText text={m.text} /> : m.text && <p className="whitespace-pre-wrap break-words">{m.text}</p>}
+                {busy && i === messages.length - 1 && !m.text && !m.thinking && <Spinner size="sm" label={t("common.loading")} />}
+                {m.error && <ErrorLine>{m.error}</ErrorLine>}
+                {m.stopped && <p className="mt-1 text-[12.5px] text-muted">{t("playground.chat.stopped")}</p>}
+                {m.thinkingWasOff && m.thinking && <p className="mt-1 text-[12.5px] text-muted">{t("playground.chat.thinksAnyway")}</p>}
+                {m.cutShort && <p className="mt-1 text-[12.5px] text-warn">{t("playground.chat.cutShort")}</p>}
+                {m.figures && <Figures figures={m.figures} />}
+              </li>
+            ))}
+          </ol>
         </div>
-        {pictureError && <ErrorLine>{t("playground.fileUnreadable")}</ErrorLine>}
+        <ToEnd show={log.away} onClick={log.toEnd} />
       </div>
 
-      <div className="border-t border-line px-4" data-testid="chat-options">
-        <div className="py-3"><Fold
+      <div className="border-t border-line px-4 pb-1 pt-3">
+        <div className="mx-auto max-w-[52rem]">
+          <Composer
+            value={input}
+            onChange={setInput}
+            onSend={() => {
+              log.toEnd();
+              void send();
+            }}
+            onStop={() => abort.current?.abort()}
+            busy={busy}
+            ready={picture !== null}
+            label={t("playground.chat.message")}
+            placeholder={t("playground.chat.placeholder")}
+          >
+            <IconButton size="sm" icon={ImagePlus} label={t("playground.chat.attach")} className="border-transparent" onClick={() => pictureInput.current?.click()} />
+            <IconButton size="sm" icon={Trash2} label={t("playground.chat.clear")} className="border-transparent" onClick={clear} disabled={messages.length === 0 && !busy} />
+            {picture && <span className="min-w-0 truncate text-[12.5px] text-muted">{picture.name}</span>}
+            <input
+              ref={pictureInput}
+              type="file"
+              accept="image/*"
+              hidden
+              data-testid="chat-picture"
+              onChange={(e) => setPicture(e.target.files?.[0] ?? null)}
+            />
+          </Composer>
+          {pictureError && <ErrorLine>{t("playground.fileUnreadable")}</ErrorLine>}
+        </div>
+      </div>
+
+      <div className="px-4" data-testid="chat-options">
+        <div className="mx-auto max-w-[52rem] py-2"><Fold
           title={
             <>
               {t("playground.chat.options")}

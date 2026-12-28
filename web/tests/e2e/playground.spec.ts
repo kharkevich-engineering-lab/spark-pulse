@@ -62,6 +62,16 @@ test("checks a model and talks to it, and Try it on the run opens this page", as
   await expect(page.getByTestId("chat-log")).toContainText("Hello there");
   await expect(page.getByTestId("chat-log")).toContainText("simulated engine");
 
+  // An answer is drawn from its Markdown, and the log scrolls on its own.
+  await box.fill("Show me markdown");
+  await box.press("Enter");
+  const log = page.getByTestId("chat-log");
+  await expect(log.getByRole("table")).toBeVisible();
+  await expect(log.getByTestId("answer-code").first()).toBeVisible();
+  await expect(page.getByTestId("chat-figures")).toHaveCount(2);
+  expect(await log.evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight)).toBeLessThan(40);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
+
   await page.getByRole("button", { name: "Clear" }).click();
   await expect(page.getByTestId("chat-log")).toBeEmpty();
   await expect(page.getByText(/Nothing here is stored/)).toBeVisible();

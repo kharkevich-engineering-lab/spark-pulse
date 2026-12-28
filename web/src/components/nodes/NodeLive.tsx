@@ -99,6 +99,19 @@ function perGpu(stats: NodeStats, pick: (g: NodeStats["gpu"][number]) => string 
   return values.length > 0 ? values.join(" · ") : "—";
 }
 
+/** Paths that report the same size and the same free space are one disk seen
+ *  from several places: one bar, with every path on it. */
+export function byDisk(disks: NodeStats["disk"]): { disk: NodeStats["disk"][number]; mounts: string[] }[] {
+  const seen = new Map<string, { disk: NodeStats["disk"][number]; mounts: string[] }>();
+  for (const disk of disks) {
+    const key = `${disk.total}:${disk.free}`;
+    const held = seen.get(key);
+    if (held) held.mounts.push(disk.mount);
+    else seen.set(key, { disk, mounts: [disk.mount] });
+  }
+  return [...seen.values()];
+}
+
 /** Everything the node reports right now, as one strip across the page.
  * A node that did not answer
  * keeps the strip — what the registry knows still holds — and says why in
@@ -115,7 +128,6 @@ export function NodeStatStrip({
   loading: boolean;
 }) {
   const { t } = useI18n();
-  const runtime = node.agent?.runtime;
   const gpus = stats?.reachable ? stats.gpu : [];
   const gpuMemory = gpus.filter((g) => g.memory_supported);
   // A card with memory of its own does not draw from the host's pool, so the
@@ -220,13 +232,15 @@ export function NodeStatStrip({
         )}
         {shape && (
           <Stat label={t("nodesPage.memoryShape")} width="roomy" data-testid={`memory-shape-${node.id}`}>
-            <p className={cn(READING, shape.fragmented && "text-warn")}>{`${Math.round(shape.contiguous_percent)}%`}</p>
-            <p className="text-[12px] text-muted">
-              {t("nodesPage.memoryShapeDetail", {
-                contiguous: formatSize(shape.contiguous_bytes),
-                free: formatSize(shape.free_bytes),
-                largest: formatSize(shape.largest_block_bytes),
-              })}
+            <p className="flex items-center gap-1">
+              <span className={cn(READING, shape.fragmented && "text-warn")}>{`${Math.round(shape.contiguous_percent)}%`}</span>
+              <InfoTip label={t("nodesPage.memoryShapeAbout")}>
+                {t("nodesPage.memoryShapeDetail", {
+                  contiguous: formatSize(shape.contiguous_bytes),
+                  free: formatSize(shape.free_bytes),
+                  largest: formatSize(shape.largest_block_bytes),
+                })}
+              </InfoTip>
             </p>
             {shape.fragmented && <p className="text-[12px] text-warn">{t("nodesPage.memoryShapeFragmented")}</p>}
             <TidyMemory node={node} />
@@ -249,25 +263,36 @@ export function NodeStatStrip({
             <p className="text-[13px] text-muted">{t("nodesPage.noGpu")}</p>
           </Stat>
         )}
-        <Stat label={t("nodesPage.agent")}>
-          {node.agent?.version ? (
-            <>
-              <p className={READING}>{node.agent.version}</p>
-              <p className={cn("text-[12px]", node.agent.current === false ? "text-warn" : "text-muted")}>
-                {node.agent.current === false ? t("nodes.agentStale") : t("fleet.agentCurrent")}
-              </p>
-            </>
-          ) : (
-            <p className="text-[13px]">{t("nodes.noAgent")}</p>
-          )}
-          {runtime?.name && (
-            <p className="truncate text-[12px] text-muted" data-testid={`node-runtime-${node.id}`}>
-              {t("nodes.runtime", { name: runtime.name, version: runtime.version })}
-              {runtime.rootless && ` · ${t("nodes.rootless")}`}
-            </p>
-          )}
-        </Stat>
     </StatStrip>
+  );
+}
+
+/** The node's agent, in a line under its name: what it runs and whether it is
+ *  the version this control plane ships. */
+export function NodeAgentLine({ node }: { node: ClusterNode }) {
+  const { t } = useI18n();
+  const runtime = node.agent?.runtime;
+  const version = node.agent?.version;
+  return (
+    <span data-testid={`node-agent-${node.id}`}>
+      {version ? (
+        <>
+          {t("nodesPage.agent")} <span className="font-mono">{version}</span>{" "}
+          <span className={cn(node.agent?.current === false && "text-warn")}>
+            {node.agent?.current === false ? t("nodes.agentStale") : t("fleet.agentCurrent")}
+          </span>
+        </>
+      ) : (
+        t("nodes.noAgent")
+      )}
+      {runtime?.name && (
+        <span data-testid={`node-runtime-${node.id}`}>
+          {" · "}
+          {t("nodes.runtime", { name: runtime.name, version: runtime.version })}
+          {runtime.rootless && ` · ${t("nodes.rootless")}`}
+        </span>
+      )}
+    </span>
   );
 }
 
@@ -341,7 +366,7 @@ function killMessage(p: GPUProcess, node: NodeStats, language: Language): string
 }
 
 /** The processes holding the GPU, each with what started it and a kill. */
-export function NodeProcesses({ stats, onChanged }: { stats: NodeStats; onChanged: () => void }) {
+export function NodeProcesses({ stats, runNames, onChanged }: { stats: NodeStats; runNames?: ReadonlyMap<string, string>; onChanged: () => void }) {
   const { t, language } = useI18n();
   const [pendingKill, setPendingKill] = useState<GPUProcess | null>(null);
   const [killing, setKilling] = useState<number | null>(null);
@@ -395,7 +420,7 @@ export function NodeProcesses({ stats, onChanged }: { stats: NodeStats; onChange
                     {p.is_tracked ? (
                       <NodeState
                         state="ok"
-                        label={p.deployment ? t("monitoring.heldBy", { deployment: p.deployment }) : t("monitoring.tracked")}
+                        label={p.deployment ? t("monitoring.heldBy", { deployment: runNames?.get(p.deployment) ?? p.deployment }) : t("monitoring.tracked")}
                       />
                     ) : timed ? null : (
                       <NodeState state="warn" label={t("monitoring.untracked")} />
@@ -436,27 +461,20 @@ export function NodeProcesses({ stats, onChanged }: { stats: NodeStats; onChange
   );
 }
 
-/** Host memory and every disk the node reports. */
+/** Every disk the node reports. */
 export function NodeStorage({ stats }: { stats: NodeStats }) {
   const { t } = useI18n();
   if (!stats.reachable) return null;
   return (
-    <Section title={t("nodesPage.hostAndDisk")}>
-      {(stats.cpu?.total ?? 0) <= 0 && stats.disk.length === 0 ? (
+    <Section title={t("nodesPage.disks")}>
+      {stats.disk.length === 0 ? (
         <p className="text-[12.5px] text-muted">{t("nodesPage.noStorage")}</p>
       ) : (
         <div className="space-y-3">
-          {stats.cpu && stats.cpu.total > 0 && (
-            <Labelled
-              label={t("monitoring.ram")}
-              value={`${formatMb(stats.cpu.used)} / ${formatMb(stats.cpu.total)}`}
-              percent={(stats.cpu.used / stats.cpu.total) * 100}
-            />
-          )}
-          {stats.disk.map((d) => (
+          {byDisk(stats.disk).map(({ disk: d, mounts }) => (
             <div key={d.mount} data-testid={`disk-${stats.id}-${d.mount}`}>
               <Labelled
-                label={<span className="font-mono">{d.mount}</span>}
+                label={<span className="font-mono">{mounts.join(" · ")}</span>}
                 value={t("nodesPage.diskFree", { free: `${(d.free / 1024 ** 3).toFixed(1)} GB`, percent: d.usage_percent })}
                 percent={d.usage_percent}
               />

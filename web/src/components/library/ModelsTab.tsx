@@ -3,8 +3,7 @@
  * A console list: a search box and the catalogue as one table. A row opens in
  * place to say which node holds which copy — a few lines, so it stays a strip
  * under the row rather than a panel beside the list. Downloading is the page's one primary action and opens a dialog — it
- * is done now and then, while the list is read every visit. The cache
- * directories are a second table under the catalogue.
+ * is done now and then, while the list is read every visit.
  *
  * The column that is new is **Where**. Deleting a model from this machine and
  * calling it gone is what left 26 GB on three Sparks; the dialog already knew
@@ -64,14 +63,12 @@ import ServesChip from "@/components/ServesChip";
 import { countKinds, kindLabel } from "@/lib/serves";
 import type { AlertTone } from "@/ui";
 import type {
-  CacheResponse,
   ModelDownloadJob,
   ModelEntry,
   ModelPresence,
   ModelSyncResult,
   ScheduledDeploy,
 } from "@/lib/types";
-import CachesSection from "./CachesSection";
 import { LibraryStateChip, type LibraryState } from "./LibraryState";
 import ReadError from "@/components/ReadError";
 
@@ -210,9 +207,6 @@ export function modelStanding(
 
 export interface ModelsTabProps {
   models: UseQueryResult<ModelEntry[]>;
-  cache: UseQueryResult<CacheResponse>;
-  /** `/cache` is still a bookmark: it opens this tab at the caches section. */
-  scrollToCaches?: boolean;
   /** The page header's Download button opens the dialog this tab owns. */
   downloadOpen?: boolean;
   onDownloadOpenChange?: (open: boolean) => void;
@@ -230,8 +224,6 @@ function modelKind(m: ModelEntry): string {
 
 export default function ModelsTab({
   models: modelsQuery,
-  cache,
-  scrollToCaches,
   downloadOpen = false,
   onDownloadOpenChange,
 }: ModelsTabProps) {
@@ -853,8 +845,6 @@ export default function ModelsTab({
           <EmptyState icon={Boxes}>{t("models.empty")}</EmptyState>
         )}
       </div>
-
-      <CachesSection cache={cache} scrollTo={scrollToCaches} />
 
       {downloadOpen && (
         <Modal

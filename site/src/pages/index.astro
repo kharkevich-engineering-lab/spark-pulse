@@ -4,12 +4,12 @@ import CopyBlock from "../components/CopyBlock.astro";
 import Shot from "../components/Shot.astro";
 import { BASE_PREFIX, SITE, REPO_URL, REPO_BRANCH, PYPI_URL } from "../../site.config.mjs";
 import { getCollection } from "astro:content";
+import { DESCRIPTION as description } from "../../lib/agents.mjs";
+import { asScript, landingData } from "../../lib/structured.mjs";
 import "../styles/landing.css";
 
 const base = `${BASE_PREFIX}/`;
 const docs = `${BASE_PREFIX}/docs`;
-const description =
-  "Run AI models on NVIDIA DGX Spark, NVIDIA GPU PCs and Apple silicon Macs, from your browser.";
 const canonical = `${SITE}${base}`;
 const ogImage = `${SITE}${BASE_PREFIX}/og.png`;
 
@@ -38,7 +38,7 @@ const things = [
   ["Know that it works", "The Playground tests a running model, and Benchmarks shows how fast it is."],
   ["Problems found and fixed", "Memory, power, temperature and errors for each machine, and a doctor that repairs what it can."],
   ["Yours", "Models, prompts and answers stay on your machines. No account needed."],
-  ["Easy to automate", "A command line, a REST API and an MCP server for AI assistants."],
+  ["Ask, or automate", "An assistant answered by your own model, a command line, a REST API and an MCP server."],
 ];
 ---
 
@@ -50,6 +50,8 @@ const things = [
     <title>Spark Pulse: run AI models on your own machines</title>
     <meta name="description" content={description} />
     <link rel="canonical" href={canonical} />
+    <link rel="sitemap" href={`${BASE_PREFIX}/sitemap-index.xml`} />
+    <link rel="alternate" type="text/plain" title="llms.txt" href={`${BASE_PREFIX}/llms.txt`} />
     <link rel="icon" href={`${BASE_PREFIX}/favicon.svg`} type="image/svg+xml" />
     <meta name="theme-color" content="#06101d" media="(prefers-color-scheme: dark)" />
     <meta name="theme-color" content="#f4f7fb" media="(prefers-color-scheme: light)" />
@@ -57,12 +59,15 @@ const things = [
     <meta property="og:site_name" content="Spark Pulse" />
     <meta property="og:title" content="Spark Pulse" />
     <meta property="og:description" content={description} />
+    <meta property="og:locale" content="en" />
+    <meta property="og:image:alt" content="Spark Pulse" />
     <meta property="og:url" content={canonical} />
     <meta property="og:image" content={ogImage} />
     <meta property="og:image:width" content="1200" />
     <meta property="og:image:height" content="630" />
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:image" content={ogImage} />
+    <script is:inline type="application/ld+json" set:html={asScript(landingData(things.map(([name, text]) => `${name}: ${text}`)))} />
     <script is:inline>
       // The same choice Starlight keeps, so the landing page and the docs agree.
       (function () {

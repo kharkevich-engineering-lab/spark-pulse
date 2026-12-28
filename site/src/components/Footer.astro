@@ -1,9 +1,14 @@
 ---
 import Default from "@astrojs/starlight/components/Footer.astro";
+import { markdownPath } from "../../lib/agents.mjs";
+
+const { id } = Astro.locals.starlightRoute;
+const isDoc = /^docs(\/|$)/.test(id);
 ---
 
 <Default {...Astro.props}><slot /></Default>
 <p class="legal">
+  {isDoc && <><a href={markdownPath(id)}>This page as Markdown</a> · </>}
   <a href="https://kharkevich.com">&copy; Kharkevich Engineering Lab</a>. Not affiliated with NVIDIA; NVIDIA and DGX are its trademarks.
 </p>
 

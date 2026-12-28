@@ -38,7 +38,7 @@ Neither era gets a session: no `Mcp-Session-Id` is ever minted. A request that a
 flowchart LR
   C["MCP client"] -->|"Streamable HTTP"| M["/mcp"]
   S["spark-pulse mcp (stdio)"] -->|"HTTP + OAuth"| M
-  M -->|"in-process ASGI"| R["the app's own REST API"]
+  M -->|"in-process"| R["REST API"]
   R --> T["tools/*"]
 ```
 
@@ -272,12 +272,21 @@ Generated from `spark_pulse/mcp_tools.py` by `scripts/generate-reference.py`. *K
 <!-- generated:mcp-excluded -->
 | Route | Why it is not a tool |
 |---|---|
+| `DELETE /api/assistant/conversations` | a person's conversations with the app's own assistant and what it keeps in mind for them; an MCP client keeps its own |
+| `DELETE /api/assistant/conversations/{conversation_id}` | a person's conversations with the app's own assistant and what it keeps in mind for them; an MCP client keeps its own |
+| `DELETE /api/assistant/memory` | a person's conversations with the app's own assistant and what it keeps in mind for them; an MCP client keeps its own |
+| `DELETE /api/assistant/memory/{memory_id}` | a person's conversations with the app's own assistant and what it keeps in mind for them; an MCP client keeps its own |
 | `DELETE /api/nodes/join-tokens/{token_id}` | revoking a join token is the operator's half of minting one; the credential is never in a tool's reach, so neither is ending it |
 | `DELETE /api/oauth/grants/{client_id:path}` | disconnecting an MCP client is the operator's decision, made in the browser; a tool for it would let one client cut off another |
+| `GET /api/assistant` | which running model answers in the app's own assistant; an MCP client brings its own model |
+| `GET /api/assistant/conversations` | a person's conversations with the app's own assistant and what it keeps in mind for them; an MCP client keeps its own |
+| `GET /api/assistant/conversations/{conversation_id}` | a person's conversations with the app's own assistant and what it keeps in mind for them; an MCP client keeps its own |
+| `GET /api/assistant/memory` | a person's conversations with the app's own assistant and what it keeps in mind for them; an MCP client keeps its own |
 | `GET /api/mcp/tools` | the Settings page's copy of this catalogue; a client reads it with tools/list |
 | `GET /api/oauth/grants` | the credentials MCP clients hold are the operator's to manage, from Settings → Access, not something a client lists about the others |
 | `GET /api/playground/runs` | the picker's list of ready runs for the page; list_deployments says the same to a tool, with every run |
 | `GET /api/playground/{run_id}/voices` | the speech panel's voice list; it has no use apart from the page |
+| `POST /api/assistant/turn` | the app's assistant calls these same tools; a tool for it would be a model asking a model |
 | `POST /api/custom-files/mods/upload` | a multipart upload; save_custom_mod takes the files themselves |
 | `POST /api/custom-files/recipes/upload` | a multipart file upload; save_custom_recipe takes the YAML itself |
 | `POST /api/deployments/placement` | the picker's line for where a run with no node would go; plan_deployment carries the same `placement` to a tool |

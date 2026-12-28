@@ -716,6 +716,10 @@ export interface Settings {
   job_retention_days: number;
   benchmarking_enabled: boolean;
   playground_enabled: boolean;
+  assistant_enabled: boolean;
+  assistant_model: string;
+  assistant_approval: string;
+  assistant_memory: boolean;
   deploy_ready_timeout_seconds?: number;
   default_engine?: string;
   engine_indexes?: string[];

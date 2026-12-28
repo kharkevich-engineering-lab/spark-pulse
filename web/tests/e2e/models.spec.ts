@@ -1,10 +1,6 @@
-/** Library, models tab: the cached catalogue, a download, and the caches.
+/** Models: the catalogue, a download, the sources, and the caches tab.
  *
- * `/models`, `/cache`, `/engines` and `/oci` were four pages answering one
- * question — what is on this disk. They are one page with three tabs, and the
- * caches are a section of the first rather than a destination of their own, so
- * this spec covers the tab and the section together. The old addresses still
- * resolve: that is what `/cache` is asserted for here.
+ * `/cache` was a page; the address still opens the caches.
  */
 
 import { expect, test } from "@playwright/test";
@@ -152,7 +148,7 @@ test("offers the configured sources, and says where they are edited", async ({ p
   await expectNoCrash(page);
 });
 
-test("keeps the old /cache address, on the caches section, one node at a time", async ({
+test("keeps the old /cache address, on the caches tab, one node at a time", async ({
   page,
   request,
 }) => {
@@ -166,6 +162,7 @@ test("keeps the old /cache address, on the caches section, one node at a time", 
   await gotoPage(page, "/cache");
   await expect(page.getByRole("heading", { level: 1, name: "Models", exact: true })).toBeVisible();
 
+  await expect(page).toHaveURL(/\/models#caches$/);
   const caches = page.getByRole("heading", { name: "Caches", exact: true });
   await expect(caches).toBeVisible();
   for (const node of nodes) {
@@ -219,7 +216,7 @@ test("backs out of emptying every cache on a node", async ({ page, request }) =>
   const { nodes } = (await (await request.get("/api/cache")).json()) as { nodes: CacheNode[] };
   const node = nodes[0];
 
-  await gotoPage(page, "/models");
+  await gotoPage(page, "/models#caches");
   await page
     .getByTestId(`cache-node-${node.node_id}`)
     .getByRole("button", { name: "Clean all on this node" })

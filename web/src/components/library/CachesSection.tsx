@@ -1,4 +1,4 @@
-/** The cache directories, per node, under the catalogue they belong to.
+/** The cache directories, per node: a tab of Models, and a node's Storage tab.
  *
  * This was a page of its own, then a section listing four directories. Both
  * were about *one* machine while saying nothing about which: the control plane
@@ -12,7 +12,7 @@
  * a full disk look free.
  */
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useState } from "react";
 import { Database, Eraser } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 import { cleanAllCaches, cleanCache } from "@/lib/api";
@@ -39,26 +39,21 @@ import ReadError from "@/components/ReadError";
 
 export interface CachesSectionProps {
   cache: UseQueryResult<CacheResponse>;
-  /** `/cache` used to be a page; arriving at that address scrolls here. */
-  scrollTo?: boolean;
+  /** On a node's page: only that node's caches. */
+  nodeId?: string;
 }
 
 /** What the confirm dialog is about: one cache on a node, or all of them. */
 type Target = { node: CacheNode; entry: CacheEntry | null };
 
-export default function CachesSection({ cache, scrollTo }: CachesSectionProps) {
+export default function CachesSection({ cache, nodeId }: CachesSectionProps) {
   const { t } = useI18n();
   const { data, loading, error, refetch } = cache;
   const [cleaning, setCleaning] = useState<string | null>(null);
   const [target, setTarget] = useState<Target | null>(null);
   const [alert, setAlert] = useState<{ title: string; message: string } | null>(null);
-  const anchor = useRef<HTMLElement>(null);
 
-  useEffect(() => {
-    if (scrollTo && data) anchor.current?.scrollIntoView({ block: "start" });
-  }, [scrollTo, data]);
-
-  const nodes = useMemo(() => data?.nodes ?? [], [data]);
+  const nodes = useMemo(() => (data?.nodes ?? []).filter((n) => !nodeId || n.node_id === nodeId), [data, nodeId]);
 
   const doClean = async ({ node, entry }: Target) => {
     const key = cleanKey(node, entry);
@@ -88,7 +83,7 @@ export default function CachesSection({ cache, scrollTo }: CachesSectionProps) {
   };
 
   return (
-    <section ref={anchor} id="caches" className="scroll-mt-20">
+    <section>
       <Section
         title={t("library.caches")}
         meta={

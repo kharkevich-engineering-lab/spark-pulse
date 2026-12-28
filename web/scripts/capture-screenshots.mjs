@@ -95,11 +95,29 @@ const SHOTS = [
     // answer and a verdict rather than an empty form.
     act: async (page) => {
       const box = page.getByRole("textbox").last();
-      await box.fill("Explain in two sentences what a KV cache is.");
+      await box.fill("Show me what markdown looks like.");
       await box.press("Enter");
       await page.waitForTimeout(4_500);
       await page.getByRole("button", { name: "Check this model" }).click();
       await page.waitForTimeout(3_500);
+    },
+  },
+  // The assistant beside the Overview, with an answer and a question it waits
+  // on. Needs exactly one run that can use tools (`bundled/qwen3.5-35b-a3b-fp8`)
+  // and another to stop.
+  {
+    name: "assistant",
+    path: "/",
+    settle: "[data-testid^=node-card-]",
+    act: async (page) => {
+      await page.getByRole("button", { name: "Ask", exact: true }).click();
+      const box = page.getByRole("textbox", { name: "Message to the assistant" });
+      await box.fill("How much memory is free?");
+      await box.press("Enter");
+      await page.getByText("has the most room").waitFor({ timeout: 20_000 });
+      await box.fill("Stop Qwen2.5");
+      await box.press("Enter");
+      await page.waitForSelector("[data-testid=assistant-approval]", { timeout: 20_000 });
     },
   },
   // Where a run goes: the automatic choice with its one-line reason, and each
@@ -172,12 +190,23 @@ const SHOTS = [
     path: "/cluster",
     settle: "[data-testid=node-registry]",
     expand: '[data-testid=node-registry] a[href^="/cluster/"]',
+    tab: "Hardware",
     ready: '[data-testid=setting-trial-answer]',
     locator: (page) => page.locator("section", { has: page.getByRole("heading", { name: "GPU clock limit" }) }).last(),
+  },
+  // One node's disks and engine caches.
+  {
+    name: "node-storage",
+    path: "/cluster",
+    settle: "[data-testid=node-registry]",
+    expand: '[data-testid=node-registry] a[href^="/cluster/"]',
+    tab: "Storage",
+    ready: "[data-testid^=cache-node-]",
   },
   // The Library pages, each its own shot: a reader looking for "where are my
   // images" is looking for the page, not for the section that links to it.
   { name: "library", path: "/models", settle: "[data-testid=models-table]" },
+  { name: "library-caches", path: "/models#caches", settle: "[data-testid=caches-table]" },
   { name: "library-engines", path: "/engines", settle: "[data-testid=engines-table]" },
   // There is no MCP shot: MCP is a section of Settings, and a page that is
   // one section of another page is documented by that page's screenshot.
@@ -230,6 +259,7 @@ for (const shot of wanted) {
     if (shot.expand) {
       await page.click(shot.expand);
       await page.waitForTimeout(1_200);
+      if (shot.tab) await page.getByRole("tab", { name: shot.tab }).click();
       if (shot.ready) await page.waitForSelector(shot.ready, { timeout: 40_000 });
     }
     if (shot.act) await shot.act(page);
@@ -241,6 +271,9 @@ for (const shot of wanted) {
       throw new Error("the page shows this computer's own name; nothing was saved");
     }
     const file = path.join(OUT, `${shot.name}${theme === "light" ? "-light" : ""}.png`);
+    // Nothing is drawn as pointed at.
+    await page.mouse.move(0, 0);
+    await page.waitForTimeout(250);
     if (shot.locator) await shot.locator(page).screenshot({ path: file, scale: shot.scale ?? "device" });
     else await page.screenshot({ path: file, fullPage: Boolean(shot.fullPage), scale: shot.scale ?? "device" });
     console.log(`captured ${shot.name.padEnd(12)} ${theme.padEnd(5)} ${url}`);

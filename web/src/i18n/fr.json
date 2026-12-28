@@ -79,7 +79,9 @@
     "sectionLibrary": "Bibliothèque",
     "sectionSystem": "Système",
     "mods": "Mods (correctifs)",
-    "playground": "Terrain d'essai"
+    "playground": "Terrain d'essai",
+    "fold": "Replier le menu",
+    "unfold": "Déplier le menu"
   },
   "brand": {
     "product": "Spark Pulse",
@@ -271,7 +273,6 @@
     "killHeld": "{mb} Mo de mémoire GPU",
     "killUntracked": "Rien sur cette page ne l'a lancé : il appartient à autre chose sur ce nœud.",
     "killTracked": "Il appartient à une exécution suivie par cette page, qui s'arrêtera.",
-    "ram": "RAM",
     "controlPlane": "Plan de contrôle",
     "unreachable": "Impossible d'interroger ce nœud",
     "couldNotRead": "Lecture impossible : {what}",
@@ -1969,7 +1970,6 @@
     "thermalCritical": "Très chaud",
     "gpuPower": "Puissance du GPU",
     "killFor": "Tuer {name} (PID {pid})",
-    "hostAndDisk": "Mémoire hôte et disque",
     "diskFree": "{free} libres · {percent} % utilisés",
     "howToFix": "Comment corriger",
     "agent": "Agent (nœud)",
@@ -1981,7 +1981,7 @@
     "backToNodes": "Retour aux nœuds",
     "notFound": "Aucun nœud avec l’identifiant {id}.",
     "noProcesses": "Rien n’occupe le GPU.",
-    "noStorage": "Ce nœud ne signale ni mémoire ni disque.",
+    "noStorage": "Ce nœud ne signale aucun disque.",
     "usedOf": "utilisés sur {total}",
     "power": "Puissance",
     "findings": "Constats",
@@ -2030,7 +2030,17 @@
     "historyEmpty": "Rien n'a été lu sur cette période.",
     "gpuMemory": "Mémoire du GPU",
     "historyAbout": "À propos de l'historique",
-    "historyCaption": "Lu sur le nœud toutes les dix secondes et gardé uniquement dans la mémoire du plan de contrôle. Redémarrer Spark Pulse le vide."
+    "historyCaption": "Lu sur le nœud toutes les dix secondes et gardé uniquement dans la mémoire du plan de contrôle. Redémarrer Spark Pulse le vide.",
+    "tabs": {
+      "label": "Parties de ce nœud",
+      "overview": "Aperçu",
+      "health": "Santé",
+      "storage": "Stockage",
+      "hardware": "Matériel",
+      "events": "Événements"
+    },
+    "memoryShapeAbout": "À propos de la mémoire contiguë",
+    "disks": "Disques"
   },
   "memorySettings": {
     "enableAll": "Tout activer",
@@ -2354,7 +2364,10 @@
     "controlPlane": "l'état du plan de contrôle",
     "nodesHeld": "Le déploiement est suspendu tant qu'ils ne sont pas chargés.",
     "retry": "Réessayer",
-    "recipe": "la recette"
+    "recipe": "la recette",
+    "assistant": "l'assistant",
+    "assistantMemory": "la mémoire de l'assistant",
+    "assistantConversations": "les conversations"
   },
   "helperUpdate": {
     "pending": "Une mise à jour du helper est en attente.",
@@ -2389,6 +2402,14 @@
       "playground": {
         "name": "Terrain d'essai",
         "help": "La page du terrain d'essai et son API, pour essayer une exécution depuis l'application."
+      },
+      "assistant": {
+        "name": "Assistant",
+        "help": "Un modèle en cours qui répond sur cette installation et agit pour vous."
+      },
+      "assistant_model": {
+        "name": "Modèle de l'assistant",
+        "help": "Le modèle en cours qui répond. Automatique prend le seul qui le peut, ou vous demande lequel."
       },
       "port_range": {
         "name": "Plage de ports",
@@ -2509,6 +2530,14 @@
       "environment": {
         "name": "Fixé par l'environnement",
         "help": "Variables définies pour ce processus. Un réglage qu'elles fixent ne se change pas ici."
+      },
+      "assistant_approval": {
+        "name": "Demander avant un changement",
+        "help": "Un changement risqué arrête, supprime, démarre, télécharge ou règle quelque chose. Une vérification ou un rangement de la mémoire se fait sans demander."
+      },
+      "assistant_memory": {
+        "name": "Mémoire de l'assistant",
+        "help": "Garde ce que vous lui dites de retenir pour les conversations suivantes. Se consulte et s'efface dans l'assistant."
       }
     },
     "options": {
@@ -2521,6 +2550,10 @@
         "allow": "Autoriser",
         "warn": "Signaler",
         "deny": "Refuser"
+      },
+      "assistant_approval": {
+        "risky": "Changements risqués",
+        "every": "Tout changement"
       }
     },
     "units": {
@@ -2594,7 +2627,7 @@
       "starting": "Démarrage",
       "memory": "Mémoire",
       "containers": "Conteneurs",
-      "pages": "Pages facultatives",
+      "pages": "Fonctions facultatives",
       "perMachine": "Réglé sur chaque machine"
     },
     "cardHints": {
@@ -2602,7 +2635,7 @@
       "memory": "Ce qui arrive à la mémoire avant qu'une exécution démarre.",
       "containers": "Les limites de chaque conteneur qu'une exécution démarre."
     },
-    "pagesHint": "Désactivée, la page disparaît du menu.",
+    "pagesHint": "Désactivée, elle disparaît de l'application.",
     "reachHint": "Affiché ici, modifié ailleurs : dans {path} ou l'environnement, puis redémarrez.",
     "machines": {
       "linux": "Linux",
@@ -2614,6 +2647,73 @@
       "gpuMemory": "Limite de mémoire du GPU"
     },
     "reset": "Réinitialiser"
+  },
+  "assistant": {
+    "title": "Assistant",
+    "ask": "Demander",
+    "open": "Demander à l'assistant",
+    "close": "Fermer l'assistant",
+    "fresh": "Nouvelle conversation",
+    "wider": "Élargir",
+    "narrower": "Réduire",
+    "conversation": "Conversation avec l'assistant",
+    "message": "Message à l'assistant",
+    "placeholder": "Posez une question ou dites quoi faire",
+    "placeholderApproval": "Approuvez ci-dessus, ou dites autre chose",
+    "model": "Modèle qui répond",
+    "hello": "Je peux lire cette installation et agir pour vous. Je demande avant un changement important.",
+    "thinking": "Réflexion",
+    "working": "En cours",
+    "stepFailed": "Échec",
+    "finding": "Outil recherché : {query}",
+    "run": "Exécution",
+    "node": "Nœud",
+    "approve": "Approuver",
+    "decline": "Ne pas faire",
+    "approved": "Approuvé. {what}",
+    "declined": "Non fait. {what}",
+    "ownRun": "C'est cette exécution qui vous répond. L'arrêter met fin à la conversation.",
+    "rounds": "Arrêt après de nombreuses étapes sans réponse.",
+    "choose": "Plusieurs modèles peuvent répondre. Lequel ?",
+    "chooseDefault": "Choisissez-en un pour de bon dans Paramètres → Général.",
+    "noModel": "Aucun modèle n'est en cours. Pour continuer, lancez un modèle de discussion.",
+    "noTools": "Pour continuer, lancez un modèle de discussion qui sait utiliser des outils. Ceux en cours ne le peuvent pas.",
+    "noToolsHelp": "La recette doit activer l'appel d'outils. Pour vLLM : --enable-auto-tool-choice et --tool-call-parser.",
+    "suggest": {
+      "running": "Qu'est-ce qui tourne ?",
+      "failed": "Pourquoi la dernière exécution a-t-elle échoué ?",
+      "memory": "Combien de mémoire est libre ?",
+      "deploy": "Démarrer un modèle qui tient",
+      "runWhy": "Pourquoi cette exécution a-t-elle échoué ?",
+      "runStop": "Arrêter cette exécution",
+      "nodeTidy": "Ranger la mémoire de ce nœud"
+    },
+    "automatic": "Automatique",
+    "notRunning": "{model} (non démarré)",
+    "cannotUse": "{model} (sans outils)",
+    "kept": "Historique et mémoire",
+    "conversations": "Discussions",
+    "memory": "Mémoire",
+    "noConversations": "Aucune conversation pour l'instant.",
+    "noMemory": "Rien pour l'instant. Dites « retiens que… » dans une conversation.",
+    "keptFor": "Gardées {days} jours.",
+    "memoryUse": "Utilisée dans chaque conversation.",
+    "memoryOff": "La mémoire est désactivée dans Paramètres → Général : ceci n'est pas utilisé.",
+    "remove": "Supprimer : {what}",
+    "removeAll": "Tout supprimer",
+    "removeAllAsk": "Supprimer les {count} conversations ? C'est définitif.",
+    "forget": "Oublier : {what}",
+    "forgetAll": "Tout oublier",
+    "forgetAllAsk": "Oublier les {count} éléments ? C'est définitif.",
+    "remembering": "Retenu : {text}",
+    "forgetting": "A oublié quelque chose qu'on lui avait dit",
+    "always": "Ne plus demander pour cela dans cette conversation",
+    "answers": "{model} répond à partir d'ici",
+    "again": "Réessayer",
+    "goOn": "Continuer"
+  },
+  "chat": {
+    "toEnd": "Aller à la fin"
   },
   "playground": {
     "title": "Terrain d'essai",
@@ -2682,7 +2782,6 @@
       "stop": "Arrêter",
       "clear": "Effacer",
       "attach": "Joindre une image",
-      "keys": "Entrée envoie. Maj+Entrée passe à la ligne.",
       "firstToken": "premier jeton {value}",
       "rate": "{value} jetons par seconde",
       "tokensIn": "{value} jetons en entrée",

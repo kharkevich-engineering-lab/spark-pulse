@@ -16,6 +16,7 @@ import { fetchNodes } from "@/lib/api";
 import { Button, EmptyState, ErrorLine, Field, PageHeader, Select, Skeleton } from "@/ui";
 import CheckVerdict from "@/components/playground/CheckVerdict";
 import { PLAYGROUND_KINDS } from "@/components/playground/kinds";
+import { cn } from "@/lib/utils";
 import { checkModel, fetchPlaygroundRuns, type CheckResult, type PlaygroundRun } from "@/lib/playground";
 
 function runLabel(run: PlaygroundRun, node: string, t: (key: string, vars?: Record<string, string | number>) => string): string {
@@ -79,10 +80,13 @@ export default function PlaygroundPage() {
     }
   };
 
+  // A conversation fills the window and scrolls inside itself; the other kinds
+  // are forms, as long as what they answer.
+  const chatting = Boolean(chosen?.supported) && chosen?.kind === "chat";
   const Panel = chosen?.supported ? PLAYGROUND_KINDS[chosen.kind] : undefined;
 
   return (
-    <div className="space-y-6" data-testid="playground-page">
+    <div className={cn("space-y-4", chatting && "flex flex-col min-[900px]:-mb-10 min-[900px]:h-[calc(100dvh-2.25rem)] max-[899px]:-mb-8 max-[899px]:h-[calc(100dvh-5.75rem)]")} data-testid="playground-page">
       <PageHeader
         title={t("playground.title")}
         description={t("playground.description")}

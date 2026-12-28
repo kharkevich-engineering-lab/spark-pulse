@@ -51,6 +51,8 @@ describe("the dictionaries", () => {
    *  never happened. Proper nouns, initialisms, and the handful of words
    *  French borrowed unchanged. */
   const IDENTICAL_ON_PURPOSE = new Set([
+  "assistant.title",
+  "settingsForm.rows.assistant.name",
     "common.ok",
     // Protocol names, written the same in French.
     "doctorHistory.vias.ssh",
@@ -100,7 +102,6 @@ describe("the dictionaries", () => {
     "runs.image",
     "engines.colImage",
     "serves.image",
-    "monitoring.ram",
     "engines.colActions",
     // "Mods" is the term of art the recipes themselves use, in both languages.
     "eventStream.info",

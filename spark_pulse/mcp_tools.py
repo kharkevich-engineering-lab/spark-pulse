@@ -2128,6 +2128,11 @@ TOOLS: list[Tool] = [
 
 TOOLS_BY_NAME: dict[str, Tool] = {tool.name: tool for tool in TOOLS}
 
+_OWN_ASSISTANT = (
+    "a person's conversations with the app's own assistant and what it keeps in "
+    "mind for them; an MCP client keeps its own"
+)
+
 #: REST routes with no tool, and why. The coverage test fails on a route that
 #: is in neither place.
 EXCLUDED_ROUTES: dict[str, str] = {
@@ -2135,6 +2140,21 @@ EXCLUDED_ROUTES: dict[str, str] = {
         "the picker's line for where a run with no node would go; "
         "plan_deployment carries the same `placement` to a tool"
     ),
+    "GET /api/assistant": (
+        "which running model answers in the app's own assistant; an MCP client "
+        "brings its own model"
+    ),
+    "POST /api/assistant/turn": (
+        "the app's assistant calls these same tools; a tool for it would be a "
+        "model asking a model"
+    ),
+    "GET /api/assistant/conversations": _OWN_ASSISTANT,
+    "DELETE /api/assistant/conversations": _OWN_ASSISTANT,
+    "GET /api/assistant/conversations/{conversation_id}": _OWN_ASSISTANT,
+    "DELETE /api/assistant/conversations/{conversation_id}": _OWN_ASSISTANT,
+    "GET /api/assistant/memory": _OWN_ASSISTANT,
+    "DELETE /api/assistant/memory": _OWN_ASSISTANT,
+    "DELETE /api/assistant/memory/{memory_id}": _OWN_ASSISTANT,
     "GET /api/playground/runs": (
         "the picker's list of ready runs for the page; list_deployments says "
         "the same to a tool, with every run"

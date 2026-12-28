@@ -74,7 +74,7 @@ const DEFAULTS = {
   deploy_ready_timeout_seconds: 900,
   docker_pull_stall_timeout_seconds: 600,
   benchmarking_enabled: false,
-  playground_enabled: false,
+  playground_enabled: false, assistant_enabled: true, assistant_model: "", assistant_approval: "risky", assistant_memory: true,
   docker: {
     privileged: true,
     memory_limit_gb: 110,
@@ -106,7 +106,7 @@ const SETTINGS: Settings = {
   agent_auto_update: true,
   job_retention_days: 7,
   benchmarking_enabled: false,
-  playground_enabled: false,
+  playground_enabled: false, assistant_enabled: true, assistant_model: "", assistant_approval: "risky", assistant_memory: true,
   deploy_ready_timeout_seconds: 900,
   docker_pull_stall_timeout_seconds: 600,
   default_engine: "vllm",

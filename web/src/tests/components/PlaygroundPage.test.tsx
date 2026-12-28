@@ -272,12 +272,12 @@ describe("chat", () => {
     await chat();
     const file = new File(["x"], "cat.png", { type: "image/png" });
     await userEvent.upload(screen.getByTestId("chat-picture"), file);
-    expect(screen.getByRole("button", { name: "cat.png" })).toBeInTheDocument();
+    expect(screen.getByText("cat.png")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Send" }));
     await waitFor(() => expect(api.streamChat).toHaveBeenCalled());
     const content = vi.mocked(api.streamChat).mock.calls[0][1][0].content as { type: string; image_url?: { url: string } }[];
     expect(content[1].image_url?.url).toMatch(/^data:image\/png;base64,/);
-    expect(await screen.findByText("A picture was attached.")).toBeInTheDocument();
+    expect(await screen.findByAltText("A picture was attached.")).toBeInTheDocument();
   });
 });
 

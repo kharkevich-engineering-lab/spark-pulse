@@ -88,7 +88,7 @@ Install it with any of these:
 - the browser install, where the node allows root;
 - a join command made with `--helper` (**Install the helper** in the dialog);
 - on the control node, `spark-pulse install-helper --apply` (add `--sudo-password-stdin` where sudo asks for a password and no terminal is attached);
-- **Install** or **Reinstall** in the **Helper** section of the node's page. It logs in over SSH once, with the sudo password you type, and keeps neither.
+- **Install** or **Reinstall** in the **Helper** section of the node's **Health** tab. It logs in over SSH once, with the sudo password you type, and keeps neither.
 
 Updates follow the agent's: see [Upgrades](upgrades.md#the-helper).
 
@@ -98,7 +98,7 @@ Each node's ConnectX ports are read from its agent. **Configure fabric** plans a
 
 ## When something is wrong
 
-The **Doctor** section of a node's page asks why it is not working. [The doctor](doctor.md) lists its checks and repairs. [Troubleshooting](troubleshooting.md) is organized by what you see.
+The doctor, on the **Health** tab of a node's page, asks why it is not working. [The doctor](doctor.md) lists its checks and repairs. [Troubleshooting](troubleshooting.md) is organized by what you see.
 
 The Nodes page also raises a few findings about the cluster itself:
 

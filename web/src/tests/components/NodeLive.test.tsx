@@ -4,7 +4,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { NodeHistory, NodeProcesses, NodeStatStrip, NodeStorage } from "@/components/nodes/NodeLive";
+import { NodeAgentLine, NodeHistory, NodeProcesses, NodeStatStrip, NodeStorage } from "@/components/nodes/NodeLive";
 import type { ClusterNode, NodeStats, NodeUsage, UsageReading } from "@/lib/types";
 
 const NODE = { id: "n", name: "n", address: "", is_control_plane: true, state: "healthy" } as ClusterNode;
@@ -38,15 +38,29 @@ describe("NodeLive pieces", () => {
     expect(screen.getByText("Memory not reported")).toBeInTheDocument();
     expect(screen.getByText("No GPU reported.")).toBeInTheDocument();
     expect(screen.queryByText("Power")).toBeNull();
-    expect(screen.getByText("No agent")).toBeInTheDocument();
-    expect(screen.getByText("This node reports no memory or disks.")).toBeInTheDocument();
+    expect(screen.getByText("This node reports no disks.")).toBeInTheDocument();
     expect(screen.getByText("Nothing is holding the GPU.")).toBeInTheDocument();
   });
 
-  it("says a node reported no memory when the stats carry none, and does not draw a bar", () => {
+  it("says a node reported no disks, and does not draw a bar", () => {
     render(<NodeStorage stats={stats({ cpu: null, cpu_count: null })} />);
-    expect(screen.getByText("This node reports no memory or disks.")).toBeInTheDocument();
-    expect(screen.queryByText("RAM")).toBeNull();
+    expect(screen.getByText("This node reports no disks.")).toBeInTheDocument();
+  });
+
+  it("draws one bar for a disk seen from several paths", () => {
+    const disk = { mount: "/", total: 100, used: 60, free: 40, usage_percent: 60 };
+    render(<NodeStorage stats={stats({ disk: [disk, { ...disk, mount: "/models" }, { ...disk, mount: "/data", free: 41 }] })} />);
+    expect(screen.getByText("/ · /models")).toBeInTheDocument();
+    expect(screen.getByText("/data")).toBeInTheDocument();
+    expect(screen.queryByText("/models")).toBeNull();
+  });
+
+  it("names the run that holds the GPU, and the agent's state", () => {
+    const held = { gpu_uuid: "g", pid: 7, process_name: "vllm", used_memory: 10, is_tracked: true, deployment: "abc" };
+    const { rerender } = render(<NodeProcesses stats={stats({ processes: [held] as never })} runNames={new Map([["abc", "my-run"]])} onChanged={() => {}} />);
+    expect(screen.getByText("held by my-run")).toBeInTheDocument();
+    rerender(<NodeAgentLine node={NODE} />);
+    expect(screen.getByText("No agent")).toBeInTheDocument();
   });
 
   it("waits, then says the node could not be asked, when the stats do not name it", () => {
@@ -186,11 +200,12 @@ describe("NodeLive pieces", () => {
     blocks: [],
   };
 
-  it("says how much of the free memory is in large blocks", () => {
+  it("says how much of the free memory is in large blocks", async () => {
     render(<NodeStatStrip node={NODE} stats={stats({ memory_shape: SHAPE })} layout={null} loading={false} />);
     const cell = screen.getByTestId("memory-shape-n");
     expect(cell).toHaveTextContent("50%");
-    expect(cell).toHaveTextContent("1.0 GB of 2.0 GB in blocks of 2 MiB or more · largest 32.0 MB");
+    await userEvent.click(within(cell).getByRole("button", { name: "About contiguous memory" }));
+    expect(screen.getByRole("tooltip")).toHaveTextContent("1.0 GB of 2.0 GB in blocks of 2 MiB or more · largest 32.0 MB");
     expect(within(cell).queryByText(/Fragmented/)).toBeNull();
   });
 

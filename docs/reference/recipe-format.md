@@ -6,7 +6,7 @@ description: Every field of a Spark Pulse recipe, version 1 and version 2, with 
 A recipe says what to run: a model, an engine and how to start it. It is a YAML file. Two versions are read, and `recipe_version` says which: absent or `"1"` is version 1, `"2"` is version 2. Both stay valid. Check a file with:
 
 ```bash
-spark-pulse recipes validate my-recipe.yaml          # exit 1 when invalid; --json for tools
+spark-pulse recipes validate my-recipe.yaml  # exit 1 when invalid; --json for tools
 ```
 
 The published schemas are `spark_pulse/schemas/recipe-v1.schema.json` and `recipe-v2.schema.json`, and `recipe.schema.json` accepts either. The Recipes page, `POST /api/custom-files/recipes/validate` and MCP's `validate_recipe` run the same check.

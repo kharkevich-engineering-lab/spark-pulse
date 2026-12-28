@@ -29,8 +29,12 @@ The rest are for the control plane:
 | **Keep history for** | Stopped and failed runs, finished downloads and past scheduled deploys are removed after this. 7 days by default. 0 keeps them forever. |
 | **Benchmarks** | Turns the [Benchmarks](benchmarks.md) page and its API on or off. |
 | **Playground** | Turns the [Playground](playground.md) page and its API on or off. |
+| **Assistant** | Turns the [assistant](assistant.md) and its API on or off. On by default. |
+| **Assistant's model** | The run that answers. Automatic uses the only one that can, or asks you which. |
+| **Ask before a change** | *Risky changes* (the default) lets it tidy and check without asking. *Every change* asks each time. |
+| **Assistant's memory** | Lets it keep facts you tell it for later conversations. On by default. |
 
-The two pages change as soon as they are saved. An environment variable that fixes one locks its switch.
+These apply as soon as they are saved. An environment variable that fixes one locks its switch.
 
 ## Runs
 
