@@ -64,7 +64,7 @@ cd helper && cargo test                     # the helper
 
 `tsc --noEmit` checks nothing here: the root `tsconfig.json` is `files: []` with project references, so use `tsc -b`.
 
-`pytest` forces simulation, `asyncio_mode=auto` and strict run-state transitions. Each test gets its own database. The rules that tests enforce (the simulation switch, agents execute and the control plane coordinates, no shell to nodes, sealed columns, and more) are listed in `CLAUDE.md` at the root of the repository.
+`pytest` forces simulation, `asyncio_mode=auto` and strict run-state transitions. Each test gets its own database. The rules that tests enforce (the simulation switch, agents execute and the control plane coordinates, no shell to nodes, sealed columns, and more) are listed in `AGENTS.md` at the root of the repository.
 
 ### Lint and format
 

@@ -6,7 +6,7 @@ serialises the result exactly once, whichever mode it is in. It used to be two
 implementations: this module, which nothing but its own test called, and a
 near-identical copy of the same canned catalogue living at the bottom of the
 router, which is what simulation actually ran. A mock inside a real router is
-the thing `CLAUDE.md` puts in ``mock/``, and a second copy of the data is how
+the thing `AGENTS.md` puts in ``mock/``, and a second copy of the data is how
 the two drifted — the router's collections carried no ``display_version`` and
 its recipes no ``solo_only``, so a simulated browse showed a page the real one
 never would.
