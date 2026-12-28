@@ -424,9 +424,9 @@ def start_pull(ref: str) -> dict[str, Any]:
         raise ValueError("ref is required")
     repository, tag = split_ref(ref)
 
-    for job in list_pulls():
-        if job.get("ref") == ref and job.get("status") in ("queued", "running"):
-            return job
+    for known in list_pulls():
+        if known.get("ref") == ref and known.get("status") in ("queued", "running"):
+            return known
 
     job_id = uuid.uuid4().hex[:12]
     job: dict[str, Any] = {
