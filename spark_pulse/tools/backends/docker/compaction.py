@@ -26,7 +26,8 @@ Three rules, all of them about not making a launch worse:
 from __future__ import annotations
 
 import logging
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
+from functools import partial
 from typing import Any, Callable
 
 from spark_pulse.agent.errors import SUDO_RULE_MISSING, agent_too_old
@@ -189,21 +190,65 @@ def describe(label: str, result: Any) -> tuple[str, dict[str, Any]]:
     return f"{label}: memory compacted{via}", meta
 
 
+def _in_parallel(
+    work: dict[str, "partial[Any]"], deadline: float
+) -> dict[str, tuple[Any, BaseException | None, bool]]:
+    """Run each job on its own thread and wait at most ``deadline`` for all.
+
+    Returns ``{key: (value, error, late)}``. A job still running at the
+    deadline is ``late`` and is not waited for: its thread ends with the
+    deadline it was given, and the launch goes on without it.
+    """
+    out: dict[str, tuple[Any, BaseException | None, bool]] = {}
+    if not work:
+        return out
+    pool = ThreadPoolExecutor(max_workers=len(work), thread_name_prefix="native-tidy")
+    futures = {pool.submit(job): key for key, job in work.items()}
+    done, pending = wait(futures, timeout=deadline)
+    pool.shutdown(wait=False, cancel_futures=True)
+    for future, key in futures.items():
+        if future in pending:
+            out[key] = (None, None, True)
+            continue
+        try:
+            out[key] = (future.result(), None, False)
+        except Exception as exc:  # noqa: BLE001 - one node's failure is its own
+            out[key] = (None, exc, False)
+    return out
+
+
 def compact_nodes(
     services: Callable[[str], Any],
     plan_obj: state.DeployPlan,
     busy: set[str],
     labels: Callable[[str], str],
+    before: bool = True,
+    beside: bool = False,
+    read_shape: Callable[..., dict[str, Any] | None] | None = None,
 ) -> list[dict[str, Any]]:
-    """Compact every distinct node of the run that nothing else is using.
+    """Compact every distinct node of the run that may be compacted.
 
     ``busy`` is the set of node keys (``placement._node_key``) other runs
-    occupy; ``labels`` names a node for the event. Returns one dict per node
-    (``node`` and a ``status`` of ``compacted``, ``failed`` or ``skipped``) so
-    a caller or a test can read what happened. Publishes an event per node and
-    raises nothing from asking a node.
+    occupy; ``labels`` names a node for the event. ``before`` is
+    ``memory.compact_before_launch``: a node nothing else is on is compacted.
+    ``beside`` is ``memory.compact_beside_runs``: a node another run is on is
+    compacted too, once, but only when its memory read *now* (zone Normal) has
+    practically no unbroken block (``no_unbroken_block``), where an engine may
+    not start at all. A node that is merely fragmented, one whose shape cannot
+    be read, and one tidied automatically within the last half hour (or for
+    this same run already) are left alone. Returns one dict per node (``node``
+    and a ``status`` of ``compacted``, ``failed``, ``late`` or ``skipped``).
+
+    A launch never waits longer than the shape read
+    (:data:`memory_tidy.SHAPE_DEADLINE_SECONDS`) plus the tidy
+    (:data:`memory_tidy.DEADLINE_SECONDS`): a node still at it is an event, and
+    the launch goes on. Publishes an event per node and raises nothing from
+    asking a node.
     """
+    from spark_pulse.tools import memory_tidy
+
     dep_id = plan_obj.deployment_id
+    read = read_shape or memory_tidy.read_shape
     addresses: list[str] = []
     for rank_plan in plan_obj.rank_plans:
         if rank_plan.node not in addresses:
@@ -211,9 +256,48 @@ def compact_nodes(
 
     outcomes: list[dict[str, Any]] = []
     ask: list[str] = []
+    reasons: dict[str, str] = {}
+    triggers: dict[str, dict[str, Any]] = {}
+    occupied = [a for a in addresses if placement._node_key(a) in busy]
     for address in addresses:
-        if placement._node_key(address) in busy:
-            label = labels(address)
+        if address not in occupied and before:
+            ask.append(address)
+
+    if beside and occupied:
+        reads = _in_parallel(
+            {
+                a: partial(read, services(a), memory_tidy.SHAPE_DEADLINE_SECONDS)
+                for a in occupied
+            },
+            memory_tidy.SHAPE_DEADLINE_SECONDS + 1.0,
+        )
+    else:
+        reads = {}
+    for address in occupied:
+        label = labels(address)
+        shape, _, _late = reads.get(address, (None, None, False))
+        if shape and shape.get("no_unbroken_block"):
+            wait_reason = memory_tidy.cool_down_reason(
+                placement._node_key(address), dep_id, label
+            )
+            if wait_reason:
+                state.publish_event(
+                    EventType.DEPLOYMENT_MEMORY_COMPACTED,
+                    dep_id,
+                    f"{label}: memory not tidied beside another run, " f"{wait_reason}",
+                    {"node": label, "compacted": False, "skipped": True},
+                )
+                outcomes.append({"node": address, "status": "skipped"})
+                continue
+            ask.append(address)
+            triggers[address] = shape
+            reasons[address] = (
+                "another run is on this node and its free memory in zone "
+                "Normal has no block of 1 MiB or more, so an engine may not "
+                "start there"
+            )
+            continue
+        if before:
             state.publish_event(
                 EventType.DEPLOYMENT_MEMORY_COMPACTED,
                 dep_id,
@@ -221,21 +305,49 @@ def compact_nodes(
                 {"node": label, "compacted": False, "skipped": True},
             )
             outcomes.append({"node": address, "status": "skipped"})
-        else:
-            ask.append(address)
-
-    def _one(address: str) -> tuple[str, Any, BaseException | None]:
-        try:
-            return address, services(address).compact_memory(True), None
-        except Exception as exc:  # noqa: BLE001 — never fails the deploy
-            return address, None, exc
 
     if not ask:
         return outcomes
-    with ThreadPoolExecutor(max_workers=len(ask)) as pool:
-        answers = list(pool.map(_one, ask))
-    for address, result, exc in answers:
+    for address in ask:
+        if address in reasons:
+            # Counted when asked: a tidy that then fails is still not retried
+            # on the next start without a person asking.
+            memory_tidy.note_tidy(placement._node_key(address), dep_id)
+
+    answers = _in_parallel(
+        {
+            a: partial(
+                services(a).compact_memory, True, timeout=memory_tidy.DEADLINE_SECONDS
+            )
+            for a in ask
+        },
+        memory_tidy.DEADLINE_SECONDS + 1.0,
+    )
+    # The figures an event gives are zone Normal's, the trigger's own basis:
+    # read again where a tidy beside a run was done.
+    afters = _in_parallel(
+        {
+            a: partial(read, services(a), memory_tidy.SHAPE_DEADLINE_SECONDS)
+            for a in reasons
+            if answers[a][1] is None and not answers[a][2]
+        },
+        memory_tidy.SHAPE_DEADLINE_SECONDS + 1.0,
+    )
+    for address in ask:
         label = labels(address)
+        result, exc, late = answers[address]
+        why = reasons.get(address)
+        if late:
+            state.publish_event(
+                EventType.DEPLOYMENT_MEMORY_COMPACTED,
+                dep_id,
+                f"{label}: memory tidy had not finished in "
+                f"{memory_tidy.DEADLINE_SECONDS:g} s; the launch goes on and "
+                "the write may still happen",
+                {"node": label, "compacted": False, "late": True},
+            )
+            outcomes.append({"node": address, "status": "late"})
+            continue
         if exc is not None:
             logger.warning("could not compact memory on %s: %s", label, exc)
             reason = _failure_reason(exc)
@@ -248,6 +360,25 @@ def compact_nodes(
             outcomes.append({"node": address, "status": "failed"})
             continue
         message, meta = describe(label, result)
+        if why:
+            trigger = triggers[address]
+            now = afters.get(address, (None, None, False))[0]
+            figures = ""
+            if now and trigger.get("unbroken_bytes") is not None:
+                figures = (
+                    f" (zone Normal, blocks of 1 MiB or more: "
+                    f"{_gib(trigger['unbroken_bytes'])} to "
+                    f"{_gib(now.get('unbroken_bytes') or 0)})"
+                )
+            message = f"{message}; tidied beside another run because {why}{figures}"
+            meta = {
+                **meta,
+                "beside_runs": True,
+                "reason": "no_unbroken_block",
+                "basis": "zone_normal",
+                "before_unbroken_bytes": trigger.get("unbroken_bytes"),
+                "after_unbroken_bytes": (now or {}).get("unbroken_bytes"),
+            }
         state.publish_event(
             EventType.DEPLOYMENT_MEMORY_COMPACTED, dep_id, message, meta
         )
@@ -266,6 +397,8 @@ def run(services: Callable[[str], Any], plan_obj: state.DeployPlan) -> None:
     Wrapped whole so that nothing it does — reading the records, naming a node
     — can fail a launch.
     """
+    from spark_pulse.config import config
+
     try:
         busy = placement.occupied_by_others(plan_obj.deployment_id)
         names, control = placement._node_labels()
@@ -273,6 +406,13 @@ def run(services: Callable[[str], Any], plan_obj: state.DeployPlan) -> None:
         def label(address: str) -> str:
             return names.get(address) or address or control
 
-        compact_nodes(services, plan_obj, busy, label)
+        compact_nodes(
+            services,
+            plan_obj,
+            busy,
+            label,
+            before=config.memory_compact_before_launch,
+            beside=config.memory_compact_beside_runs,
+        )
     except Exception:  # noqa: BLE001
         logger.exception("memory compaction before %s failed", plan_obj.deployment_id)

@@ -381,7 +381,7 @@ def reset_simulated_node_registry():
     mock_node_service.reset()
 
 
-RUN_THREAD_PREFIXES = ("native-deploy-", "native-ready-", "native-ask-")
+RUN_THREAD_PREFIXES = ("native-deploy-", "native-ready-", "native-ask-", "native-tidy")
 
 
 def _run_threads():

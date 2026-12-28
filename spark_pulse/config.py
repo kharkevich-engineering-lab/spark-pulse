@@ -952,6 +952,11 @@ class _Config:
         return bool(self._data.get("memory", {}).get("compact_before_launch", False))
 
     @property
+    def memory_compact_beside_runs(self) -> bool:
+        """Tidy a node another run is on when its memory has no unbroken block."""
+        return bool(self._data.get("memory", {}).get("compact_beside_runs", False))
+
+    @property
     def memory_check_before_launch(self) -> bool:
         """Re-check each node's free memory after the pull, before the engine."""
         return bool(self._data.get("memory", {}).get("check_before_launch", True))

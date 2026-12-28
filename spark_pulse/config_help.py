@@ -107,6 +107,7 @@ HELP = {
     "docker.cap_add": "Linux capabilities added to the container, in place of the engine's own profile.",
     "docker.ulimits": "Ulimits of the container, in place of the engine's own profile.",
     # Memory
+    "memory.compact_beside_runs": "Before a run's first rank starts, tidy a node another run is on when its memory has no unbroken block; the running model may pause.",
     "memory.compact_before_launch": "Drop the page cache and compact memory on each node of a run just before its first rank starts. Skips a node another run is on. Never fails the run.",
     "memory.check_before_launch": "After the pull, ask each node again whether the memory the run claims is free; if not, drop the page cache and wait before failing with the numbers and the holders.",
     "memory.launch_wait_seconds": "How long that check waits, 0 to 3600.",

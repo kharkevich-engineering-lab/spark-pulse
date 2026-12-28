@@ -2386,6 +2386,10 @@
         "name": "Longest wait for memory",
         "help": "How long a start waits for memory before it fails. 0 checks once."
       },
+      "compact_beside": {
+        "name": "Tidy a busy node whose memory has no unbroken block",
+        "help": "Before a run's first rank starts, tidies a node another run is on when its memory has no unbroken block; the running model may pause."
+      },
       "compact": {
         "name": "Compact memory before a start",
         "help": "Drops caches and compacts memory on each idle node first. The helper does it when it is installed on the node; otherwise it needs the agent's sudo rule."
@@ -2742,5 +2746,23 @@
     },
     "runLabelNoNode": "{model} ({kind})",
     "fileUnreadable": "That file could not be read."
+  },
+  "tidy": {
+    "button": "Tidy memory",
+    "go": "Tidy now",
+    "cancel": "Cancel",
+    "confirm": "This drops cached files on {node}, so builds and model loads there read from disk again for a while, and the running model ({runs}) may pause briefly.",
+    "confirmUnknown": "This drops cached files on {node}, so builds and model loads there read from disk again for a while, and a running model may pause briefly. The runs there could not be read.",
+    "done": "Tidied: {before} to {after} ({basis})",
+    "doneNoShape": "Tidied.",
+    "notConfirmed": "Not confirmed: it may have happened",
+    "failed": "Not tidied: {detail}",
+    "fallback": "Run this on the node instead:",
+    "viaHelper": "the helper",
+    "viaSudo": "the sudo rule",
+    "viaUnknown": "the node's agent",
+    "detail": "Through {via}, in {seconds} s",
+    "basisZone": "zone Normal",
+    "basisAll": "all zones"
   }
 }

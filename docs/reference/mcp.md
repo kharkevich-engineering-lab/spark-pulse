@@ -242,6 +242,7 @@ Generated from `spark_pulse/mcp_tools.py` by `scripts/generate-reference.py`. *K
 | `set_gpu_wired_limit` | write | `POST /api/nodes/{node_id}/gpu-wired-limit` | How much of a Mac's memory its GPU may keep, in MB; 0 lets macOS choose. |
 | `get_gpu_clock_limit` | read | `GET /api/nodes/{node_id}/gpu-clock-limit` | The graphics clock limit this app set on a node (0 for none), the GPU's own maximum, whether it is kept across a reboot (persisted) and whether it has been applied since the node last started (active). |
 | `set_gpu_clock_limit` | write | `POST /api/nodes/{node_id}/gpu-clock-limit` | Keep a GB10's graphics clock at or below a limit in MHz (1400 up to the GPU's maximum; 2200 is the suggested value), or 0 to take away any limit and reset the clocks. |
+| `tidy_node_memory` | write | `POST /api/nodes/{node_id}/memory/tidy` | Drop the page cache and compact free memory on one node, so an engine can get a block of memory the GPU driver can use. |
 | `list_trial_runs` | read | `GET /api/trials/runs` | The chat runs serving on a node, which a before-and-after measurement can use, and how many minutes it takes |
 | `list_setting_trials` | read | `GET /api/trials` | Measurements of a node setting, newest first, of one node when node_id is given |
 | `get_setting_trial` | read | `GET /api/trials/{trial_id}` | Its legs, which are benchmarks (compare them on the compare page), the verdict in speed, temperature and power (or that none is measurable), and whether the setting was put back |

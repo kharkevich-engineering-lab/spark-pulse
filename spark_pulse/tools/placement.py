@@ -101,6 +101,22 @@ def occupied_by_others(exclude: str = "") -> set[str]:
     return held
 
 
+def runs_on(address: Any, exclude: str = "") -> list[str]:
+    """The names of the runs a node is occupied by, other than ``exclude``.
+
+    The same rule as :func:`occupied_by_others`, by name: what a confirmation
+    before a stall of the node says is there.
+    """
+    key = _node_key(address)
+    names: list[str] = []
+    for record in _load_records():
+        if exclude and record.get("id") == exclude:
+            continue
+        if key in (_occupied_nodes(record) or set()):
+            names.append(str(record.get("name") or record.get("id") or ""))
+    return names
+
+
 def _ports_in_use(exclude: str = "") -> dict[str, dict[int, str]]:
     """Ports live deployments hold, per node — API, rendezvous *and* RPC.
 

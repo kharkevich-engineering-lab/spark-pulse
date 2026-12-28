@@ -20,9 +20,10 @@
 
 import { AlertTriangle, CheckCircle2, Info, XCircle } from "lucide-react";
 import { useI18n, type Translator } from "@/lib/i18n";
-import type { PreflightCheck, PreflightReport, PreflightVerdict } from "@/lib/types";
+import type { ClusterNode, MemoryTidy, PreflightCheck, PreflightReport, PreflightVerdict } from "@/lib/types";
 import { formatSize } from "@/lib/utils";
 import { Button } from "@/ui";
+import TidyMemory, { TidyResult } from "@/components/TidyMemory";
 
 /** How each verdict reads, and the tone it is shown in.
  *
@@ -142,10 +143,22 @@ const STATUS_TONE = {
 export default function PreflightPanel({
   report,
   onUseFraction,
+  nodes,
+  onTidied,
+  tidyResults,
+  onTidyResult,
 }: {
   report: PreflightReport;
+  /** The nodes the report names, to offer Tidy memory beside the memory-shape warning. */
+  nodes?: ClusterNode[];
+  /** Asks the pre-flight again once a node's memory was tidied. */
+  onTidied?: () => void;
   /** Puts a fraction in the deploy dialog's GPU memory field. */
   onUseFraction?: (fraction: string) => void;
+  /** What each node's tidy answered (by node id), kept by the parent so the
+   *  line survives the pre-flight being asked again. */
+  tidyResults?: Record<string, MemoryTidy>;
+  onTidyResult?: (answer: MemoryTidy) => void;
 }) {
   const i18n = useI18n();
   const { t, plural } = i18n;
@@ -181,6 +194,13 @@ export default function PreflightPanel({
           {memory}
         </p>
       )}
+
+      {Object.values(tidyResults ?? {}).map((answer) => (
+        <div key={answer.node_id} className="flex flex-wrap gap-x-2" data-testid="preflight-tidy-result">
+          <span className="font-mono text-[12.5px] text-muted">{answer.node}</span>
+          <TidyResult answer={answer} />
+        </div>
+      ))}
 
       {fits.map((fit) => (
         <p
@@ -236,6 +256,9 @@ export default function PreflightPanel({
                       <span>{check.remedy}</span>
                     </p>
                   )}
+                  {check.id === "memory_shape" && check.status === "warn" && (
+                    <TidyNode nodes={nodes} id={check.node_id} onTidied={onTidied} onResult={onTidyResult} />
+                  )}
                 </div>
               </li>
             );
@@ -244,4 +267,19 @@ export default function PreflightPanel({
       )}
     </div>
   );
+}
+
+function TidyNode({
+  nodes,
+  id,
+  onTidied,
+  onResult,
+}: {
+  nodes?: ClusterNode[];
+  id: string;
+  onTidied?: () => void;
+  onResult?: (answer: MemoryTidy) => void;
+}) {
+  const node = nodes?.find((n) => n.id === id);
+  return node ? <TidyMemory node={node} onTidied={onTidied} onResult={onResult} showResult={false} /> : null;
 }

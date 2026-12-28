@@ -74,13 +74,23 @@ Under the clock-limit card, **Measure 2,200 MHz against now** benchmarks a chat 
 
 Free memory has a shape as well as a size. On unified memory, the GPU maps weights with large pages, and a large page needs a physically contiguous block. **Contiguous free** on a node's page is how much of the free memory is in blocks of 2 MiB or more, and the largest block. A card with memory of its own shows nothing there.
 
-The pre-flight's **Memory shape** line warns, and never blocks, when less than half of at least 1 GiB of free memory is in such blocks. It also reads the kernel's zone `Normal` on its own, where the GPU driver's allocations come from, so large blocks in another zone cannot hide it: when practically none of at least 1 GiB free there is in blocks of 1 MiB or more, it says the engine may not start at all (the driver fails with `CUDA_ERROR_OUT_OF_MEMORY` while building its context, though memory is free). That threshold is not measured beyond two failures, so it warns and does not block. The kernel's page cache is not counted as free here, so the figure is usually far below what `free` reports. With no engine on the node, dropping the cache and compacting memory moves it:
+The pre-flight's **Memory shape** line warns, and never blocks, when less than half of at least 1 GiB of free memory is in such blocks. It also reads the kernel's zone `Normal` on its own, where the GPU driver's allocations come from, so large blocks in another zone cannot hide it: when practically none of at least 1 GiB free there is in blocks of 1 MiB or more, it says the engine may not start at all (the driver fails with `CUDA_ERROR_OUT_OF_MEMORY` while building its context, though memory is free). That threshold is not measured beyond two failures, so it warns and does not block. The kernel's page cache is not counted as free here, so the figure is usually far below what `free` reports. Dropping the cache and compacting memory moves it.
+
+**Tidy memory**, beside Contiguous free on the node's page and beside the pre-flight's Memory shape warning in the deploy form, does that now. It answers what was done, through which path (the helper, else the sudo rule the agent installer adds), and the unbroken memory before and after, in seconds. The pre-flight then runs again. One tidy runs per node at a time, it has a 35 second limit, and it leaves an event on the node. When the node did not answer in time, or the helper took the request and did not answer, the result says **Not confirmed**, which is not the same as failed: the write may have happened. The node then stays locked for two minutes, and a new request says so. The figures are zone Normal, where the GPU driver allocates and where the warning is judged. A Mac has no page cache to drop, so it is not offered there. Only when the node has neither the helper nor the sudo rule does the page show the command to type on the node instead:
 
 ```bash
 sudo sh -c 'sync; echo 3 > /proc/sys/vm/drop_caches; echo 1 > /proc/sys/vm/compact_memory'
 ```
 
-**Settings → Runs → Compact memory before a start** does this for you before each run, on nodes with no other run, and never fails a deploy: a node it cannot reach leaves an event and the run goes on. It is off by default. It works through the helper where installed, and through a narrow sudo rule the agent installer adds otherwise.
+![Tidy memory beside Contiguous free, after one press: the path and the unbroken memory before and after (simulated node)](../assets/screenshots/tidy-memory.png)
+
+*One press on Tidy memory. The figures are simulated: this is the simulation backend, not a real GB10.*
+
+With a run on the node, Tidy memory asks first. Dropping cached files means builds and model loads on the node read from disk again for a while, and the running model may pause briefly. How a serving model takes it under load is not measured. A tidy does not last: a build on the node used up the gain within a minute, so tidy directly before a start, not ahead of it.
+
+**Settings → Runs → Compact memory before a start** tidies each node of a run before the first rank starts, on nodes with no other run, and never fails a deploy: a node it cannot reach leaves an event and the run goes on. It is off by default.
+
+**Tidy a busy node whose memory has no unbroken block** is off by default, because the effect of a tidy on an engine serving under load is not measured: the running model may pause. When it is on, a node another run is on is skipped by the setting above, except when its memory, read at that moment, has practically no block of 1 MiB or more (the case where the engine may not start at all). Then it is tidied once, directly before the first rank starts, and the event says why. A node that is merely fragmented, with a run on it, is never tidied, and an occupied node is tidied automatically at most once in 30 minutes, and not again for a restart of the same run. A start never waits more than about 40 seconds for any of this: a node still at it leaves an event and the run goes on. Nothing tidies on a schedule or in the background; restarting the control plane forgets the 30 minutes.
 
 ### Pressure
 

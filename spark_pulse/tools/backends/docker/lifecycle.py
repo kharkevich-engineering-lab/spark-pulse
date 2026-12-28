@@ -1735,7 +1735,9 @@ def start(
         # Every container exists and holds almost nothing; the engine is what
         # will map memory. This is the last moment compaction can help it, and
         # it never fails the launch (see compaction's own rules).
-        if config.memory_compact_before_launch and not plan_obj.artifact:
+        if (
+            config.memory_compact_before_launch or config.memory_compact_beside_runs
+        ) and not plan_obj.artifact:
             compaction.run(services, plan_obj)
 
         for rank_plan in plan_obj.start_order():

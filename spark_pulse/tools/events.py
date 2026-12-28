@@ -44,6 +44,8 @@ class EventType(str, Enum):
     DEPLOYMENT_SERVING = "deployment_serving"
     DEPLOYMENT_READY = "deployment_ready"
     DEPLOYMENT_MEMORY_COMPACTED = "deployment_memory_compacted"
+    #: Somebody tidied a node's memory by hand (``resource_type: node``).
+    NODE_MEMORY_TIDIED = "node_memory_tidied"
     #: The launch gate found less free memory than the run needs and is
     #: waiting (or dropped the caches) before starting the engine.
     DEPLOYMENT_MEMORY_WAIT = "deployment_memory_wait"

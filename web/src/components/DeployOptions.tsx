@@ -15,6 +15,7 @@ import { fetchEngines, fetchModels, fetchNodes, fetchPlacement, planDeployment, 
 import { KubernetesPreview } from "@/components/KubernetesPreview";
 import type {
   ClusterNode,
+  MemoryTidy,
   DeployPlan,
   DeployPlanRequest,
   EngineSummary,
@@ -548,6 +549,8 @@ export default function DeployOptions({
   const [plan, setPlan] = useState<DeployPlan | null>(null);
   const [planBody, setPlanBody] = useState<DeployPlanRequest | null>(null);
   const [preflight, setPreflight] = useState<PreflightReport | null>(null);
+  // What a tidy answered, by node: held here so it outlives the pre-flight being asked again.
+  const [tidied, setTidied] = useState<Record<string, MemoryTidy>>({});
   const [planning, setPlanning] = useState(false);
   const [planError, setPlanError] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
@@ -562,6 +565,7 @@ export default function DeployOptions({
     setPlan(null);
     setPlanBody(null);
     setPreflight(null);
+    setTidied({});
     setPlanError(null);
     setPlanning(false);
   }, [optionsKey]);
@@ -1315,7 +1319,14 @@ export default function DeployOptions({
                 </p>
               ))}
 
-              {preflight && <PreflightPanel report={preflight} onUseFraction={editFraction} />}
+              {preflight && <PreflightPanel
+                  report={preflight}
+                  onUseFraction={editFraction}
+                  nodes={allNodes}
+                  onTidied={() => void preview()}
+                  tidyResults={tidied}
+                  onTidyResult={(a) => setTidied((all) => ({ ...all, [a.node_id]: a }))}
+                />}
 
               <div>
                 <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-muted mb-1">

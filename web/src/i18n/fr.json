@@ -2386,6 +2386,10 @@
         "name": "Attente maximale de mémoire",
         "help": "Combien de temps un démarrage attend de la mémoire avant d'échouer. 0 vérifie une seule fois."
       },
+      "compact_beside": {
+        "name": "Ranger un nœud occupé dont la mémoire n'a aucun bloc entier",
+        "help": "Avant le premier rang d'une exécution, range un nœud occupé dont la mémoire n'a aucun bloc entier ; le modèle en cours peut s'interrompre."
+      },
       "compact": {
         "name": "Compacter la mémoire avant un démarrage",
         "help": "Vide les caches et compacte la mémoire de chaque nœud inactif d'abord. Le helper s'en charge quand il est installé sur le nœud ; sinon il faut la règle sudo de l'agent."
@@ -2742,5 +2746,23 @@
     },
     "runLabelNoNode": "{model} ({kind})",
     "fileUnreadable": "Ce fichier n'a pas pu être lu."
+  },
+  "tidy": {
+    "button": "Ranger la mémoire",
+    "go": "Ranger maintenant",
+    "cancel": "Annuler",
+    "confirm": "Cela vide les fichiers en cache sur {node} : les compilations et chargements de modèles y relisent le disque pendant un moment, et le modèle en cours ({runs}) peut s'interrompre brièvement.",
+    "confirmUnknown": "Cela vide les fichiers en cache sur {node} : les compilations et chargements de modèles y relisent le disque pendant un moment, et un modèle en cours peut s'interrompre brièvement. Les exécutions du nœud n'ont pas pu être lues.",
+    "done": "Rangée : {before} à {after} ({basis})",
+    "doneNoShape": "Mémoire rangée.",
+    "notConfirmed": "Non confirmé : peut-être fait",
+    "failed": "Mémoire non rangée : {detail}",
+    "fallback": "Lancez plutôt ceci sur le nœud :",
+    "viaHelper": "l'assistant",
+    "viaSudo": "la règle sudo",
+    "viaUnknown": "l'agent du nœud",
+    "detail": "Via {via}, en {seconds} s",
+    "basisZone": "zone Normal du noyau",
+    "basisAll": "toutes les zones"
   }
 }

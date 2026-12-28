@@ -160,6 +160,7 @@ _ALLOWED_DOCTOR_KEYS = frozenset({"sweep_interval_seconds"})
 _ALLOWED_MEMORY_KEYS = frozenset(
     {
         "compact_before_launch",
+        "compact_beside_runs",
         "check_before_launch",
         "launch_wait_seconds",
         "lazy_nccl_communicators",
@@ -441,6 +442,7 @@ def _editable(src: Any) -> dict:
         },
         "memory": {
             "compact_before_launch": src.memory_compact_before_launch,
+            "compact_beside_runs": src.memory_compact_beside_runs,
             "check_before_launch": src.memory_check_before_launch,
             "launch_wait_seconds": src.memory_launch_wait_seconds,
             "lazy_nccl_communicators": src.memory_lazy_nccl_communicators,

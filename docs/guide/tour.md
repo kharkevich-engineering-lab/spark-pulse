@@ -59,7 +59,7 @@ One row per benchmark, said in words, with how it moved from the previous one. A
 
 ![One node's page](../assets/screenshots/fleet-monitoring.png)
 
-A node's name opens its page (`/cluster/:id`), read top to bottom: a stat strip (memory by run, GPU use, temperature, power, **Contiguous free**), **Findings** from the health sweep, **History** charts, **Pressure**, **GPU processes**, the doctor, fabric ports and traffic, internet access, the **Schedulable** switch, host memory and disk, the **GPU** section, the helper's units and the host's **Events**. [Monitoring](monitoring.md) says how to read each, and [the doctor](doctor.md) how to repair.
+A node's name opens its page (`/cluster/:id`), read top to bottom: a stat strip (memory by run, GPU use, temperature, power, **Contiguous free**, with **Tidy memory**), **Findings** from the health sweep, **History** charts, **Pressure**, **GPU processes**, the doctor, fabric ports and traffic, internet access, the **Schedulable** switch, host memory and disk, the **GPU** section, the helper's units and the host's **Events**. [Monitoring](monitoring.md) says how to read each, and [the doctor](doctor.md) how to repair.
 
 ## Library
 

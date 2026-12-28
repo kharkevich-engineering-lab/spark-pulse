@@ -551,9 +551,16 @@ class AgentNodeService:
         """Empty the engine caches on the node."""
         return self._run(self.ops.clean_cache(paths, include_hub))
 
-    def compact_memory(self, drop_caches: bool = True, compact: bool = True) -> Any:
+    def compact_memory(
+        self,
+        drop_caches: bool = True,
+        compact: bool = True,
+        timeout: float | None = None,
+    ) -> Any:
         """Drop caches and (unless ``compact`` is false) compact free memory."""
-        return self._run(self.ops.compact_memory(drop_caches, compact))
+        return self._run(
+            self.ops.compact_memory(drop_caches, compact, timeout), timeout=timeout
+        )
 
     def set_memory_guard(self, mode: str, loading: list[str] | None = None) -> Any:
         """Set the node's memory guard to ``off``, ``warn`` or ``stop``, and

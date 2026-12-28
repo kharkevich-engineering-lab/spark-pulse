@@ -1886,7 +1886,7 @@ def test_the_spark_as_read_passes_and_says_how_much_is_contiguous():
     assert "cache the kernel can drop" in check["observed"]
 
 
-def test_shredded_free_memory_warns_with_the_compaction_line():
+def test_shredded_free_memory_warns_with_the_tidy_line():
     report = run(
         probes={
             CONTROL.id: Probe(
@@ -1898,8 +1898,8 @@ def test_shredded_free_memory_warns_with_the_compaction_line():
     )
     check = check_of(report, preflight.CHECK_MEMORY_SHAPE)
     assert check["status"] == STATUS_WARN
-    assert "compact_memory" in check["remedy"]
-    assert "no engine running" in check["remedy"]
+    assert "Tidy memory" in check["remedy"]
+    assert "/memory/tidy" in check["remedy"]
     # Advice, not a delay: the deploy is still ready.
     assert report["verdict"] == VERDICT_READY
 

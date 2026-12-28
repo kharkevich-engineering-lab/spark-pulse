@@ -808,7 +808,10 @@ class NodeOperations:
     # ── Memory ───────────────────────────────────────────────────────────
 
     async def compact_memory(
-        self, drop_caches: bool = True, compact: bool = True
+        self,
+        drop_caches: bool = True,
+        compact: bool = True,
+        timeout: float | None = None,
     ) -> pb.MemoryCompaction:
         """Drop the page cache and compact free memory on this node.
 
@@ -842,7 +845,7 @@ class NodeOperations:
                 drop_caches=bool(drop_caches), skip_compaction=not compact
             )
         )
-        return await self._call(command, "memory_compaction")
+        return await self._call(command, "memory_compaction", timeout=timeout)
 
     async def set_memory_guard(
         self, mode: str, loading: list[str] | None = None
