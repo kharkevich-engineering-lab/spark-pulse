@@ -65,6 +65,7 @@
   "downloads": [],
   "engine": "sglang",
   "extra_args": [],
+  "footprint_key": "2e73851a3a1d77818eb8353b3db214d0c5f48be6e498baa9d77df05e21cae398",
   "generation": 1,
   "gpu_memory_utilization": 0.9,
   "image_present": true,

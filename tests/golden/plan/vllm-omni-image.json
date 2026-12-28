@@ -57,6 +57,7 @@
   "downloads": [],
   "engine": "vllm-omni",
   "extra_args": [],
+  "footprint_key": "d3cff1f22ebc93796c029286a110a3e2ea4c0cfda5561ca0bf2f6cf64a5653cf",
   "generation": 1,
   "gpu_memory_utilization": null,
   "image_present": false,

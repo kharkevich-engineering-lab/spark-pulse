@@ -388,6 +388,7 @@ def _deploy(entry: dict[str, Any]) -> None:
             extra_args=request.get("extra_args") or [],
             allow_missing_model=False,
             skip_memory_fit=bool(request.get("skip_memory_fit", False)),
+            placement=request.get("placement"),
         )
     except NotLeader:
         # Not a failure of the deploy: this process stopped leading, and a

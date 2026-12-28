@@ -170,6 +170,26 @@ def fresh_rate_limits():
 
 
 @pytest.fixture(autouse=True)
+def fresh_adopted_footprints():
+    """Measurements adopted for a footprint key live in the process; each test
+    starts with none."""
+    from spark_pulse.tools import footprints
+
+    footprints._adopted.clear()
+    yield
+    footprints._adopted.clear()
+
+
+@pytest.fixture(autouse=True)
+def fresh_placements():
+    """No shared placement preview or claim outlives the test that made it."""
+    import importlib
+
+    importlib.import_module("spark_pulse.tools.deploy_dispatch").forget_placements()
+    yield
+
+
+@pytest.fixture(autouse=True)
 def fresh_oidc_discovery():
     """No provider's discovery document outlives the test that fetched it.
 
@@ -322,11 +342,17 @@ def reset_simulated_registry():
     seeded would still be there for the next, and "the node already has it"
     would pass for the wrong reason.
     """
+    from spark_pulse.mock import docker as mock_docker
     from spark_pulse.mock import registry as mock_registry
 
+    # The simulated Docker daemon of this machine is process-wide too: a run
+    # one test started (the contract test starts one) is a container a later
+    # test's listing would adopt, and a standby cannot write that record.
     mock_registry.reset()
+    mock_docker.reset_mock()
     yield
     mock_registry.reset()
+    mock_docker.reset_mock()
 
 
 @pytest.fixture(autouse=True)
@@ -340,12 +366,65 @@ def reset_simulated_node_registry():
     """
     from spark_pulse.mock import discovery as mock_discovery
     from spark_pulse.mock import node_registry as mock_node_registry
+    from spark_pulse.mock import node_service as mock_node_service
 
+    # The simulated peers and the containers on them go with the registry: an
+    # unnamed run is placed on the node with room, which is no longer always
+    # the control node, so a run one test started would otherwise be adopted
+    # from a peer by a later one.
     mock_node_registry.reset()
     mock_discovery.reset_mock_discovery()
+    mock_node_service.reset()
     yield
     mock_node_registry.reset()
     mock_discovery.reset_mock_discovery()
+    mock_node_service.reset()
+
+
+RUN_THREAD_PREFIXES = ("native-deploy-", "native-ready-", "native-ask-")
+
+
+def _run_threads():
+    import threading
+
+    return [
+        t
+        for t in threading.enumerate()
+        if t.name.startswith(RUN_THREAD_PREFIXES) and t.is_alive()
+    ]
+
+
+@pytest.fixture(autouse=True)
+def end_the_runs_a_test_left_going(
+    isolate_the_database, reset_simulated_registry, reset_simulated_node_registry
+):
+    """End what a test left running before the state it ran in is reset.
+
+    A run placed on the simulated peer pulls its image on a thread of its own.
+    Left alone it would create its container, or publish events, in the next
+    test's fresh state. It depends on the fixtures that reset that state, so it
+    is torn down before them. A test that started no run pays one thread scan.
+    """
+    yield
+    if not _run_threads():
+        return
+    import time
+
+    from fastapi.testclient import TestClient
+
+    from spark_pulse.app import create_app
+
+    try:
+        client = TestClient(create_app())
+        for run in client.get("/api/deployments").json():
+            client.delete(f"/api/deployments/{run['id']}")
+    except Exception:  # noqa: BLE001 - the join below names what stayed
+        pass
+    deadline = time.monotonic() + 20
+    for thread in _run_threads():
+        thread.join(timeout=max(0.1, deadline - time.monotonic()))
+    left = [t.name for t in _run_threads()]
+    assert not left, f"the test left run threads going: {left}"
 
 
 @pytest.fixture(autouse=True)

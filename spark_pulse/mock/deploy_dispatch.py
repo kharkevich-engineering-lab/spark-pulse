@@ -14,6 +14,10 @@ from spark_pulse.tools.deploy_dispatch import (
     get_logs as get_logs,
     guard_stopped as guard_stopped,
     list_deployments as list_deployments,
+    normalize_nodes as normalize_nodes,
     plan_deployment as plan_deployment,
+    claimed as claimed,
+    forget_placements as forget_placements,
+    resolve_placement as resolve_placement,
     stop_deployment as stop_deployment,
 )

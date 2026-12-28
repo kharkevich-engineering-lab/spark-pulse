@@ -45,6 +45,12 @@ test("a run that does not fit beside another is blocked, and the fit is offered"
   await page.getByRole("button", { name: new RegExp(escapeRegExp(RECIPE_NAME)) }).first().click();
   await expect(page.getByRole("heading", { name: RECIPE_NAME, exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Deploy options" }).click();
+  // Beside the holder: automatic would go to the node with room, so pick this one.
+  await page
+    .getByTestId("deploy-node-row")
+    .filter({ hasText: "control node" })
+    .getByRole("checkbox")
+    .check();
 
   const field = page.getByLabel("GPU memory");
   await field.fill("0.5");

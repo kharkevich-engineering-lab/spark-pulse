@@ -4,10 +4,12 @@ The memory budget (:mod:`memory_budget`) works from what a run *claims* — its
 fraction of the node — and an estimate (:mod:`vram`) for the engine that
 claims none. Both are guesses about the future. A run that has been up is a
 measurement: what its containers held on the node, at their largest. This
-module keeps that measurement, keyed by the run's ``intent_hash`` — what the
-run *is*, whatever it was called (:mod:`intent`) — so a second deploy of the
-same thing is planned against what the first one held rather than against
-arithmetic.
+module keeps that measurement, keyed by the run's footprint key — what the
+run *is* for its memory, whatever it was called, wherever it was planned and
+whether a default was written out (:meth:`intent.RunIntent.footprint_key`) —
+so a second deploy of the same thing is planned against what the first one
+held rather than against arithmetic. Rows recorded under the older
+``intent_hash`` are found second.
 
 **The key is the intent and the node's size, not the node.** A fraction is a
 fraction of the node's total, and an engine with a fixed footprint holds the
@@ -126,23 +128,92 @@ def observe(
         return int(row.peak_bytes)
 
 
-def lookup(intent_hash: str | None, total_bytes: int | None) -> int | None:
-    """The peak a run of ``intent_hash`` was seen holding on a node this size."""
+#: Measurements found under an old ``intent_hash`` and adopted for their key,
+#: held in this process so every later question finds them by the key even
+#: when the write below was refused (a standby) or failed.
+_adopted: dict[tuple[str, int], int] = {}
+_adopted_lock = threading.Lock()
+
+
+def _peak(db: Any, filed: str, node_gib: int) -> int | None:
+    row = db.execute(
+        select(FootprintRow.peak_bytes).where(
+            FootprintRow.intent_hash == filed,
+            FootprintRow.node_gib == node_gib,
+        )
+    ).first()
+    return int(row[0]) if row and row[0] else None
+
+
+def lookup(
+    key: str | None, total_bytes: int | None, legacy: str | None = None
+) -> int | None:
+    """The peak a run was seen holding on a node this size.
+
+    ``key`` is the run's footprint key (:meth:`RunIntent.footprint_key`), the
+    same for the same run wherever it is planned. ``legacy`` is its
+    ``intent_hash``, under which every measurement recorded before the key
+    existed is filed, and which still differs by the nodes asked for: a
+    measurement found there is *adopted* for the key, so the next question,
+    from any candidate, finds it by the key. The larger of what is filed and
+    what was adopted wins. A lookup never fails and never writes from a standby.
+    """
     node_gib = size_key(total_bytes)
-    if not intent_hash or node_gib is None:
+    if node_gib is None:
         return None
+    found: int | None = None
+    if key:
+        with _adopted_lock:
+            found = _adopted.get((key, node_gib))
+        try:
+            with session_scope() as db:
+                filed = _peak(db, key, node_gib)
+        except Exception:  # noqa: BLE001 — a lookup is advice; the budget goes on
+            logger.debug("footprint lookup for %s failed", key, exc_info=True)
+            filed = None
+        if filed and (found is None or filed > found):
+            found = filed
+    if legacy and legacy != key:
+        try:
+            with session_scope() as db:
+                old = _peak(db, legacy, node_gib)
+        except Exception:  # noqa: BLE001
+            logger.debug("footprint lookup for %s failed", legacy, exc_info=True)
+            old = None
+        if old and (found is None or old > found):
+            found = old
+            if key:
+                _adopt(key, node_gib, old, legacy)
+    return found
+
+
+def _adopt(key: str, node_gib: int, peak: int, source: str) -> None:
+    """File what was found under the old hash under the key too (the larger of
+    the two stays), and remember it here whatever becomes of the write."""
+    with _adopted_lock:
+        if _adopted.get((key, node_gib), 0) < peak:
+            _adopted[(key, node_gib)] = peak
+    if not leadership.is_leader():
+        return
     try:
         with session_scope() as db:
-            row = db.execute(
-                select(FootprintRow.peak_bytes).where(
-                    FootprintRow.intent_hash == intent_hash,
-                    FootprintRow.node_gib == node_gib,
+            row = db.get(FootprintRow, (key, node_gib))
+            if row is None:
+                db.add(
+                    FootprintRow(
+                        intent_hash=key,
+                        node_gib=node_gib,
+                        peak_bytes=int(peak),
+                        samples=0,
+                        deployment_id=f"adopted from {source[:12]}",
+                        updated_at=time.time(),
+                    )
                 )
-            ).first()
-    except Exception:  # noqa: BLE001 — a lookup is advice; the budget goes on
-        logger.debug("footprint lookup for %s failed", intent_hash, exc_info=True)
-        return None
-    return int(row[0]) if row and row[0] else None
+            elif int(row.peak_bytes or 0) < int(peak):
+                row.peak_bytes = int(peak)
+                row.updated_at = time.time()
+    except Exception:  # noqa: BLE001 — a failed write never fails the read
+        logger.debug("could not file the footprint under %s", key, exc_info=True)
 
 
 def _running_records() -> list[dict[str, Any]]:
@@ -196,7 +267,7 @@ def sample_once(services: Callable[[str], Any] | None = None) -> int:
         for record in runs:
             dep_id = str(record.get("id") or "")
             if observe(
-                str(record.get("intent_hash") or ""),
+                str(record.get("footprint_key") or record.get("intent_hash") or ""),
                 total,
                 held.get(dep_id),
                 dep_id,

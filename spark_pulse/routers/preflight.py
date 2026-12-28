@@ -36,6 +36,10 @@ class PreflightRequest(BaseModel):
     nodes: list[str] = Field(default_factory=list)
     allow_missing_model: bool = True
     skip_memory_fit: bool = False
+    #: The nodes are only what the form showed under Automatic.
+    automatic: bool = False
+    #: The form's explicit ask for this many nodes, because its shape needs them.
+    spread: int = 1
 
 
 @router.post("/run")
@@ -47,6 +51,25 @@ def run_preflight(req: PreflightRequest):
     because "this node has no GPU" is an answer, not a failed request.
     """
     try:
+        # A run that names no node is checked where the plan and the create
+        # would put it, by the same choice (and the same shared read), not on
+        # whichever node the planner falls back to.
+        nodes = req.nodes or None
+        placement = tools.deploy_dispatch.resolve_placement(
+            req.recipe_id,
+            engine=req.engine,
+            variant=req.variant,
+            model=req.model,
+            params=req.params,
+            extra_args=req.extra_args,
+            nodes=nodes,
+            skip_memory_fit=req.skip_memory_fit,
+            automatic=req.automatic,
+            spread=req.spread,
+            cached=True,
+        )
+        if placement is not None:
+            nodes = placement["nodes"]
         return tools.preflight.run(
             recipe_id=req.recipe_id,
             engine=req.engine,
@@ -54,7 +77,7 @@ def run_preflight(req: PreflightRequest):
             model=req.model,
             params=req.params,
             extra_args=req.extra_args,
-            nodes=req.nodes or None,
+            nodes=nodes,
             allow_missing_model=req.allow_missing_model,
             skip_memory_fit=req.skip_memory_fit,
         )

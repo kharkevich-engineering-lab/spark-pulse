@@ -96,6 +96,7 @@ class DockerBackend:
         extra_args: list[str] | None = None,
         allow_missing_model: bool = False,
         skip_memory_fit: bool = False,
+        placement: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         return tools.native_runtime.create_deployment(
             recipe_id=recipe_id,
@@ -108,6 +109,7 @@ class DockerBackend:
             extra_args=extra_args,
             allow_missing_model=allow_missing_model,
             skip_memory_fit=skip_memory_fit,
+            placement=placement,
         )
 
     def status(self, run_id: str) -> dict[str, Any] | None:

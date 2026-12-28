@@ -30,7 +30,7 @@ import { useWaitingDeploys } from "@/hooks/useWaitingDeploys";
 import RecipeDrawer from "@/components/RecipeDrawer";
 import CustomRecipeDrawer from "@/components/CustomRecipeDrawer";
 import NewRecipeModal from "@/components/NewRecipeModal";
-import type { DeployOptionsValue } from "@/components/DeployOptions";
+import { requestAutomatic, requestNodes, type DeployOptionsValue } from "@/components/DeployOptions";
 import ReadError from "@/components/ReadError";
 
 /** What a blocked create is waiting on: the deploy the operator asked for,
@@ -503,7 +503,8 @@ export default function RecipesPage() {
         recipe_id: selected.recipe.id,
         name,
         params,
-        nodes: options?.nodes?.length ? options.nodes : undefined,
+        nodes: options ? requestNodes(options) : undefined,
+        automatic: options ? requestAutomatic(options) : undefined,
         engine: options?.engine,
         model: options?.model,
         extra_args: options?.extra_args?.length ? options.extra_args : undefined,
@@ -548,7 +549,8 @@ export default function RecipesPage() {
         recipe_id: recipeId,
         name,
         params,
-        nodes: options?.nodes?.length ? options.nodes : undefined,
+        nodes: options ? requestNodes(options) : undefined,
+        automatic: options ? requestAutomatic(options) : undefined,
         engine: options?.engine,
         model: options?.model || model,
         extra_args: options?.extra_args?.length ? options.extra_args : undefined,
@@ -578,7 +580,8 @@ export default function RecipesPage() {
         recipe_id: recipeId,
         name,
         params,
-        nodes: options?.nodes?.length ? options.nodes : undefined,
+        nodes: options ? requestNodes(options) : undefined,
+        automatic: options ? requestAutomatic(options) : undefined,
         engine: options?.engine,
         model: options?.model,
         extra_args: options?.extra_args?.length ? options.extra_args : undefined,
@@ -601,7 +604,8 @@ export default function RecipesPage() {
         recipe_id: recipeId,
         name,
         params,
-        nodes: options?.nodes?.length ? options.nodes : undefined,
+        nodes: options ? requestNodes(options) : undefined,
+        automatic: options ? requestAutomatic(options) : undefined,
         engine: options?.engine,
         model: options?.model,
         extra_args: options?.extra_args?.length ? options.extra_args : undefined,

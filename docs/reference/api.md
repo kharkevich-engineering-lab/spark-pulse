@@ -80,6 +80,7 @@ Generated from the app's OpenAPI schema by `scripts/generate-reference.py`. The 
 | `GET` | `/api/deployments` | Every run, reconciled against what the nodes are running. | `list_deployments` |
 | `POST` | `/api/deployments` | Start a run: pre-flight first, then the run is recorded and the nodes converge on it. | `create_deployment` |
 | `POST` | `/api/deployments/plan` | Resolve a deployment without starting it: the UI's Deploy preview. | `plan_deployment` |
+| `POST` | `/api/deployments/placement` | Where a run that names no node would go, and why: the picker's line. |  |
 | `POST` | `/api/deployments/plan/kubernetes` | The same run rendered as Kubernetes manifests. Never applied. | `plan_kubernetes` |
 | `DELETE` | `/api/deployments/{deployment_id}` | Stop a run, or with `?remove=true` remove its record. | `stop_deployment` |
 | `GET` | `/api/deployments/{deployment_id}` | One run, with its live phase. | `get_deployment` |
