@@ -916,3 +916,50 @@ def test_judging_a_loop_reads_its_period_outside_the_lock(loop_state):
     leadership._loop_started("demo")
     leadership.loop_health()
     assert seen == [True]
+
+
+def test_a_quoted_value_is_redacted_to_its_closing_quote():
+    from spark_pulse.tools.redaction import redact_text
+
+    assert redact_text('password="my secret pw" next=1') == (
+        'password="[REDACTED]" next=1'
+    )
+    assert redact_text("password='my secret pw' next=1") == (
+        "password='[REDACTED]' next=1"
+    )
+    assert redact_text("{'password': 'a b c', 'user': 'bob'}") == (
+        "{'password': '[REDACTED]', 'user': 'bob'}"
+    )
+    # An escaped quote does not end it.
+    out = redact_text('password="a \\"b\\" c" rest')
+    assert out == 'password="[REDACTED]" rest'
+    # JSON with keys after it: the later keys stay readable, and a later
+    # credential is redacted on its own.
+    out = redact_text(
+        '{"password": "x y z", "host": "db", "n": 3, "api_key": "k k", "ok": true}'
+    )
+    assert out == (
+        '{"password": "[REDACTED]", "host": "db", "n": 3, '
+        '"api_key": "[REDACTED]", "ok": true}'
+    )
+    # Never closed: to the end of the line, and the next line is untouched.
+    assert redact_text('password="never closed here\nnext line') == (
+        'password="[REDACTED]\nnext line'
+    )
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        'password="' * 8000,
+        "password='" * 8000,
+        'token="a\\' * 8000,
+        "secret=" + '"' * 65536,
+    ],
+)
+def test_unclosed_quotes_stay_linear(text):
+    from spark_pulse.tools.redaction import redact_text
+
+    began = time.perf_counter()
+    redact_text(text)
+    assert time.perf_counter() - began < 0.05

@@ -137,9 +137,13 @@ _NAMED_VALUE_RE = re.compile(
     r"""(?<![A-Za-z0-9])(?P<name>"""
     + _KEYWORD
     + r""")(?![A-Za-z0-9])(?P<tail>(?:[_.-][A-Za-z0-9]{1,16}){0,2})
-        (?P<sep>["']?[ \t]{0,8}[:=][ \t]{0,8}["']?)
-        (?P<value>(?!\[REDACTED\]|(?:bearer|basic)\s)[^\s"',;&)\]}]+)""",
-    re.I | re.X,
+        (?P<sep>["']?[ \t]{0,8}[:=][ \t]{0,8})
+        (?P<value>
+            "(?:[^"\\\n]|\\.)*(?:"|$)
+          | '(?:[^'\\\n]|\\.)*(?:'|$)
+          | (?!\[REDACTED\]|(?:bearer|basic)\s)[^\s"',;&)\]}]+
+        )""",
+    re.I | re.X | re.M,
 )
 _BEARER_RE = re.compile(r"\b(bearer|basic)[ \t]{1,8}[A-Za-z0-9._~+/=-]{6,}", re.I)
 _TOKEN_SHAPES_RE = re.compile(
@@ -174,6 +178,17 @@ def _userinfo(m: re.Match) -> str:
     return f"{m.group(1)}{user}:{REDACTED}@" if colon else m.group(0)
 
 
+def _named_value(m: re.Match) -> str:
+    """The value replaced; a quoted one wholly, up to its closing quote (or the
+    end of the line when it never closes), and the quotes kept."""
+    value = m.group("value")
+    head = f"{m.group('name')}{m.group('tail')}{m.group('sep')}"
+    if value[0] in "\"'":
+        closed = len(value) > 1 and value[-1] == value[0]
+        return f"{head}{value[0]}{REDACTED}{value[0] if closed else ''}"
+    return f"{head}{REDACTED}"
+
+
 def redact_text(text: str) -> str:
     """``text`` with credentials replaced, wherever in a message they sit.
 
@@ -190,10 +205,7 @@ def redact_text(text: str) -> str:
     text = _URL_USERINFO_RE.sub(_userinfo, text)
     text = _SQL_PARAMETERS_RE.sub(f"[parameters: {REDACTED}]", text)
     text = _BEARER_RE.sub(rf"\1 {REDACTED}", text)
-    text = _NAMED_VALUE_RE.sub(
-        lambda m: f"{m.group('name')}{m.group('tail')}{m.group('sep')}{REDACTED}",
-        text,
-    )
+    text = _NAMED_VALUE_RE.sub(_named_value, text)
     return _TOKEN_SHAPES_RE.sub(REDACTED, text)
 
 
