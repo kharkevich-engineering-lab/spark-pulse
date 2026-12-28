@@ -50,13 +50,13 @@ test("a throttled GPU is a chip and a finding; idle is neither", async ({ page, 
 
   await gotoPage(page, `/cluster/${id}`);
   const section = page.getByTestId(`node-gpu-${id}`);
-  await expect(section.getByTestId("gpu-throttle-chip")).toHaveText(["Power cap", "Thermal"]);
-  await expect(page.getByTestId(`node-finding-${id}`)).toContainText("is throttled: Power cap, Thermal.");
+  await expect(section.getByTestId("gpu-throttle-chip")).toHaveText(["Held at the power limit", "Slowed down by heat"]);
+  await expect(page.getByTestId(`node-finding-${id}`)).toContainText("Held at the power limit, slowed down by heat.");
 
   payload = withReasons(["idle"], []);
   await page.reload();
   await expect(page.getByTestId(`node-gpu-${id}`)).toBeVisible();
   await expect(page.getByTestId("gpu-throttle-chip")).toHaveCount(0);
-  await expect(page.getByText(/is throttled/)).toHaveCount(0);
+  await expect(page.getByText(/held at the power limit|slowed down by heat/i)).toHaveCount(0);
   await expectNoCrash(page);
 });

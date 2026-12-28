@@ -665,6 +665,14 @@ class MockDockerService(DockerService):
         stats = pb.NodeStats(
             cpu_count=profile.cpu_count,
             load_average_1m=1.5,
+            cpu_percent=profile.cpu_percent,
+            cpu_busiest_core_percent=profile.cpu_busiest_core_percent,
+            hottest_sensor_celsius=profile.hottest_sensor_celsius,
+            hottest_sensor_name=(
+                profile.hottest_sensor_name
+                if profile.hottest_sensor_celsius is not None
+                else ""
+            ),
             memory=pb.MemoryStat(
                 total_bytes=profile.memory_total_bytes,
                 used_bytes=profile.memory_total_bytes - profile.memory_available_bytes,
@@ -724,6 +732,8 @@ class MockDockerService(DockerService):
             # The agent reads only what is named; the simulator answers in full
             # and drops the rest, which is the same answer.
             if "gpus" not in include:
+                stats.ClearField("hottest_sensor_celsius")
+                stats.hottest_sensor_name = ""
                 del stats.gpus[:]
                 del stats.processes[:]
                 stats.gpu_source = ""
@@ -735,7 +745,9 @@ class MockDockerService(DockerService):
                 del stats.disks[:]
             if "load" not in include:
                 stats.cpu_count = 0
-                stats.load_average_1m = 0.0
+                stats.ClearField("load_average_1m")
+                stats.ClearField("cpu_percent")
+                stats.ClearField("cpu_busiest_core_percent")
             if "proc_pressure" not in include:
                 stats.ClearField("pressure")
                 stats.vm_counters.clear()
@@ -779,6 +791,8 @@ class MockDockerService(DockerService):
         if wants("load"):
             stats.cpu_count = profile.cpu_count
             stats.load_average_1m = 1.5
+            stats.cpu_percent = profile.cpu_percent
+            stats.cpu_busiest_core_percent = profile.cpu_busiest_core_percent
         if wants("memory"):
             stats.memory.total_bytes = profile.memory_total_bytes
             stats.memory.available_bytes = profile.memory_available_bytes

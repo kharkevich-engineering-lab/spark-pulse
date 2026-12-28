@@ -174,6 +174,22 @@ def throttle_faults(reasons: Any) -> list[str]:
     return [kind for kind in FAULT_ORDER if kind in kinds]
 
 
+def _percent(stats: Any, field: str) -> float | None:
+    """A CPU reading in percent, or ``None``: an agent older than the field, the
+    first read, or a counter that went backwards. Never 0 for "unknown"."""
+    return round(getattr(stats, field), 1) if stats.HasField(field) else None
+
+
+def _hottest_sensor(stats: Any) -> dict[str, Any] | None:
+    """The hottest sensor the node publishes, or ``None`` when it says none."""
+    if not stats.HasField("hottest_sensor_celsius"):
+        return None
+    return {
+        "celsius": round(stats.hottest_sensor_celsius, 1),
+        "name": stats.hottest_sensor_name or None,
+    }
+
+
 def _cpu(stats: Any) -> dict[str, Any]:
     """Host memory in megabytes, which is what `free -m` gave the page."""
     if not stats.HasField("memory"):
@@ -479,6 +495,11 @@ def _empty_block(**fields: Any) -> dict[str, Any]:
         "gpu_source": None,
         "gpu_source_detail": None,
         "cpu": {"total": 0, "used": 0, "free": 0, "available": 0, "usage_percent": 0},
+        "cpu_count": 0,
+        "load_average_1m": None,
+        "cpu_percent": None,
+        "cpu_busiest_core_percent": None,
+        "hottest_sensor": None,
         "memory_shape": None,
         "mac_pressure": None,
         "thermal_state": None,
@@ -525,7 +546,12 @@ def for_node(node: Any, services: Any | None = None) -> dict[str, Any]:
         processes=_processes(stats, _owners(service, _of_a_mac(stats))),
         unavailable=list(stats.unavailable),
         cpu_count=stats.cpu_count,
-        load_average_1m=stats.load_average_1m,
+        load_average_1m=(
+            stats.load_average_1m if stats.HasField("load_average_1m") else None
+        ),
+        hottest_sensor=_hottest_sensor(stats),
+        cpu_percent=_percent(stats, "cpu_percent"),
+        cpu_busiest_core_percent=_percent(stats, "cpu_busiest_core_percent"),
     )
 
 

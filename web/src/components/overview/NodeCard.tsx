@@ -51,11 +51,12 @@ function segmentLabel(s: MemoryLayout["segments"][number], t: ReturnType<typeof 
   return s.label;
 }
 
-function Stat({ label, value }: { label: string; value: string }) {
+function Stat({ label, value, note }: { label: string; value: string; note?: string }) {
   return (
     <div className="min-w-0">
-      <p className="text-[10.5px] font-semibold uppercase tracking-[0.1em] text-muted">{label}</p>
+      <p className="truncate text-[10.5px] font-semibold uppercase tracking-[0.1em] text-muted">{label}</p>
       <p className="font-mono text-[15px] tabular-nums">{value}</p>
+      {note && <p className="truncate text-[11px] text-muted">{note}</p>}
     </div>
   );
 }
@@ -124,10 +125,17 @@ export default function NodeCard({ stats, node, layout, usage, now = 0 }: NodeCa
         </p>
       )}
 
-      <div className="grid grid-cols-3 gap-2">
+      <div className={cn("grid gap-2", stats.cpu_percent != null ? "grid-cols-2 min-[520px]:grid-cols-4" : "grid-cols-3")}>
         <Stat label={t("overview.gpu")} value={gpu?.utilization != null ? `${gpu.utilization}%` : dash} />
         <Stat label={t("overview.temp")} value={gpu?.temperature != null ? `${gpu.temperature}°` : dash} />
         <Stat label={t("overview.power")} value={gpu?.power_draw != null ? `${Math.round(gpu.power_draw)} W` : dash} />
+        {stats.cpu_percent != null && (
+          <Stat
+            label={t("overview.cpu")}
+            value={`${Math.round(stats.cpu_percent)}%`}
+            note={stats.cpu_busiest_core_percent != null ? t("nodesPage.cpuBusiestCore", { percent: Math.round(stats.cpu_busiest_core_percent) }) : undefined}
+          />
+        )}
       </div>
 
       {line && line.samples.length >= DRAW_MIN_SAMPLES && <Sparkline compact series={line} />}

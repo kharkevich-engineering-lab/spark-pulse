@@ -19,6 +19,8 @@ From 900 to 1199 px the sidebar is a rail of icons, each with its name as a tool
 
 `/` is what the fleet is doing now on one screen: a card per node with its memory cut by run, the live runs, the recently finished ones and the latest activity. A fleet-level problem is shown once at the top. Everything links to the page that acts on it. The one action of its own is **Deploy**, which opens the command palette.
 
+![The Overview](../assets/screenshots/overview.png)
+
 ## Recipes
 
 ![Recipes](../assets/screenshots/recipes.png)

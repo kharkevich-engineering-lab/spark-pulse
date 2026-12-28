@@ -159,6 +159,9 @@ jobs:
       # per test. Setting it is the entire difference between this job and the
       # one above, which is the point being demonstrated.
       SPARK_PULSE_DATABASE_URL: postgresql+psycopg://pulse:pulse@127.0.0.1:5432/spark_pulse
+      # Simulation refuses a shared database (it would issue certificates from
+      # that cluster's CA); this one is a throwaway server of the job's own.
+      SPARK_PULSE_SIM_ALLOW_DATABASE: "1"
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -346,6 +349,9 @@ jobs:
           # Empty on the SQLite leg, which is what `config.database_url`
           # already treats as "use the default file".
           SPARK_PULSE_DATABASE_URL: ${{ matrix.database_url }}
+          # The PostgreSQL leg is this job's own throwaway server, which
+          # simulation otherwise refuses (see app.refuse_simulation_on_a_shared_database).
+          SPARK_PULSE_SIM_ALLOW_DATABASE: ${{ matrix.database_url != '' && '1' || '' }}
         run: |
           SIMULATION_MODE=1 SPARK_PULSE_BENCHMARKING_ENABLED=true SPARK_PULSE_PLAYGROUND_ENABLED=true \
             uvicorn spark_pulse.app:app --host 0.0.0.0 --port 8100 --workers 1 \
@@ -908,6 +914,7 @@ jobs:
       SPARK_PULSE_DATABASE_URL: postgresql+psycopg://pulse:pulse@127.0.0.1:5432/spark_pulse
       SPARK_PULSE_REQUIRE_RUST: "1"
       SPARK_PULSE_REQUIRE_PGBOUNCER: "1"
+      SPARK_PULSE_SIM_ALLOW_DATABASE: "1"
     steps:
       - name: Checkout
         uses: actions/checkout@v6

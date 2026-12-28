@@ -346,6 +346,11 @@ export interface UsageReading {
   t: number;
   memory_used: number | null;
   memory_total: number | null;
+  /** CPU use since the reading before, in percent: all cores, and the busiest. */
+  cpu?: number | null;
+  cpu_busiest_core?: number | null;
+  /** The hottest sensor of the node in °C. */
+  hottest_sensor?: number | null;
   gpus: GpuUsage[];
   /** Null from an agent that does not read the ports' counters. */
   fabric?: FabricTraffic[] | null;
@@ -523,6 +528,18 @@ export interface NodeStats {
   /** Why the sensor did not answer when `nvidia-smi` did. Not a warning. */
   gpu_source_detail?: string | null;
   cpu: CPUStats;
+  /** Logical cores. 0 from an unreachable node. */
+  cpu_count?: number;
+  /** The one-minute load average; null when the node did not say. */
+  load_average_1m?: number | null;
+  /** How busy the CPUs were since the last reading, in percent: all the cores
+   *  together, and the busiest one. Null when unknown (the first reading, an
+   *  agent older than the fields); never 0 for "unknown". */
+  cpu_percent?: number | null;
+  cpu_busiest_core_percent?: number | null;
+  /** The hottest sensor the node publishes, which can be well above the GPU's
+   *  own reading. Null when it publishes none or none is plausible. */
+  hottest_sensor?: { celsius: number; name: string | null } | null;
   disk: DiskStats[];
   processes: GPUProcess[];
   /** How the free memory is cut up (`/proc/buddyinfo`); absent from an older

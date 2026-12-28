@@ -94,6 +94,50 @@ def services_for(service):
 
 
 class TestOneNode:
+    def test_the_cpu_readings_pass_on_and_an_unknown_one_is_none(self):
+        stats = spark_stats()
+        stats.load_average_1m = 1.25
+        stats.cpu_percent = 5.04
+        stats.cpu_busiest_core_percent = 100.0
+        block = node_stats.for_node(
+            tools.node_service.control_node(), services_for(FakeService(stats))
+        )
+        assert (block["cpu_percent"], block["cpu_busiest_core_percent"]) == (5.0, 100.0)
+        assert block["load_average_1m"] == 1.25 and block["cpu_count"] == 20
+
+    def test_the_hottest_sensor_passes_on_with_its_name_and_is_none_when_unread(self):
+        stats = spark_stats()
+        stats.hottest_sensor_celsius = 71.04
+        stats.hottest_sensor_name = "acpitz (thermal_zone3)"
+        resolver = services_for(FakeService(stats))
+        block = node_stats.for_node(tools.node_service.control_node(), resolver)
+        assert block["hottest_sensor"] == {
+            "celsius": 71.0,
+            "name": "acpitz (thermal_zone3)",
+        }
+        none = node_stats.for_node(
+            tools.node_service.control_node(),
+            services_for(FakeService(spark_stats())),
+        )
+        assert none["hottest_sensor"] is None
+
+    def test_an_agent_without_the_fields_gives_none_not_zero(self):
+        block = node_stats.for_node(
+            tools.node_service.control_node(),
+            services_for(FakeService(spark_stats())),
+        )
+        assert block["cpu_percent"] is None
+        assert block["cpu_busiest_core_percent"] is None
+        assert block["load_average_1m"] is None
+
+    def test_a_cpu_at_zero_is_zero(self):
+        stats = spark_stats()
+        stats.cpu_percent = 0.0
+        block = node_stats.for_node(
+            tools.node_service.control_node(), services_for(FakeService(stats))
+        )
+        assert block["cpu_percent"] == 0.0
+
     def test_an_absent_gpu_measurement_stays_absent(self):
         block = node_stats.for_node(
             tools.node_service.control_node(), services_for(FakeService(spark_stats()))
