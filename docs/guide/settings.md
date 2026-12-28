@@ -38,7 +38,7 @@ How a run starts. Changes apply from the next run unless the row says otherwise.
 |---|---|
 | **Port range** | A run that names no port gets a free one from here. 9000 to 9100 by default. |
 | **Time to become ready** | How long a run may take to answer its readiness check before it is called failed. 15 minutes by default. Raise it for a large model on a cold disk. |
-| **Keep finished runs** | Stopped and failed runs older than this are removed. 7 days by default. 0 keeps them forever. |
+| **Keep finished runs** | Stopped and failed runs, finished downloads and finished scheduled deploys older than this are removed. 7 days by default. 0 keeps them forever. |
 | **Check memory before a start** | Waits for free memory, dropping caches if needed, before a run starts. On by default. |
 | **Longest wait for memory** | How long that wait lasts before the run fails. 90 seconds by default. 0 checks once. |
 | **Compact memory before a start** | Drops caches and compacts memory on each idle node first. Off by default. The helper does it where installed, otherwise the agent needs its sudo rule. |

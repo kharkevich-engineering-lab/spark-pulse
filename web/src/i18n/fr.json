@@ -2362,7 +2362,7 @@
       },
       "retention": {
         "name": "Conserver les exécutions terminées",
-        "help": "Les exécutions arrêtées ou en échec plus anciennes que cela sont supprimées. 0 les garde toujours."
+        "help": "Les exécutions arrêtées ou en échec, les téléchargements terminés et les déploiements planifiés terminés plus anciens que cela sont supprimés. 0 les garde toujours."
       },
       "memory_check": {
         "name": "Vérifier la mémoire avant un démarrage",

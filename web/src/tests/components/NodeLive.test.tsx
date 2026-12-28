@@ -43,6 +43,12 @@ describe("NodeLive pieces", () => {
     expect(screen.getByText("Nothing is holding the GPU.")).toBeInTheDocument();
   });
 
+  it("says a node reported no memory when the stats carry none, and does not draw a bar", () => {
+    render(<NodeStorage stats={stats({ cpu: null, cpu_count: null })} />);
+    expect(screen.getByText("This node reports no memory or disks.")).toBeInTheDocument();
+    expect(screen.queryByText("RAM")).toBeNull();
+  });
+
   it("waits, then says the node could not be asked, when the stats do not name it", () => {
     const { rerender } = render(<NodeStatStrip node={NODE} stats={undefined} layout={null} loading />);
     expect(screen.getByRole("status")).toBeInTheDocument();

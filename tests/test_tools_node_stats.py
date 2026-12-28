@@ -105,6 +105,28 @@ class TestOneNode:
         assert (block["cpu_percent"], block["cpu_busiest_core_percent"]) == (5.0, 100.0)
         assert block["load_average_1m"] == 1.25 and block["cpu_count"] == 20
 
+    def test_a_node_that_sent_no_memory_or_core_count_is_unknown_not_zero(self):
+        stats = spark_stats()
+        stats.ClearField("memory")
+        stats.ClearField("cpu_count")
+        block = node_stats.for_node(
+            tools.node_service.control_node(), services_for(FakeService(stats))
+        )
+        assert block["reachable"] is True
+        assert block["cpu"] is None
+        assert block["cpu_count"] is None
+
+    def test_a_node_that_cannot_be_asked_says_neither_figure(self):
+        class Down:
+            def get_node_stats(self):
+                raise RuntimeError("no route")
+
+        block = node_stats.for_node(
+            tools.node_service.control_node(), services_for(Down())
+        )
+        assert block["reachable"] is False
+        assert block["cpu"] is None and block["cpu_count"] is None
+
     def test_the_hottest_sensor_passes_on_with_its_name_and_is_none_when_unread(self):
         stats = spark_stats()
         stats.hottest_sensor_celsius = 71.04
