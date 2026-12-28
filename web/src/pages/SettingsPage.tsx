@@ -3,6 +3,7 @@ import { Navigate, useLocation, useNavigate } from "react-router-dom";
 import { Check, Undo2 } from "lucide-react";
 import { fetchNodes, fetchSettings, saveSecrets, updateSettings } from "@/lib/api";
 import { useQuery } from "@/hooks/useQuery";
+import ReadError from "@/components/ReadError";
 import { useLeaveGuard } from "@/hooks/useLeaveGuard";
 import { useI18n } from "@/lib/i18n";
 import { useConfig } from "@/lib/config";
@@ -75,7 +76,7 @@ export default function SettingsPage() {
   const location = useLocation();
   const navigate = useNavigate();
   const { data: settings, loading, error, refetch } = useQuery(fetchSettings);
-  const { data: nodes } = useQuery(fetchNodes);
+  const { data: nodes, error: nodesError, refetch: refetchNodes } = useQuery(fetchNodes);
   const { reload: reloadConfig } = useConfig();
 
   const [form, setForm] = useState<Record<string, unknown>>({});
@@ -244,7 +245,7 @@ export default function SettingsPage() {
         <Spinner size="lg" label={t("common.loading")} />
       </div>
     );
-  if (error) return <ErrorLine>{error}</ErrorLine>;
+  if (error) return <ReadError what={t("readErrors.settings")} error={error} onRetry={refetch} />;
   if (!settings) return null;
   if (hash === "library") return <Navigate to="/engines#sources" replace />;
 
@@ -254,6 +255,7 @@ export default function SettingsPage() {
     <SettingsFormContext.Provider value={{ form, settings, nodes, set, reset, errors, query, epoch, token: { value: hfToken, set: setHfToken, savedCount: tokenSaves } }}>
       <div>
         <PageHeader eyebrow={t("nav.settings")} title={t("settings.heading")} />
+        <ReadError what={t("readErrors.nodes")} error={nodesError} onRetry={refetchNodes} />
 
         <div className="mb-4">
           <SearchInput

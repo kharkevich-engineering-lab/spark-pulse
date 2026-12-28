@@ -64,6 +64,7 @@ from sqlalchemy import JSON, String, delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Mapped, mapped_column
 
+from spark_pulse.tools import leadership
 from spark_pulse.db import Base, session_scope
 
 logger = logging.getLogger(__name__)
@@ -1543,7 +1544,9 @@ def _sweep_loop(stop: threading.Event) -> None:
     while not stop.is_set():
         try:
             recover()
-        except Exception:  # noqa: BLE001 - the next pass tries again
+            leadership.loop_pass("setting-trial-sweeper")
+        except Exception as exc:  # noqa: BLE001 - the next pass tries again
+            leadership.loop_failed("setting-trial-sweeper", exc)
             logger.exception("trial recovery failed")
         stop.wait(SWEEP_SECONDS)
 

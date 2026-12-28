@@ -601,6 +601,8 @@ class MockDockerService(DockerService):
         #: The completion marker beside each repository, as its agent would
         #: list it: what a filtered download or a replica wrote.
         self.snapshot_markers: dict[str, str] = {}
+        #: Bytes of partial files per repository (``blobs/*.incomplete``).
+        self.snapshot_in_flight: dict[str, int] = {}
         #: Downloads asked of this node (#287) and serves it holds open (#294).
         self.downloads: list[dict] = []
         self.serves: dict[str, dict] = {}
@@ -759,7 +761,7 @@ class MockDockerService(DockerService):
             if "disks" not in include:
                 del stats.disks[:]
             if "load" not in include:
-                stats.cpu_count = 0
+                stats.ClearField("cpu_count")
                 stats.ClearField("load_average_1m")
                 stats.ClearField("cpu_percent")
                 stats.ClearField("cpu_busiest_core_percent")
@@ -1167,12 +1169,12 @@ class MockDockerService(DockerService):
             mode=mode, state="off" if mode == "off" else "watching", locked=True
         )
 
-    def set_memory_guard(self, mode: str) -> Any:
+    def set_memory_guard(self, mode: str, loading: list[str] | None = None) -> Any:
         """Keep the guard's mode on this simulated node, as the agent does,
         refusing a mode it has not got."""
         from spark_pulse.mock import profiles
 
-        if mode not in ("off", "warn"):
+        if mode not in ("off", "warn", "stop"):
             raise RuntimeError(f"this agent has no guard mode called '{mode}'")
         _GUARD_MODES[self.address] = mode
         return self._guard_fact(profiles.profile_for(self.address))
@@ -1690,6 +1692,9 @@ class MockDockerService(DockerService):
             revision=resolved,
             present=files is not None,
             marker_json=self.snapshot_markers.get(self._expand(repo_path), ""),
+            # A current agent always says; a test primes it to look like a
+            # download in flight, or deletes it to look like an old agent.
+            incomplete_bytes=self.snapshot_in_flight.get(self._expand(repo_path), 0),
         )
         for name, size in files or []:
             entry = listing.files.add()

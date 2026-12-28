@@ -145,7 +145,7 @@ Generated from the app's OpenAPI schema by `scripts/generate-reference.py`. The 
 | `GET` | `/api/custom-files/mods/{mod_id}` | Get all files from a custom mod. | `get_custom_mod` |
 | `PUT` | `/api/custom-files/mods/{mod_id}` | Save files for a custom mod. | `save_custom_mod` |
 | `DELETE` | `/api/custom-files/mods/{mod_id}` | Delete a custom mod. | `delete_custom_mod` |
-| `POST` | `/api/custom-files/mods/upload` | Upload a custom mod (currently placeholder — expects directory structure via POST). |  |
+| `POST` | `/api/custom-files/mods/upload` | Upload a custom mod as a ZIP. |  |
 
 ### Recipe customizations
 

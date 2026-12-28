@@ -20,6 +20,7 @@ import { latestMeasured } from "@/lib/benchmarks";
 import { fetchBenchmarks, removeDeployment, stopDeployment, cancelScheduledDeploy } from "@/lib/api";
 import { latestPullProgress } from "@/lib/operations";
 import { useQuery } from "@/hooks/useQuery";
+import ReadError from "@/components/ReadError";
 import { useDeployments, isLiveRun } from "@/hooks/useDeployments";
 import {
   AlertModal,
@@ -60,7 +61,7 @@ export default function RunsPage() {
       benchmarkingEnabled ? fetchBenchmarks(signal) : Promise.resolve([]),
     [benchmarkingEnabled],
   );
-  const { data: benchmarks, refetch: refetchBenchmarks } = useQuery(readBenchmarks);
+  const { data: benchmarks, error: benchmarksError, refetch: refetchBenchmarks } = useQuery(readBenchmarks);
 
   // While a benchmark runs, read again until it settles: the row says
   // "measuring…" and then the result, or why it failed, without a reload.
@@ -212,6 +213,7 @@ export default function RunsPage() {
         <Skeleton variant="table" label={t("common.loading")} />
       )}
       <ErrorLine>{error}</ErrorLine>
+      <ReadError what={t("readErrors.benchmarks")} error={benchmarksError} onRetry={refetchBenchmarks} />
 
       {nothingAtAll ? (
         <EmptyState icon={Terminal} hint={t("runs.emptyHint")}>

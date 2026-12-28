@@ -29,6 +29,7 @@ jobs:
   version:
     name: Work out the next version
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     # `contents: write`, for a job that writes nothing: semantic-release
     # proves it *could* push the tag (`git push --dry-run`) before it works
     # out a version, in dry-run mode too, and a read-only token fails that
@@ -90,6 +91,7 @@ jobs:
           - target: x86_64-unknown-linux-musl
             runs-on: ubuntu-latest
     runs-on: ${{ matrix.runs-on }}
+    timeout-minutes: 30
     permissions:
       contents: read
       # Build provenance (#298): the attestation is signed with the job's OIDC
@@ -150,6 +152,7 @@ jobs:
     name: Build the node agent (aarch64-apple-darwin)
     needs: version
     runs-on: macos-15
+    timeout-minutes: 60
     permissions:
       contents: read
       id-token: write
@@ -241,11 +244,10 @@ jobs:
           name: agent-aarch64-apple-darwin
           path: ${{ env.BINARY }}
           if-no-files-found: error
-      # The Mac's helper (#532), signed as the agent is. Like the Linux helpers
-      # it may fail without stopping a release; the Mac then ships without one.
+      # The Mac's helper (#532), signed as the agent is. A build that fails
+      # stops the release: the wheel documents a helper for the Mac.
       - name: Build and sign the helper
         id: mac-helper
-        continue-on-error: true
         env:
           SPARK_PULSE_VERSION: ${{ needs.version.outputs.version }}
           CODESIGN_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
@@ -256,7 +258,10 @@ jobs:
           TARGET=aarch64-apple-darwin ./scripts/build-helper.sh
       - name: Notarize the helper
         id: mac-helper-notary
-        if: env.HAS_SIGNING == 'true' && steps.mac-helper.outcome == 'success'
+        if: env.HAS_SIGNING == 'true'
+        # The one soft step left. Notarizing is only tried with signing
+        # secrets; a helper Apple did not accept is not uploaded, and the
+        # wheel job then stops for the missing helper.
         continue-on-error: true
         env:
           NOTARY_KEY: ${{ secrets.MACOS_NOTARY_KEY }}
@@ -273,7 +278,7 @@ jobs:
           jq -e '.status == "Accepted"' "$RUNNER_TEMP/helper-notary.json"
       # One Apple did not accept is not shipped.
       - name: Upload the helper
-        if: steps.mac-helper.outcome == 'success' && (env.HAS_SIGNING != 'true' || steps.mac-helper-notary.outcome == 'success')
+        if: env.HAS_SIGNING != 'true' || steps.mac-helper-notary.outcome == 'success'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: spark-pulse-helper-aarch64-apple-darwin
@@ -283,14 +288,12 @@ jobs:
           if-no-files-found: error
 
   # The glibc helper (#247), built natively per architecture like the agent.
-  # Unsigned and unguarded on purpose: a release without a helper still builds
-  # (signing and the guard are #299 and #300).
+  # Unsigned on purpose (signing is #299). A build that fails stops the
+  # release, as the agent's does: a helper missing for a platform the docs
+  # name is not shipped around.
   helper:
     name: Build the node helper (${{ matrix.target }})
     needs: version
-    # Non-blocking as documented: a release without a helper still builds, and
-    # the bundle simply lacks it. The guard arrives with #299/#300.
-    continue-on-error: true
     strategy:
       matrix:
         include:
@@ -299,6 +302,7 @@ jobs:
           - target: x86_64-unknown-linux-gnu
             runs-on: ubuntu-latest
     runs-on: ${{ matrix.runs-on }}
+    timeout-minutes: 30
     permissions:
       contents: read
       # Build provenance (#298): the attestation is signed with the job's OIDC
@@ -374,9 +378,9 @@ jobs:
   wheel:
     name: Build the wheel
     needs: [version, agent, agent-macos, helper]
-    # `helper` may fail without stopping a release; the agents may not.
-    if: ${{ !cancelled() && needs.version.outputs.published == 'true' && needs.agent.result == 'success' && needs.agent-macos.result == 'success' }}
+    if: ${{ !cancelled() && needs.version.outputs.published == 'true' && needs.agent.result == 'success' && needs.agent-macos.result == 'success' && needs.helper.result == 'success' }}
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
       contents: read
     steps:
@@ -404,15 +408,13 @@ jobs:
           pattern: spark-pulse-helper-*
           merge-multiple: true
           path: spark_pulse/agent/bin
-        # Nothing to collect when the helper job failed.
-        continue-on-error: true
       - name: Check the binaries arrived
         run: |
           set -euo pipefail
           chmod +x spark_pulse/agent/bin/spark-pulse-agent-*
           find spark_pulse/agent/bin -maxdepth 1 -name 'spark-pulse-helper-*' ! -name '*.version' -exec chmod +x {} +
-          # Which helpers arrived, said out loud: a missing one is not a
-          # failure (the guard is #299/#300) but must not be silent.
+          # Which helpers arrived, said out loud. All three are required: the
+          # documentation names a helper for each platform.
           found=0
           for target in aarch64-unknown-linux-gnu x86_64-unknown-linux-gnu aarch64-apple-darwin; do
             if [ -f "spark_pulse/agent/bin/spark-pulse-helper-$target" ]; then
@@ -423,7 +425,8 @@ jobs:
             fi
           done
           if [ "$found" -lt 3 ]; then
-            echo "::warning::only $found of 3 helper binaries arrived; this release ships without the rest"
+            echo "::error::only $found of 3 helper binaries arrived; a release ships all three"
+            exit 1
           fi
           ls -l spark_pulse/agent/bin/
           test -f spark_pulse/agent/bin/spark-pulse-agent-aarch64-unknown-linux-musl
@@ -438,11 +441,58 @@ jobs:
           path: dist
           if-no-files-found: error
 
-  release:
-    name: Release
+  # The wheel, installed and started as an operator would, before anything is
+  # tagged or published. It reads the very files `release` uploads (the `dist`
+  # artifact), holds no write right and no token, and `release` needs it, so
+  # a wheel that fails here leaves no tag, no GitHub release and nothing on
+  # PyPI. semantic-release tags first and PyPI comes after, so this is the
+  # last place a bad wheel can be stopped cleanly.
+  verify:
+    name: Check the wheel
     needs: [version, wheel]
     if: ${{ !cancelled() && needs.wheel.result == 'success' }}
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.13"
+      - name: Collect the wheel
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: dist
+          path: dist
+      - name: Check the wheel is the version being released
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          ls -l dist
+          test -n "$VERSION"
+          ls dist/*-"$VERSION"-*.whl dist/*-"$VERSION".tar.gz
+      # A clean virtualenv outside the checkout: contents, the three agents,
+      # `spark-pulse --help`, and a boot that answers /health, /version and /.
+      - name: Install it in a clean virtualenv and boot it
+        run: python scripts/check-wheel.py dist/*.whl --require-agents
+      # The previous release's data, started on this wheel. Needs the network
+      # for PyPI's latest, which is the previous release: this one is not
+      # published yet.
+      - name: Start it on the previous release's data
+        run: python scripts/check-upgrade.py dist/*.whl
+
+  release:
+    name: Release
+    needs: [version, wheel, verify]
+    if: ${{ !cancelled() && needs.wheel.result == 'success' && needs.verify.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
     environment:
       name: PyPI
       url: https://pypi.org/project/spark-pulse/

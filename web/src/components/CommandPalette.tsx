@@ -19,6 +19,7 @@ import { cn } from "@/lib/utils";
 import { fetchDeployments, fetchNodes, fetchRecipes } from "@/lib/api";
 import { isLiveRun } from "@/hooks/useDeployments";
 import type { ClusterNode, Deployment, RecipeSummary } from "@/lib/types";
+import ReadError from "@/components/ReadError";
 
 const OPEN_EVENT = "spark-pulse:command-palette";
 
@@ -119,6 +120,9 @@ export default function CommandPalette() {
     runs: [],
     nodes: [],
   });
+  /** What could not be read, with why: an empty group is not a failed one. */
+  const [failed, setFailed] = useState<{ what: string; error: string }[]>([]);
+  const [attempt, setAttempt] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
   const openerRef = useRef<HTMLElement | null>(null);
 
@@ -159,18 +163,25 @@ export default function CommandPalette() {
     if (!open) return;
     inputRef.current?.focus();
     let cancelled = false;
-    const settle = <T,>(p: Promise<T>, fallback: T) => p.catch(() => fallback);
+    const misses: { what: string; error: string }[] = [];
+    const settle = <T,>(p: Promise<T>, fallback: T, what: string) =>
+      p.catch((e: unknown) => {
+        misses.push({ what: t(`readErrors.${what}`), error: e instanceof Error ? e.message : String(e) });
+        return fallback;
+      });
     void Promise.all([
-      settle(fetchRecipes(), [] as RecipeSummary[]),
-      settle(fetchDeployments(), [] as Deployment[]),
-      settle(fetchNodes(), [] as ClusterNode[]),
+      settle(fetchRecipes(), [] as RecipeSummary[], "recipes"),
+      settle(fetchDeployments(), [] as Deployment[], "runs"),
+      settle(fetchNodes(), [] as ClusterNode[], "nodes"),
     ]).then(([recipes, runs, nodes]) => {
-      if (!cancelled) setData({ recipes, runs, nodes });
+      if (cancelled) return;
+      setData({ recipes, runs, nodes });
+      setFailed(misses);
     });
     return () => {
       cancelled = true;
     };
-  }, [open]);
+  }, [open, attempt, t]);
 
   const all = useMemo(() => buildItems(t, data.recipes, data.runs, data.nodes), [t, data]);
   const shown = useMemo(() => {
@@ -240,6 +251,11 @@ export default function CommandPalette() {
           <kbd className="shrink-0 rounded border border-line px-1.5 font-mono text-[10px] text-muted">{t("palette.esc")}</kbd>
         </div>
         <ul id={listId} role="listbox" className="max-h-[50vh] overflow-y-auto py-1">
+          {failed.length > 0 && (
+            <li role="presentation" className="px-4 py-2">
+              <ReadError what={failed.map((f) => f.what).join(", ")} error={failed[0].error} onRetry={() => setAttempt((n) => n + 1)} />
+            </li>
+          )}
           {shown.length === 0 && <li className="px-4 py-6 text-center text-[13px] text-muted">{t("palette.empty")}</li>}
           {shown.map((item, i) => {
             const Icon = GROUP_ICON[item.group];

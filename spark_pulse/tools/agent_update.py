@@ -30,6 +30,8 @@ import threading
 import time
 from collections.abc import Callable
 from typing import Any
+from spark_pulse.tools import leadership
+from spark_pulse.logging_setup import warn_once
 from spark_pulse.agent.errors import STAGE_BEING_CHECKED
 
 logger = logging.getLogger(__name__)
@@ -1145,6 +1147,7 @@ def sweep_once() -> None:
     """
     pushed: set[str] = set()
     for node in stale_peers():
+        leadership.loop_progress("agent-update")  # one node done, the next begins
         try:
             report = update_node(node)
         except Exception as exc:  # one node never stops the sweep
@@ -1158,6 +1161,7 @@ def sweep_once() -> None:
                 "auto-update skipped %s: %s", report["name"], report.get("detail")
             )
     for node in _connected_nodes():
+        leadership.loop_progress("agent-update")
         try:
             if node.id in pushed:
                 note_bundle_pushed(node)
@@ -1174,8 +1178,15 @@ def _run() -> None:
         try:
             if _auto_update_on():
                 sweep_once()
+            leadership.loop_pass("agent-update")
         except Exception as exc:  # a background loop must never die
-            logger.debug("agent auto-update sweep failed: %s", exc)
+            leadership.loop_failed("agent-update", exc)
+            warn_once(
+                logger,
+                ("sweep", "agent-update"),
+                "agent auto-update sweep failed: %s",
+                exc,
+            )
 
 
 def start_updater() -> None:

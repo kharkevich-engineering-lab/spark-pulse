@@ -11,8 +11,7 @@ works from a checkout is first found by the operator who installs the release.
 
 1. The wheel's contents: the UI, the bundled config, engines, recipes, schemas,
    the protocol and the doctor's table, always; the node agent and helper
-   binaries when they are there, and with ``--require-agents`` the three the
-   release script requires.
+   binaries when they are there, and with ``--require-agents`` the three agents and the three helpers a release ships.
 2. A clean virtualenv *outside the checkout* (the working directory is a temp
    dir, so nothing is imported from the source tree), the wheel installed with
    its dependencies, and ``spark-pulse --help`` and the bundled data resolved
@@ -59,12 +58,15 @@ REQUIRED = [
     "spark_pulse/agent/agent_pb2.py",
 ]
 
-#: What a release must carry (``scripts/release.sh`` requires the agents; the
-#: helpers are listed there, never required).
+#: What a release must carry: the three agents and the three helpers, one for
+#: each platform the documentation names.
 RELEASE_AGENTS = [
     "spark_pulse/agent/bin/spark-pulse-agent-aarch64-unknown-linux-musl",
     "spark_pulse/agent/bin/spark-pulse-agent-x86_64-unknown-linux-musl",
     "spark_pulse/agent/bin/spark-pulse-agent-aarch64-apple-darwin",
+    "spark_pulse/agent/bin/spark-pulse-helper-aarch64-unknown-linux-gnu",
+    "spark_pulse/agent/bin/spark-pulse-helper-x86_64-unknown-linux-gnu",
+    "spark_pulse/agent/bin/spark-pulse-helper-aarch64-apple-darwin",
 ]
 
 

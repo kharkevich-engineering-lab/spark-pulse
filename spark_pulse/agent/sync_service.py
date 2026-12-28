@@ -41,7 +41,7 @@ from typing import Any, Callable, Coroutine
 
 from spark_pulse.agent.errors import NodeOperationError
 from spark_pulse.agent.hub import DEFAULT_COMMAND_TIMEOUT, AgentHub
-from spark_pulse.agent.operations import NodeOperations
+from spark_pulse.agent.operations import NodeOperations, stop_deadline
 from spark_pulse.config import config
 from spark_pulse.tools.node_service import (
     LIST_PROBE_TIMEOUT,
@@ -278,7 +278,8 @@ class AgentNodeService:
 
     def stop_container(self, name: str, timeout: int = 30) -> bool:
         """Stop and remove a container by name."""
-        return self._run(self.ops.stop_container(name, timeout))
+        deadline = stop_deadline(timeout)
+        return self._run(self.ops.stop_container(name, timeout), timeout=deadline)
 
     def get_container_status(self, name: str) -> dict[str, Any]:
         """Return ``{status, running, id, state, error}`` for a container."""
@@ -554,9 +555,10 @@ class AgentNodeService:
         """Drop caches and (unless ``compact`` is false) compact free memory."""
         return self._run(self.ops.compact_memory(drop_caches, compact))
 
-    def set_memory_guard(self, mode: str) -> Any:
-        """Set the node's memory guard to ``off`` or ``warn``."""
-        return self._run(self.ops.set_memory_guard(mode))
+    def set_memory_guard(self, mode: str, loading: list[str] | None = None) -> Any:
+        """Set the node's memory guard to ``off``, ``warn`` or ``stop``, and
+        say which deployments here are still loading."""
+        return self._run(self.ops.set_memory_guard(mode, loading))
 
     def probe_outbound(
         self,

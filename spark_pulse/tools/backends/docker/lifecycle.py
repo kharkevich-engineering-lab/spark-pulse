@@ -66,9 +66,10 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Callable, Iterator
 
-from spark_pulse.agent.errors import agent_too_old
+from spark_pulse.agent.errors import NodeUnreachable, UnreachableReason, agent_too_old
 from spark_pulse import tools
 from spark_pulse.config import config
+from spark_pulse.logging_setup import resolved, warn_once
 from spark_pulse.tools import run_state
 from spark_pulse.tools.backends.docker import (
     compaction,
@@ -301,6 +302,30 @@ LIVENESS_REFUSALS = 4
 #: Consecutive refusals so far, per run. In memory: a restart starts the count
 #: again, which can only delay a report.
 _refusals: dict[str, int] = {}
+#: Liveness is checked for several runs at once (the reconciler, a request that
+#: asks), and a check reads, counts and drops entries here. Every touch is under
+#: this lock, so a pass over the dict never meets a change to it and two checks
+#: of one run never lose a count.
+_refusals_lock = threading.Lock()
+
+
+def _forget_refusals(keep: set[str] | None = None, one: str | None = None) -> None:
+    """Drop the refusal counts of runs not in ``keep``, or of the run ``one``."""
+    with _refusals_lock:
+        if one is not None:
+            _refusals.pop(one, None)
+        if keep is not None:
+            for stale in [k for k in _refusals if k not in keep]:
+                _refusals.pop(stale, None)
+
+
+def _count_refusal(deployment_id: str) -> int:
+    """One more consecutive refusal for the run; the count so far."""
+    with _refusals_lock:
+        count = _refusals.get(deployment_id, 0) + 1
+        _refusals[deployment_id] = count
+        return count
+
 
 ALIVE = "alive"
 DEAD = "dead"
@@ -352,11 +377,10 @@ def check_liveness(
     """
     records = state._load_records()
     live = {str(r.get("id")) for r in records}
-    for stale in [k for k in _refusals if k not in live]:
-        _refusals.pop(stale, None)
+    _forget_refusals(keep=live)
     record = next((r for r in records if r.get("id") == deployment_id), None)
     if record is None or not _judgeable(record):
-        _refusals.pop(deployment_id, None)
+        _forget_refusals(one=deployment_id)
         return {"verdict": SKIP, "reason": ""}
 
     services = services or state.rank_services()
@@ -418,15 +442,14 @@ def check_liveness(
             unknown_reason = unknown_reason or f"{where}: {why}"
 
     if unknown_reason:
-        _refusals.pop(deployment_id, None)  # no refusal was added this pass
+        _forget_refusals(one=deployment_id)  # no refusal was added this pass
         return _unknown(unknown_reason)
 
     url = str(record.get("readiness_url") or "")
     if not url or probe_ready(url, model=str(record.get("served_model") or "")):
-        _refusals.pop(deployment_id, None)
+        _forget_refusals(one=deployment_id)
         return {"verdict": ALIVE, "reason": ""}
-    count = _refusals.get(deployment_id, 0) + 1
-    _refusals[deployment_id] = count
+    count = _count_refusal(deployment_id)
     if count < LIVENESS_REFUSALS:
         return {"verdict": ALIVE, "reason": ""}
     logger.debug("%s refused %d checks in a row", url, count)
@@ -451,7 +474,7 @@ def _liveness_dead(
     lifecycle lock wins, and so does one that marked the record while the
     probes were out — the write below is a compare-and-set.
     """
-    _refusals.pop(deployment_id, None)
+    _forget_refusals(one=deployment_id)
     lock = _lifecycle_lock(deployment_id)
     if not lock.acquire(blocking=False):
         return {"verdict": SKIP, "reason": ""}
@@ -484,6 +507,98 @@ def _liveness_dead(
             return {"verdict": SKIP, "reason": ""}
         gang = [dict(e) for e in entries]
         orphans = _teardown_entries(services, gang)
+        state._update_record(
+            deployment_id,
+            orphans=orphans,
+            final_logs={
+                str(e.get("rank", 0)): e["final_logs"]
+                for e in gang
+                if e.get("final_logs")
+            },
+        )
+    finally:
+        lock.release()
+    return {"verdict": DEAD, "reason": message}
+
+
+#: The statuses a node's memory guard may settle: a run that is serving or
+#: still starting. Anything else (stopping, stopped, error, a delete in flight)
+#: already has a verdict that stands.
+_GUARD_SETTLES = ("starting", "running")
+
+
+def guard_stopped(
+    deployment_id: str,
+    message: str,
+    services: Callable[[str], Any] | None = None,
+    killed: bool = False,
+    container: str = "",
+) -> dict[str, Any]:
+    """A node's memory guard stopped this run's container to save the node.
+
+    The guard acts on one container of the node it runs on; the run it belongs
+    to is a gang. This is the verdict of a dead engine for a different reason:
+    the run goes to ``error`` through :func:`state._record_error` with
+    ``message`` (what the guard saw, and what to change), and every rank is
+    torn down, exactly as a launch failure does it, so the other ranks do not
+    sit in a rendezvous nobody will join. Nothing restarts an ``error`` run
+    (the reconciler converges what *should* run, and this does not), so the
+    node is not given the same run again to run out of memory the same way.
+
+    ``killed`` is the guard's later word that SIGTERM was not enough: the
+    record already says the guard stopped it, and gains that sentence. A stop
+    or delete holding the lifecycle lock, or a run already settled, wins.
+
+    ``container`` is the name of the container the guard stopped, and it is
+    what ties the event to this run *as it is now*: the name carries the
+    generation, so an event that arrives late (the run was deleted and made
+    again, or redeployed) names a container this record no longer has, and
+    changes nothing. An event without a name is not settled either: when in
+    doubt the run is left as it is, and the event on the node stands.
+    """
+    lock = _lifecycle_lock(deployment_id)
+    if not lock.acquire(timeout=30):
+        return {"verdict": SKIP, "reason": ""}
+    try:
+        current = state.get_deployment(deployment_id)
+        if current is None:
+            return {"verdict": SKIP, "reason": ""}
+        names = {
+            str(e.get("container_name") or "") for e in state.rank_entries(current)
+        }
+        if not container or container not in names:
+            return {"verdict": SKIP, "reason": ""}
+        if killed:
+            held = str(current.get("error_message") or "")
+            if (
+                current.get("status") == "error"
+                and "memory guard" in held
+                and current.get("guard_container") == container
+            ):
+                if message not in held:
+                    state._update_record(
+                        deployment_id, error_message=f"{held} {message}"
+                    )
+                return {"verdict": DEAD, "reason": held}
+            return {"verdict": SKIP, "reason": ""}
+
+        def settles(record: dict[str, Any]) -> bool:
+            return (
+                record.get("status") in _GUARD_SETTLES
+                and not record.get("sync_intent")
+                and record.get("sync") not in ("in_progress", "deleting")
+            )
+
+        if not settles(current):
+            return {"verdict": SKIP, "reason": ""}
+        written = state._record_error(deployment_id, message, only_if=settles)
+        if written is None:
+            state.publish_event(EventType.HEALTH_CHECK_FAILED, deployment_id, message)
+            return {"verdict": SKIP, "reason": ""}
+        # Which container the guard stopped: a later kill is for this one only.
+        state._update_record(deployment_id, guard_container=container)
+        gang = [dict(e) for e in state.rank_entries(current)]
+        orphans = _teardown_entries(services or state.rank_services(), gang)
         state._update_record(
             deployment_id,
             orphans=orphans,
@@ -591,8 +706,16 @@ def _wait_rpc_workers(
             except NotLeader:
                 raise  # a deposed leader stops here; nothing below is its to settle
             except Exception as exc:  # a node that stopped answering
-                logger.debug("could not check rank %s: %s", rank_plan.rank, exc)
+                warn_once(
+                    logger,
+                    ("rank-check", name),
+                    "could not check %s while waiting for it: %s",
+                    name,
+                    exc,
+                )
                 status = {}
+            else:
+                resolved(("rank-check", name))
             if status and not status.get("running"):
                 raise NativeRuntimeError(
                     f"container {name} on {rank_plan.node or 'this machine'} "
@@ -791,8 +914,15 @@ def _wait_ready(
             except NotLeader:
                 raise  # a deposed leader stops here; nothing below is its to settle
             except Exception as exc:  # pragma: no cover - transport specific
-                logger.debug("could not check rank %s: %s", rank_plan.rank, exc)
+                warn_once(
+                    logger,
+                    ("rank-check", name),
+                    "could not check %s while waiting for it: %s",
+                    name,
+                    exc,
+                )
                 continue
+            resolved(("rank-check", name))
             reported = status.get("status")
             if reported == "unknown" or (
                 reported == "created"
@@ -1000,6 +1130,15 @@ def _teardown_entry(docker: Any, entry: dict[str, Any]) -> dict[str, Any] | None
         raise  # a deposed leader stops here; nothing below is its to settle
     except Exception as exc:
         logger.warning("Stopping %s failed: %s", name, exc)
+        if (
+            isinstance(exc, NodeUnreachable)
+            and exc.reason is UnreachableReason.TIMED_OUT
+        ):
+            # The node answered nothing in time: the stop may be under way. It
+            # is unknown, not unreachable, and the orphan sweep asks again.
+            return _orphan(
+                entry, "the stop did not finish in time; it is checked again"
+            )
         return _orphan(entry, f"the node could not be reached: {exc}")
     try:
         if _confirm_gone(docker, name):
@@ -2631,7 +2770,11 @@ def list_deployments(docker: Any | None = None) -> list[dict[str, Any]]:
                     ]
                 )
         except Exception as exc:  # pragma: no cover - best effort
-            logger.debug("could not resume readiness waits: %s", exc)
+            logger.warning(
+                "could not resume the readiness waits of runs that were still "
+                "starting: %s",
+                exc,
+            )
 
     return answer
 

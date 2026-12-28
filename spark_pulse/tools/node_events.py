@@ -83,6 +83,8 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
+from spark_pulse.tools import leadership
+from spark_pulse.logging_setup import warn_once
 from spark_pulse.agent.errors import agent_too_old
 from spark_pulse import tools
 from spark_pulse.db import Base, session_scope
@@ -375,8 +377,19 @@ def record(node_id: str, answer: Any, owners: dict[str, str] | None = None) -> i
 #: operator reading the run needs (#258): the kernel killed it, stalled it, or
 #: refused to register its memory with the fabric.
 RUN_EVENT_KINDS = frozenset(
-    {"mem.oom_kill", "mem.reclaim_stall", "net.rdma_reg_mr_failed"}
+    {
+        "mem.oom_kill",
+        "mem.reclaim_stall",
+        "net.rdma_reg_mr_failed",
+        "mem.guard_stop",
+        "mem.guard_kill",
+    }
 )
+
+#: What a node's memory guard says when it acted on one of our containers: it
+#: asked the engine to exit, or killed the container.
+GUARD_STOP_KIND = "mem.guard_stop"
+GUARD_KILL_KIND = "mem.guard_kill"
 
 
 def run_event_message(kind: str, comm: str, pid: int, detail: dict[str, str]) -> str:
@@ -392,7 +405,82 @@ def run_event_message(kind: str, comm: str, pid: int, detail: dict[str, str]) ->
     if kind == "net.rdma_reg_mr_failed":
         name = detail.get("errno_name") or detail.get("errno") or "an error"
         return f"RDMA memory registration failed for {who}: {name}"
+    if kind in (GUARD_STOP_KIND, GUARD_KILL_KIND):
+        what = "killed" if kind == GUARD_KILL_KIND else "asked to exit"
+        name = detail.get("container_name") or "a container"
+        if detail.get("outcome") == "no_target":
+            return f"The memory guard found nothing of ours to stop ({who} is the biggest user)"
+        return f"The memory guard {what}: {name}"
     return f"{kind}: {who}"
+
+
+def _gib(value: Any) -> str:
+    try:
+        return f"{int(value) / 2**30:.1f} GiB"
+    except (TypeError, ValueError):
+        return "an unknown amount"
+
+
+def guard_stop_message(
+    node: str, detail: dict[str, str], params: dict[str, Any] | None = None
+) -> str:
+    """What a run's error says when a node's memory guard stopped it: what the
+    guard saw, what the run held, and what to change. Plain words, with the
+    numbers, in the operator's terms (a run, a node)."""
+    held = int(detail.get("held_bytes") or 0)
+    total = int(detail.get("total_bytes") or 0)
+    floor = int(detail.get("floor_bytes") or 0)
+    seen = f"{_gib(detail.get('avail_bytes'))} left of {_gib(total)}"
+    psi = detail.get("psi_full_avg10")
+    if psi:
+        seen += f", the node stalled {psi}% of the time on memory"
+    if detail.get("why") == "falling_fast":
+        seen += ", and it was falling fast while the run loaded"
+    parts = [
+        f"The memory guard on {node} stopped this run before the node froze "
+        f"({seen}).",
+        f"Its container {detail.get('container_name') or 'a container'} held "
+        f"{_gib(held)}"
+        + (" and was still loading." if detail.get("loading") == "true" else "."),
+        (
+            "The engine could not be asked to exit, so it was killed (SIGKILL)."
+            if detail.get("signal") == "SIGKILL"
+            else "The engine was asked to exit (SIGTERM)."
+        ),
+    ]
+    # What to change: the run's own memory setting when it has one, lowered by
+    # what the node needed back, else the plain advice.
+    current = (params or {}).get("gpu_memory_utilization")
+    margin = 2 * floor
+    if held > margin and isinstance(current, (int, float)) and 0 < current <= 1:
+        lowered = max(0.1, round(float(current) * (held - margin) / held, 2))
+        parts.append(
+            f"Lower gpu_memory_utilization to {lowered} (it held {_gib(held)}) "
+            f"or stop what else runs on {node}."
+        )
+    else:
+        parts.append(
+            f"Give it less memory (it held {_gib(held)}) or stop what else runs "
+            f"on {node}."
+        )
+    return " ".join(parts)
+
+
+def guard_kill_message(detail: dict[str, str]) -> str:
+    """The SIGKILL, and what was seen afterwards: the outcome is what the guard
+    observed (the container's processes gone or not), never what it sent."""
+    why = {
+        "under_half_gib": "less than 0.5 GiB was left",
+        "stalled_on_memory": "the node was stalled on memory",
+        "did_not_exit": "it did not exit in time",
+        "still_falling": "memory kept falling",
+    }.get(detail.get("why", ""), "it did not exit")
+    if detail.get("outcome") == "not_exited":
+        return (
+            f"It was then killed (SIGKILL), because {why}, and its processes "
+            "were still there ten seconds later."
+        )
+    return f"It was then killed (SIGKILL), because {why}, and it exited."
 
 
 #: Stalls of one run in one container are one timeline entry a minute: a run
@@ -589,6 +677,8 @@ def _publish_for_runs(node_id: str, attributed: list[NodeEventRow]) -> None:
                 _collect_stall(node_id, row, detail)
                 continue
             message = run_event_message(row.kind, row.comm, int(row.pid), detail)
+            if row.kind in (GUARD_STOP_KIND, GUARD_KILL_KIND):
+                _settle_guard_stop(node_id, row, detail)
             if row.kind in CAUSE_KINDS:
                 annotate_failed_run(
                     row.run_id,
@@ -615,6 +705,65 @@ def _publish_for_runs(node_id: str, attributed: list[NodeEventRow]) -> None:
             )
         except Exception as exc:  # noqa: BLE001
             logger.debug("could not publish host event %s: %s", row.kind, exc)
+
+
+def _spawn(target: Any, *args: Any) -> None:
+    """Run ``target`` off the poll that found the event: settling a run asks
+    its nodes, and the poll must go on. Tests run it inline."""
+    threading.Thread(target=target, args=args, daemon=True).start()
+
+
+def _settle_guard_stop(node_id: str, row: NodeEventRow, detail: dict[str, str]) -> None:
+    """A node's guard stopped one of a run's containers: the run goes to
+    ``error`` and its gang comes down, with nothing to restart it. Only a
+    signal that was delivered counts; a guard that found nothing of ours to
+    stop, or whose SIGTERM reached nothing, leaves the run as it is (the
+    event on the node says what it saw).
+
+    The event names the container it stopped. It settles the run only if that
+    container is one the run has *now* (``lifecycle.guard_stopped`` checks the
+    name, which carries the generation): a late or repeated event for a run
+    that was replaced is an event and nothing more."""
+    killed = row.kind == GUARD_KILL_KIND
+    if detail.get("outcome") not in (("exited", "not_exited") if killed else ("sent",)):
+        return
+    container = detail.get("container_name", "")
+    if not container:
+        return
+    run_id = row.run_id or detail.get("deployment", "")
+    if not run_id:
+        return
+    from spark_pulse import tools
+
+    record = tools.deployment_records.get(run_id) or {}
+    message = guard_kill_message(detail) if killed else ""
+    if killed and not (
+        record.get("status") == "error"
+        and "memory guard" in str(record.get("error_message") or "")
+    ):
+        # The SIGTERM was never delivered (the guard said it could not write
+        # it), so nothing settled the run, and the kill is the first word the
+        # control plane has: it settles the run, with the whole account.
+        message = (
+            f"{guard_stop_message(node_id, detail, record.get('params'))} {message}"
+        )
+        killed = False
+    elif not killed:
+        message = guard_stop_message(node_id, detail, record.get("params"))
+
+    def settle() -> None:
+        from spark_pulse import tools
+
+        try:
+            tools.deploy_dispatch.guard_stopped(
+                run_id, message, killed=killed, container=container
+            )
+        except Exception as exc:  # noqa: BLE001 — the event on the node stands
+            logger.warning(
+                "could not settle %s after the memory guard: %s", run_id, exc
+            )
+
+    _spawn(settle)
 
 
 #: How far before a failure a host event may be and still be its cause (#258):
@@ -1193,8 +1342,15 @@ class EventSampler:
             began = time.monotonic()
             try:
                 self.poll_once()
+                leadership.loop_pass("node-events")
             except Exception as exc:  # noqa: BLE001 — one bad sweep is not the last
-                logger.warning("Node events sweep failed: %s", exc)
+                leadership.loop_failed("node-events", exc)
+                warn_once(
+                    logger,
+                    ("sweep", "node-events"),
+                    "Node events sweep failed: %s",
+                    exc,
+                )
             self._stop.wait(max(0.0, self._interval - (time.monotonic() - began)))
 
     def poll_once(self, services: Any | None = None) -> None:

@@ -39,9 +39,8 @@ does not accept then fails the release, and so does setting only some of them:
 
 The same job builds the Mac's helper (`scripts/build-helper.sh` with
 `TARGET=aarch64-apple-darwin`), signed and notarized as the agent is, with the
-identifier `com.sparkpulse.helper`. Like the Linux helpers it may fail without
-stopping the release, and the Mac's bundle then carries the agent alone; one that
-Apple did not notarize is not shipped. A join with
+identifier `com.sparkpulse.helper`. A failed build stops the release, and so does a
+helper Apple did not notarize. A join with
 `--helper`, `install-helper` or the node page installs it.
 
 | Secret | What it is |
@@ -56,10 +55,17 @@ Apple did not notarize is not shipped. A join with
 
 `scripts/check-darwin-agent.sh` checks both kinds.
 
-All three agent binaries are required: `release.sh` stops when one is missing,
-because the wheel would install and then fail to enrol a node of that kind. The
-helper is not, yet: a missing helper is a warning in the log and the wheel ships
-without it, until signing and its guard land.
+All three agent binaries and all three helpers are required: a build that fails
+stops the release, and so does a missing binary, because the wheel would install
+and then fail to enrol a node of that kind or leave it without its helper.
+
+The wheel is checked before anything is tagged or published. A `verify` job takes
+the wheel the `wheel` job built, the very file the release job uploads, and runs
+`scripts/check-wheel.py --require-agents` (contents, a clean virtualenv, a boot
+that answers `/health`, `/version` and `/`) and `scripts/check-upgrade.py` (the
+previous release's data started on this wheel). The release job needs it, so a
+wheel that fails leaves no tag, no GitHub release and nothing on PyPI. Every job
+of the release and test workflows has a `timeout-minutes`.
 
 ## Verifying a binary by hand
 
