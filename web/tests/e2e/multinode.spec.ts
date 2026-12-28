@@ -163,8 +163,10 @@ test("the deploy form's node selector adds a rank per peer, and warns about noth
   await expect(selector).toBeVisible();
 
   const peer = nodes.find((n) => !n.is_control_plane);
-  await selector.getByRole("checkbox", { checked: false }).first().check();
   expect(peer, "a peer should have been available to select").toBeTruthy();
+  // Picking both nodes by hand: the control node, then the peer.
+  const rows = selector.getByTestId("deploy-node-row");
+  for (let i = 0; i < (await rows.count()); i++) await rows.nth(i).getByRole("checkbox").check();
 
   await expect(page.getByTestId("deploy-world-size")).toContainText("2 nodes, ranks 0-1");
   // Picking a peer used to raise a warning box naming what had not been run.

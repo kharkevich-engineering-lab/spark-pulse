@@ -63,6 +63,13 @@ const CASES: Case[] = [
     body: { recipe_id: "r" },
   },
   {
+    name: "fetchPlacement",
+    call: () => api.fetchPlacement({ recipe_id: "r" }),
+    path: "/api/deployments/placement",
+    method: "POST",
+    body: { recipe_id: "r" },
+  },
+  {
     name: "planKubernetes",
     call: () => api.planKubernetes({ recipe_id: "r", hf_cache: "pvc" }),
     path: "/api/deployments/plan/kubernetes",

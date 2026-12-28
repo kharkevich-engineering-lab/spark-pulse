@@ -867,7 +867,21 @@
     "recipeDefaultEngine": "{engine} (recipe default)",
     "recipeDefault": "Recipe default",
     "noSchedulable": "No node takes new runs. Turn on Schedulable on a node's page first.",
-    "notSchedulableHidden": "Not shown: not schedulable ({names})."
+    "notSchedulableHidden": "Not shown: not schedulable ({names}).",
+    "nodeAuto": "Automatic",
+    "autoChoosing": "Choosing a node…",
+    "autoLeft": "{size} left after the run",
+    "autoFree": "{size} free",
+    "autoUnknown": "memory not read",
+    "autoHas": "has the model and the image",
+    "autoSpans": "{nodes}: the run spans {count} nodes",
+    "autoRefused": "No node was chosen: {reason}",
+    "autoFailed": "The node could not be chosen",
+    "nodeFree": "{size} free",
+    "nodeFreeUnknown": "memory not read",
+    "nodeRuns": "running {names}",
+    "nodeIdle": "nothing running",
+    "nodeLeader": "· leader"
   },
   "newRecipe": {
     "validationFailed": "Validation failed",

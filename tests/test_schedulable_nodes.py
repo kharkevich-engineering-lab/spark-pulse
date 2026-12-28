@@ -114,7 +114,7 @@ class TestThePlannerMatrix:
         assert first.status_code == 200, first.text
         body = first.json()
         assert len(body["nodes"]) == 1 and body["nodes"][0] in (PEER_A, PEER_B)
-        assert any("not schedulable" in w for w in body["warnings"])
+        assert body["placement"]["automatic"] is True
         assert _plan(client).json()["nodes"] == body["nodes"]
 
     def test_a_named_unschedulable_node_among_several_is_still_refused(

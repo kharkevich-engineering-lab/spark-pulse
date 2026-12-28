@@ -1296,6 +1296,35 @@ export interface DeployPlanRequest {
   skip_memory_fit?: boolean;
 }
 
+/** One node as the pre-flight sees a run on it (`node_choice.Candidate`). */
+export interface PlacementCandidate {
+  id: string;
+  label: string;
+  address: string;
+  is_control: boolean;
+  readable: boolean;
+  fits: boolean;
+  /** The model and the image are already there. */
+  ready: boolean;
+  /** Null when the node could not be asked: unknown, never zero. */
+  free_bytes: number | null;
+  left_bytes: number | null;
+  why_not: string;
+  holders: string[];
+}
+
+/** Where a run that names no node goes, and why (`resolve_placement`). */
+export interface Placement {
+  automatic: boolean;
+  /** What to send: a lone control node is its own address. */
+  nodes: string[];
+  labels: string[];
+  /** The server's own one-line account, in English. */
+  reason: string;
+  warnings: string[];
+  candidates: PlacementCandidate[];
+}
+
 /** How the HF cache reaches a pod in the Kubernetes preview (#164). */
 export type KubernetesHfCache = "pvc" | "hostPath";
 
@@ -1364,6 +1393,8 @@ export interface DeployRankPlan {
 }
 
 export interface DeployPlan {
+  /** Set when the run named no node and the control plane chose one. */
+  placement?: Placement | null;
   deployment_id: string;
   recipe_id: string;
   recipe_name: string;

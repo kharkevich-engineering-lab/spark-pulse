@@ -109,6 +109,31 @@ def plan_deployment(req: PlanRequest):
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+@router.post("/placement")
+def placement_for(req: PlanRequest):
+    """Where a run that names no node would go, and why: the picker's line.
+
+    The same answer the plan, the pre-flight and the create take, asked
+    without the rest of the plan. ``{"automatic": false}`` when only one node
+    could take the run. A refusal (it fits nowhere) is a 400 with each node's
+    figure.
+    """
+    try:
+        placement = tools.deploy_dispatch.resolve_placement(
+            req.recipe_id,
+            engine=req.engine,
+            variant=req.variant,
+            model=req.model,
+            params=req.params,
+            extra_args=req.extra_args,
+            nodes=req.nodes or None,
+            skip_memory_fit=req.skip_memory_fit,
+        )
+    except NativeRuntimeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return placement or {"automatic": False}
+
+
 class KubernetesPlanRequest(PlanRequest):
     """The preview's body, and how the HF cache reaches a pod."""
 
@@ -148,7 +173,17 @@ def plan_kubernetes(req: KubernetesPlanRequest):
 
 @router.post("")
 def create_deployment(req: dict):
-    """Start a run: pre-flight first, then the run is recorded and the nodes converge on it."""
+    """Start a run: pre-flight first, then the run is recorded and the nodes converge on it.
+
+    A request that names no node is placed on the node the placement rule
+    picks (the one with room), and the answer says which and why. The node is
+    chosen once, here, and the pre-flight and the create both take it.
+    """
+    with tools.deploy_dispatch.placing():
+        return _create(req)
+
+
+def _create(req: dict):
     recipe_id = req.get("recipe_id", "")
     name = req.get("name", recipe_id)
 
@@ -163,6 +198,27 @@ def create_deployment(req: dict):
     # refuse and how to explain it. The pre-flight gets them for the same
     # reason — otherwise it would check a port the deploy is not going to use.
     raw_params = req.get("params") or {}
+
+    try:
+        placement = tools.deploy_dispatch.resolve_placement(
+            recipe_id,
+            engine=req.get("engine"),
+            variant=req.get("variant"),
+            model=req.get("model"),
+            params=raw_params,
+            extra_args=req.get("extra_args") or [],
+            nodes=req.get("nodes") or None,
+            skip_memory_fit=bool(req.get("skip_memory_fit", False)),
+        )
+    except MemoryFitError as exc:
+        raise HTTPException(
+            status_code=400,
+            detail={"message": str(exc), "memory_fit": {"reason": exc.reason}},
+        ) from exc
+    except NativeRuntimeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if placement is not None:
+        req = {**req, "nodes": placement["nodes"]}
 
     preflight = None
     if not req.get("skip_preflight"):
@@ -180,6 +236,7 @@ def create_deployment(req: dict):
             extra_args=req.get("extra_args") or [],
             allow_missing_model=bool(req.get("allow_missing_model", False)),
             skip_memory_fit=bool(req.get("skip_memory_fit", False)),
+            placement=placement,
         )
     except MissingModelError as exc:
         # Structured, because there is something to *do* about this one and

@@ -2063,6 +2063,7 @@ def create_deployment(
     allow_missing_model: bool = False,
     skip_memory_fit: bool = False,
     wait: bool = False,
+    placement: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Plan and start in one call — the shape the deployments router wants.
 
@@ -2101,6 +2102,7 @@ def create_deployment(
         # Nothing has been pulled or written: a create is refused, and a run
         # that is already up is not touched (nothing re-plans it).
         raise NativeRuntimeError("; ".join(plan_obj.mod_errors))
+    plan_obj.placement = placement
 
     def _copies() -> list[replication.Copy]:
         copies, unasked = replication.needed(plan_obj)

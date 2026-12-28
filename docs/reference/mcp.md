@@ -180,10 +180,10 @@ Generated from `spark_pulse/mcp_tools.py` by `scripts/generate-reference.py`. *K
 | `render_launch` | read | `POST /api/engines/render` | Dry run: the per-rank launch command a recipe would get on an engine |
 | `list_deployments` | read | `GET /api/deployments` | Every run, live and finished. `phase` is the one state to read (queued · pulling · starting · running · stopping · stopped · deleting · error · unknown); `serves` is what it was started as. |
 | `get_deployment` | read | `GET /api/deployments/{id}` | One run, probed now: phase, ranks and their nodes, port, endpoint, error message |
-| `plan_deployment` | read | `POST /api/deployments/plan` | Dry run a deploy without starting anything: engine, image, model and whether it is downloaded, mods, the port, the rendered command, the memory budget per node and warnings |
+| `plan_deployment` | read | `POST /api/deployments/plan` | Dry run a deploy without starting anything: engine, image, model and whether it is downloaded, mods, the port, the rendered command, the memory budget per node and warnings. |
 | `plan_kubernetes` | read | `POST /api/deployments/plan/kubernetes` | The same run rendered as Kubernetes manifests, never applied, with findings for what the manifests needed that the run does not say |
 | `run_preflight` | read | `POST /api/preflight/run` | Check every node a deploy would touch: image, GPU, memory budget, ports, fabric, disk. |
-| `create_deployment` | write | `POST /api/deployments` | Deploy a recipe. Runs the pre-flight first and refuses a blocked one (the error carries each failed check). |
+| `create_deployment` | write | `POST /api/deployments` | Deploy a recipe. With no `nodes` it goes to the node with room, not always the control node, and the answer and the run's record carry `placement` (which node and why); it is refused with each node's figure when it fits nowhere. |
 | `stop_deployment` | destructive | `DELETE /api/deployments/{id}` | Stop a live run; its record stays as history. A run that has already ended is left as it is (`noop: true`), so asking again is safe. |
 | `remove_deployment` | destructive | `DELETE /api/deployments/{id}` | Delete a run's record and history, stopping its containers first when it is still live. |
 | `get_deployment_logs` | read | `GET /api/deployments/{id}/logs` | The last lines of a run's engine log |

@@ -867,7 +867,21 @@
     "recipeDefaultEngine": "{engine} (par défaut de la recette)",
     "recipeDefault": "Valeur par défaut de la recette",
     "noSchedulable": "Aucun nœud n'accepte de nouveaux runs. Activez d'abord Planifiable sur la page d'un nœud.",
-    "notSchedulableHidden": "Non affichés : non planifiables ({names})."
+    "notSchedulableHidden": "Non affichés : non planifiables ({names}).",
+    "nodeAuto": "Automatique",
+    "autoChoosing": "Choix d'un nœud…",
+    "autoLeft": "{size} libres après le run",
+    "autoFree": "{size} libres",
+    "autoUnknown": "mémoire non lue",
+    "autoHas": "a le modèle et l'image",
+    "autoSpans": "{nodes} : le run couvre {count} nœuds",
+    "autoRefused": "Aucun nœud choisi : {reason}",
+    "autoFailed": "Le nœud n'a pas pu être choisi",
+    "nodeFree": "{size} libres",
+    "nodeFreeUnknown": "mémoire non lue",
+    "nodeRuns": "exécute {names}",
+    "nodeIdle": "rien en cours",
+    "nodeLeader": "· chef"
   },
   "newRecipe": {
     "validationFailed": "Échec de la validation",

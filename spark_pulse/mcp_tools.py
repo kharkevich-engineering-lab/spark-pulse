@@ -52,7 +52,11 @@ MODEL_ID = _s("Hugging Face model id, e.g. Qwen/Qwen3-8B")
 IMAGE_REF = _s("Image reference, e.g. ghcr.io/org/vllm:0.1.0")
 NODE_ID = _s("Node id, as list_nodes reports it")
 NODE_ADDRESSES = _strings(
-    "Node addresses (list_nodes' `address`), head first. Empty means this machine alone"
+    "Node addresses (list_nodes' `address`), head first. Empty lets the "
+    "control plane choose: the schedulable node where the run fits, with "
+    "the model and image already there unless another has clearly more room, "
+    "then the most memory left, the control node on a tie. The answer's "
+    "`placement` says which node and why. Name a node to place it yourself"
 )
 TARGET_NODES = _strings("Node addresses (list_nodes' `address`) to act on")
 REVISION = _s("Revision: a branch, tag or commit sha")
@@ -827,7 +831,9 @@ TOOLS: list[Tool] = [
         "Plan a run",
         "Dry run a deploy without starting anything: engine, image, model "
         "and whether it is downloaded, mods, the port, the rendered command, "
-        "the memory budget per node and warnings",
+        "the memory budget per node and warnings. With no `nodes` the answer "
+        "carries `placement`: the node the run would go to, why, and each "
+        "candidate's figures; send that node to create_deployment",
         "POST",
         "/deployments/plan",
         properties={
@@ -886,7 +892,10 @@ TOOLS: list[Tool] = [
     Tool(
         "create_deployment",
         "Start a run",
-        "Deploy a recipe. Runs the pre-flight first and refuses a blocked one "
+        "Deploy a recipe. With no `nodes` it goes to the node with room, not "
+        "always the control node, and the answer and the run's record carry "
+        "`placement` (which node and why); it is refused with each node's "
+        "figure when it fits nowhere. Runs the pre-flight first and refuses a blocked one "
         "(the error carries each failed check). A model that is not "
         "downloaded is refused with `missing_model`; schedule_deployment "
         "downloads it and deploys when it lands. Returns at once; poll "
@@ -2090,6 +2099,10 @@ TOOLS_BY_NAME: dict[str, Tool] = {tool.name: tool for tool in TOOLS}
 #: REST routes with no tool, and why. The coverage test fails on a route that
 #: is in neither place.
 EXCLUDED_ROUTES: dict[str, str] = {
+    "POST /api/deployments/placement": (
+        "the picker's line for where a run with no node would go; "
+        "plan_deployment carries the same `placement` to a tool"
+    ),
     "GET /api/playground/runs": (
         "the picker's list of ready runs for the page; list_deployments says "
         "the same to a tool, with every run"

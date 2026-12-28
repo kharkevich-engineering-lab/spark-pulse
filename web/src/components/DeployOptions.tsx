@@ -11,7 +11,7 @@ recipe carries a vLLM `command` template and therefore pins itself to vLLM.
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useI18n, type Translator } from "@/lib/i18n";
 import { getConfig, useConfig } from "@/lib/config";
-import { fetchEngines, fetchModels, fetchNodes, planDeployment, runPreflight } from "@/lib/api";
+import { fetchEngines, fetchModels, fetchNodes, fetchPlacement, planDeployment, runPreflight } from "@/lib/api";
 import { KubernetesPreview } from "@/components/KubernetesPreview";
 import type {
   ClusterNode,
@@ -19,6 +19,7 @@ import type {
   DeployPlanRequest,
   EngineSummary,
   MemoryBudget,
+  Placement,
   PreflightReport,
   RecipeDetail,
 } from "@/lib/types";
@@ -33,10 +34,14 @@ export interface DeployOptionsValue {
   engine?: string;
   model?: string;
   extra_args?: string[];
-  /** Addresses this deployment should span. Empty/omitted means solo on the
-   *  control node — see the node selector below for why the control node's
-   *  own address is always the first entry once there is more than one. */
+  /** `auto` (the default) lets the control plane choose the node; `manual`
+   *  sends `nodes`, the ones the operator ticked. */
+  nodeMode?: "auto" | "manual";
+  /** The nodes the operator picked, leader first. Read only in `manual`. */
   nodes?: string[];
+  /** Where automatic resolved to, once. It is what is sent, so the preview,
+   *  the pre-flight and the create all name the node that was shown. */
+  placed?: string[];
   /** Tensor-parallel width. Undefined means "whatever the recipe declares";
    *  the form seeds it from there so the number on screen is the number sent. */
   tensor_parallel?: number;
@@ -49,6 +54,13 @@ export interface DeployOptionsValue {
   /** A memory fraction the operator typed, sent as `params.gpu_memory_utilization`.
    *  Undefined leaves the recipe's own. */
   gpu_memory_utilization?: number;
+}
+
+/** The nodes a request names: the operator's pick, or where automatic resolved
+ *  to. Undefined names none, and the control plane chooses at create. */
+export function requestNodes(value: DeployOptionsValue): string[] | undefined {
+  const named = value.nodeMode === "manual" ? value.nodes : value.placed;
+  return named?.length ? named : undefined;
 }
 
 /** The parallelism shape the form can express. `dp` is deliberately absent:
@@ -165,41 +177,22 @@ export function proposeParallelism(nodeCount: number, current: Parallelism): Par
   return { tensor_parallel: nodes, pipeline_parallel: 1 };
 }
 
-/** The peers a recipe's own shape asks for, before the operator ticks any.
- *
- * A recipe declaring `tensor_parallel: 2` is a two-node recipe, and the form
- * used to open it on one: the peer sat unticked inside a collapsed section,
- * so Deploy sent a solo request the server refused with "does not fit 1
- * node(s)" on a control plane with a second Spark enrolled and healthy. The
- * shape is the recipe's statement of how many nodes it wants, so the form
- * starts there.
- *
- * Registry order, and only peers that can be asked — a node marked dead is
- * not offered as a default. When too few are left the answer is no peers at
- * all rather than a partial set: a partial set is refused just the same, and
- * solo with the occupancy line saying why is the plainer state to land in.
- */
-export function defaultPeers(nodes: ClusterNode[], shape: Parallelism): string[] {
-  const wanted = occupancy(shape) - 1;
-  if (wanted < 1) return [];
-  const usable = nodes.filter(
-    (n) => !n.is_control_plane && isSchedulable(n) && n.state !== "dead" && n.agent?.connected !== false,
-  );
-  if (usable.length < wanted) return [];
-  return usable.slice(0, wanted).map((n) => n.address);
-}
-
-/** The nodes to name when the control node does not take runs: the lowest-id
- *  registered, schedulable, not-dead peers the shape occupies — the server's
- *  own default (`node_choice.default_nodes`) made visible so the operator can
- *  change it. Fewer when fewer exist; the caller proposes a shape that fits. */
-export function defaultWithoutControl(nodes: ClusterNode[], shape: Parallelism): string[] {
-  const wanted = Math.max(1, occupancy(shape));
-  return nodes
-    .filter((n) => !n.is_control_plane && isSchedulable(n) && n.state !== "dead")
-    .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
-    .slice(0, wanted)
-    .map((n) => n.address);
+/** Where automatic would go and why, in one line the operator can check. */
+export function describePlacement(placement: Placement, i18n: Translator): string {
+  const { t } = i18n;
+  if (placement.nodes.length > 1) {
+    return t("deployOptions.autoSpans", {
+      nodes: placement.labels.join(", "),
+      count: placement.nodes.length,
+    });
+  }
+  const chosen = placement.candidates.find((c) => c.address === placement.nodes[0]);
+  const parts: string[] = [];
+  if (chosen?.left_bytes != null) parts.push(t("deployOptions.autoLeft", { size: formatSize(chosen.left_bytes) }));
+  else if (chosen?.free_bytes != null) parts.push(t("deployOptions.autoFree", { size: formatSize(chosen.free_bytes) }));
+  else parts.push(t("deployOptions.autoUnknown"));
+  if (chosen?.ready) parts.push(t("deployOptions.autoHas"));
+  return `${placement.labels[0]}: ${parts.join(", ")}`;
 }
 
 /** The occupancy line: what this shape occupies against what is selected.
@@ -545,7 +538,7 @@ export default function DeployOptions({
   // Which preview request is the latest. A change to the options bumps it, so
   // an answer to an older question is dropped instead of drawn as the answer.
   const previewSeq = useRef(0);
-  const optionsKey = JSON.stringify(value);
+  const optionsKey = JSON.stringify({ ...value, placed: undefined });
   useEffect(() => {
     // A preview describes the options it was asked about; once they change it
     // is a stale answer, so it goes and the operator asks again.
@@ -656,9 +649,6 @@ export default function DeployOptions({
   const nodes = offered;
   const controlRecord = useMemo(() => offered.find((n) => n.is_control_plane), [offered]);
   const controlNode = controlRecord && isSchedulable(controlRecord) ? controlRecord : undefined;
-  // No control node leading is the same case whether its row is switched off or
-  // the deployment is control-only: the world size is the nodes picked.
-  const controlExcluded = offered.length > 0 && !controlNode && (!!controlRecord || controlOnly);
   const otherNodes = useMemo(() => offered.filter((n) => !n.is_control_plane && isSchedulable(n)), [offered]);
   const hiddenNodes = useMemo(() => offered.filter((n) => !isSchedulable(n)), [offered]);
 
@@ -667,23 +657,16 @@ export default function DeployOptions({
   // pre-flight and the create all read it, so a form that displayed 2 while
   // sending nothing would preview a deployment nobody asked for.
   //
-  // The nodes are seeded the same way, once the registry has answered: the
-  // peers the recipe's shape occupies, ticked. One effect rather than two,
-  // because both write the parent's value and two writes in one commit would
-  // each start from the same stale `value` and the second would drop the first.
+  // The nodes are not seeded: a form that names none is automatic, and the
+  // control plane chooses (see `resolve_placement`). A node the operator picked
+  // is checked against the registry in the same effect, because two effects
+  // writing the parent's value in one commit would each start from the same
+  // stale `value` and the second would drop the first.
   const seededFor = useRef<string | null>(null);
-  // Which recipe the nodes were seeded for, and under which control-only reading.
-  const nodesSeededRecipe = useRef<string | null>(null);
-  const nodesSeededControlOnly = useRef<boolean | null>(null);
-  // The array the seed wrote, so an edit by the operator is told apart from it.
-  const nodesEdited = useRef(false);
   useEffect(() => {
     let next: DeployOptionsValue | null = null;
     if (seededFor.current !== recipe.id) {
       seededFor.current = recipe.id;
-      nodesSeededRecipe.current = null;
-      nodesSeededControlOnly.current = null;
-      nodesEdited.current = false;
       setTpText(String(declared.tensor_parallel));
       setPpText(String(declared.pipeline_parallel));
       setTpTouched(false);
@@ -692,62 +675,29 @@ export default function DeployOptions({
       next = {
         ...value,
         ...declared,
+        nodeMode: "auto",
         nodes: undefined,
+        placed: undefined,
         port: undefined,
         gpu_memory_utilization: undefined,
       };
     }
-    // Once per recipe. The config may land after the nodes, flipping control-only
-    // on; that re-seeds only while the operator has not chosen nodes of their own.
-    const sameRecipe = nodesSeededRecipe.current === recipe.id;
-    const flipped = sameRecipe && nodesSeededControlOnly.current !== controlOnly;
-    const untouched = !nodesEdited.current;
-    if (nodes.length > 0 && (!sameRecipe || (flipped && untouched))) {
-      nodesSeededRecipe.current = recipe.id;
-      nodesSeededControlOnly.current = controlOnly;
-      if (controlExcluded) {
-        const chosen = defaultWithoutControl(nodes, declared);
-        if (chosen.length > 0) {
-          // Fewer nodes than the shape wants: propose one that fits, so the
-          // form is consistent rather than refused at Preview.
-          const fits = proposeParallelism(chosen.length, declared);
-          if (occupancy(fits) !== occupancy(declared)) {
-            setTpText(String(fits.tensor_parallel));
-            setPpText(String(fits.pipeline_parallel));
-            next = { ...(next ?? value), nodes: chosen, ...fits };
-          } else {
-            next = { ...(next ?? value), nodes: chosen };
-          }
-        }
-      } else {
-        const peers = defaultPeers(nodes, declared);
-        if (peers.length > 0 && controlNode) {
-          next = { ...(next ?? value), nodes: [controlNode.address, ...peers] };
-        }
-      }
-    }
-    // A node named earlier that is no longer offered (switched off, forgotten)
-    // is dropped, and the form is brought back to something the server accepts.
-    if (nodes.length > 0) {
+    // A node the operator picked that is no longer offered (switched off,
+    // forgotten) is dropped; with none left the form goes back to automatic.
+    if (nodes.length > 0 && (next ?? value).nodeMode === "manual") {
       const allowed = new Set([...(controlNode ? [controlNode.address] : []), ...otherNodes.map((n) => n.address)]);
-      const held = (next ?? value).nodes;
-      if (held && held.some((a) => !allowed.has(a))) {
-        const peersLeft = held.filter((a) => allowed.has(a) && a !== controlNode?.address);
-        const chosen = controlExcluded
-          ? peersLeft.length > 0
-            ? peersLeft
-            : defaultWithoutControl(nodes, declared)
-          : peersLeft.length > 0 && controlNode
-            ? [controlNode.address, ...peersLeft]
-            : undefined;
-        const count = controlExcluded ? Math.max(1, chosen?.length ?? 1) : 1 + peersLeft.length;
-        const fits = proposeParallelism(count, {
+      const held = (next ?? value).nodes ?? [];
+      if (held.some((a) => !allowed.has(a))) {
+        const left = held.filter((a) => allowed.has(a));
+        const fits = proposeParallelism(Math.max(1, left.length), {
           tensor_parallel: (next ?? value).tensor_parallel ?? declared.tensor_parallel,
           pipeline_parallel: (next ?? value).pipeline_parallel ?? declared.pipeline_parallel,
         });
         setTpText(String(fits.tensor_parallel));
         setPpText(String(fits.pipeline_parallel));
-        next = { ...(next ?? value), nodes: chosen && chosen.length > 0 ? chosen : undefined, ...fits };
+        next = left.length > 0
+          ? { ...(next ?? value), nodes: left, ...fits }
+          : { ...(next ?? value), nodeMode: "auto", nodes: undefined, ...declared };
       }
     }
     if (next) onChange(next);
@@ -755,7 +705,7 @@ export default function DeployOptions({
     // are read fresh from the render that changed it, and re-running on every
     // value change would undo the operator's own edits on the next keystroke.
   // eslint-disable-next-line react-hooks/exhaustive-deps -- seeded once per recipe and registry; value and onChange are read from the render that changed them
-  }, [recipe.id, nodes, controlOnly]);
+  }, [recipe.id, nodes]);
 
   /** What the form is currently asking for, whether or not the parent kept it. */
   const shape: Parallelism = {
@@ -766,45 +716,98 @@ export default function DeployOptions({
   const choices = useMemo(() => engineChoices(engines, recipe, i18n), [engines, recipe, i18n]);
   const unavailable = useMemo(() => choices.filter((c) => !c.supported), [choices]);
 
-  const selectedAddresses = useMemo(() => new Set(value.nodes ?? []), [value.nodes]);
-  const pickedPeers = otherNodes.filter((n) => selectedAddresses.has(n.address)).length;
-  const worldSize = controlExcluded ? Math.max(1, pickedPeers) : 1 + pickedPeers;
+  const manual = value.nodeMode === "manual";
+  const picked = manual ? (value.nodes ?? []) : [];
+  // A recipe that cannot span nodes picks exactly one; any other picks as many
+  // as the shape needs, and the shape follows the count.
+  const oneNodeRecipe = recipe.solo_only === true;
+  const choosable = (controlNode ? 1 : 0) + otherNodes.length;
+  const pickable = choosable >= 2;
+  // Automatic takes as many nodes as the shape occupies, up to those there are.
+  const worldSize = manual ? Math.max(1, picked.length) : Math.max(1, Math.min(occupancy(shape), choosable));
   // Live, so the mismatch is on screen before Preview is pressed rather than
   // arriving as a 400 afterwards. The server is still the one that decides.
   const fit = describeOccupancy(shape, worldSize, i18n);
 
-  const toggleNode = (address: string) => {
-    // An emptied selection is an edit too: the operator chose it.
-    nodesEdited.current = true;
-    const next = new Set(selectedAddresses);
-    if (next.has(address)) next.delete(address);
-    else next.add(address);
-    // Solo is "no peers picked", not "nothing in the set". The set always
-    // holds the control node's own address once anything has been picked, so
-    // testing the set for emptiness never fired: unticking the last peer left
-    // `nodes: [<control address>]` behind, which is a *cluster of one* — it
-    // plans with the machine's LAN address instead of 127.0.0.1 and carries
-    // the multi-node warning, for a deployment the operator asked to be solo.
-    let peers = otherNodes.filter((n) => next.has(n.address)).map((n) => n.address);
-    if (controlExcluded) {
-      // No fixed leader: the one already leading keeps rank 0, and a node
-      // ticked later joins behind it.
-      const held = (value.nodes ?? []).filter((a) => peers.includes(a));
-      peers = [...held, ...peers.filter((a) => !held.includes(a))];
+  // Where automatic would go, asked once for what the form asks for now. The
+  // answer is what the form then sends, so the node shown is the node used.
+  const [placement, setPlacement] = useState<Placement | null>(null);
+  const [placementError, setPlacementError] = useState<string | null>(null);
+  const [placementBusy, setPlacementBusy] = useState(false);
+  const placementSeq = useRef(0);
+  const latest = useRef(value);
+  latest.current = value;
+  const placementKey = JSON.stringify({
+    recipe: recipe.id,
+    engine: value.engine,
+    model: value.model,
+    args: value.extra_args,
+    params: deployParams(recipe, value),
+    on: open && pickable,
+    nodes,
+  });
+  useEffect(() => {
+    if (!open || !pickable) return;
+    const seq = ++placementSeq.current;
+    setPlacementBusy(true);
+    setPlacementError(null);
+    const settle = (placed: string[] | undefined) => {
+      const now = latest.current;
+      if (JSON.stringify(now.placed) !== JSON.stringify(placed)) onChange({ ...now, placed });
+    };
+    fetchPlacement({
+      recipe_id: recipe.id,
+      engine: value.engine || undefined,
+      model: value.model || undefined,
+      extra_args: value.extra_args ?? [],
+      params: deployParams(recipe, value),
+    })
+      .then((result) => {
+        if (seq !== placementSeq.current) return;
+        const found = result.automatic ? result : null;
+        setPlacement(found);
+        settle(found?.nodes);
+      })
+      .catch((e) => {
+        if (seq !== placementSeq.current) return;
+        setPlacement(null);
+        setPlacementError(e instanceof Error ? e.message : t("deployOptions.autoFailed"));
+        settle(undefined);
+      })
+      .finally(() => {
+        if (seq === placementSeq.current) setPlacementBusy(false);
+      });
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- asked again when what it depends on changes
+  }, [placementKey]);
+
+  /** Put the run back on the control plane's choice. */
+  const chooseAuto = () => {
+    const restored = tpTouched ? shape : declared;
+    setTpText(String(restored.tensor_parallel));
+    setPpText(String(restored.pipeline_parallel));
+    onChange({ ...value, nodeMode: "auto", nodes: undefined, ...restored });
+  };
+
+  /** Pick a node by hand. A one-node recipe takes exactly this one; a
+   *  cluster recipe adds or drops it, the control node leading when it is in
+   *  and the one leading staying first otherwise. At least one stays picked. */
+  const chooseNode = (address: string) => {
+    let chosen: string[];
+    if (oneNodeRecipe) {
+      chosen = [address];
+    } else {
+      chosen = picked.includes(address) ? picked.filter((a) => a !== address) : [...picked, address];
+      if (controlNode && chosen.includes(controlNode.address)) {
+        chosen = [controlNode.address, ...chosen.filter((a) => a !== controlNode.address)];
+      }
     }
-    // The control node is never deselectable, so it always leads the list —
-    // and always at rank 0, since the plan assigns ranks by array order.
-    const ordered = [...(controlNode ? [controlNode.address] : []), ...peers];
-    // `undefined`, not `[]`: a solo deploy is the one that names no nodes.
-    const chosen = peers.length === 0 ? undefined : ordered;
-    const count = controlExcluded ? Math.max(1, peers.length) : peers.length + 1;
-    // Propose a shape that fits the new count. Ticking a peer used to leave
-    // the form asking for two nodes with a tp of 1, which the server refuses
-    // — and no control here could raise it, so the tick was a dead end.
-    const proposed = tpTouched ? shape : proposeParallelism(count, shape);
+    if (chosen.length === 0) return;
+    // Propose a shape that fits the new count, so the form is consistent
+    // rather than refused at Preview.
+    const proposed = tpTouched ? shape : proposeParallelism(chosen.length, shape);
     setTpText(String(proposed.tensor_parallel));
     setPpText(String(proposed.pipeline_parallel));
-    onChange({ ...value, nodes: chosen, ...proposed });
+    onChange({ ...value, nodeMode: "manual", nodes: chosen, ...proposed });
   };
 
   /** Take a typed parallelism value, if it is one. Text that is not a whole
@@ -850,7 +853,7 @@ export default function DeployOptions({
       engine: value.engine || undefined,
       model: value.model || undefined,
       extra_args: value.extra_args ?? [],
-      nodes: value.nodes?.length ? value.nodes : undefined,
+      nodes: requestNodes(value),
       // The same body the deploy sends — see `deployParams`.
       params: deployParams(recipe, value),
     };
@@ -1055,7 +1058,7 @@ export default function DeployOptions({
             </p>
           )}
 
-          {(controlNode || controlExcluded ? otherNodes.length >= 1 : nodes.length >= 2) && (
+          {pickable && (
             <div data-testid="deploy-node-selector" className="space-y-2">
               <span className="text-[13px] font-medium">{t("deployOptions.nodes")}</span>
               {/* A node is a name and an address, which together are wider
@@ -1063,39 +1066,81 @@ export default function DeployOptions({
               <div
                 className="flex flex-col gap-2 p-2 rounded-sm bg-surface border border-line"
                 data-testid="deploy-nodes"
+                role={oneNodeRecipe ? "radiogroup" : "group"}
               >
-                {controlNode && (
-                  <label className="flex items-start gap-2 text-[14px] opacity-70">
-                    <input type="checkbox" checked disabled className="shrink-0 mt-1" />
-                    <span className="flex flex-wrap items-baseline gap-x-2 min-w-0">
-                      <span className="break-words">{controlNode.name}</span>
-                      <span className="font-mono text-[13px] text-muted break-all">
-                        {controlNode.address}
-                      </span>
-                      <span className="text-[13px] text-muted">
-                        {t("deployOptions.controlNode")}
-                      </span>
+                <label className="flex items-start gap-2 text-[14px]" data-testid="deploy-node-auto">
+                  <input
+                    type="radio"
+                    name="deploy-node"
+                    className="shrink-0 mt-1"
+                    checked={!manual}
+                    onChange={chooseAuto}
+                  />
+                  <span className="flex flex-col min-w-0">
+                    <span>{t("deployOptions.nodeAuto")}</span>
+                    <span
+                      className={`text-[13px] break-words ${placementError ? "text-warn" : "text-muted"}`}
+                      data-testid="deploy-node-auto-line"
+                    >
+                      {placementError
+                        ? t("deployOptions.autoRefused", { reason: placementError })
+                        : placement
+                          ? describePlacement(placement, i18n)
+                          : placementBusy
+                            ? t("deployOptions.autoChoosing")
+                            : ""}
                     </span>
-                  </label>
-                )}
-                {otherNodes.map((node) => (
-                  <label key={node.id} className="flex items-start gap-2 text-[14px]">
-                    <input
-                      type="checkbox"
-                      className="shrink-0 mt-1"
-                      checked={selectedAddresses.has(node.address)}
-                      // Without the control node a run needs one of these.
-                      disabled={controlExcluded && pickedPeers === 1 && selectedAddresses.has(node.address)}
-                      onChange={() => toggleNode(node.address)}
-                    />
-                    <span className="flex flex-wrap items-baseline gap-x-2 min-w-0">
-                      <span className="break-words">{node.name}</span>
-                      <span className="font-mono text-[13px] text-muted break-all">
-                        {node.address}
+                    {!manual &&
+                      (placement?.warnings ?? []).map((w) => (
+                        <span key={w} className="text-[13px] text-warn break-words">
+                          {w}
+                        </span>
+                      ))}
+                  </span>
+                </label>
+                {[...(controlNode ? [controlNode] : []), ...otherNodes].map((node) => {
+                  const figures = placement?.candidates.find((c) => c.address === node.address);
+                  const rank = picked.indexOf(node.address);
+                  return (
+                    <label key={node.id} className="flex items-start gap-2 text-[14px]" data-testid="deploy-node-row">
+                      <input
+                        type={oneNodeRecipe ? "radio" : "checkbox"}
+                        name="deploy-node"
+                        className="shrink-0 mt-1"
+                        checked={manual && rank >= 0}
+                        onChange={() => chooseNode(node.address)}
+                      />
+                      <span className="flex flex-col min-w-0">
+                        <span className="flex flex-wrap items-baseline gap-x-2 min-w-0">
+                          <span className="break-words">{node.name}</span>
+                          <span className="font-mono text-[13px] text-muted break-all">{node.address}</span>
+                          {node.is_control_plane && (
+                            <span className="text-[13px] text-muted">{t("deployOptions.controlNode")}</span>
+                          )}
+                          {manual && rank === 0 && picked.length > 1 && (
+                            <span className="text-[13px] text-muted" data-testid="deploy-node-leader">
+                              {t("deployOptions.nodeLeader")}
+                            </span>
+                          )}
+                        </span>
+                        {placement && (
+                          <span className="text-[13px] text-muted break-words" data-testid="deploy-node-figures">
+                            {figures?.free_bytes != null
+                              ? t("deployOptions.nodeFree", { size: formatSize(figures.free_bytes) })
+                              : t("deployOptions.nodeFreeUnknown")}
+                            {figures && figures.free_bytes != null
+                              ? ` · ${
+                                  figures.holders.length > 0
+                                    ? t("deployOptions.nodeRuns", { names: figures.holders.join(", ") })
+                                    : t("deployOptions.nodeIdle")
+                                }`
+                              : ""}
+                          </span>
+                        )}
                       </span>
-                    </span>
-                  </label>
-                ))}
+                    </label>
+                  );
+                })}
               </div>
               <p className="text-[13px] text-muted" data-testid="deploy-world-size">
                 {plural("deployOptions.worldSize", worldSize, { last: worldSize - 1 })}

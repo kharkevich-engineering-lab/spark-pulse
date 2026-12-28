@@ -363,6 +363,8 @@ class DeployPlan:
     #: record so a run keeps answering for what it was started as after its
     #: recipe is edited or uninstalled — the benchmark refusal reads it there.
     serves: str = "chat"
+    #: How the node was chosen when the request named none (the record keeps it).
+    placement: dict[str, Any] | None = None
     workdir: str = ""
     warnings: list[str] = field(default_factory=list)
     runtime: str = RUNTIME_NAME
@@ -759,6 +761,7 @@ def _record_from_plan(plan_obj: DeployPlan, status: str) -> dict[str, Any]:
         "image_ref": plan_obj.image_ref,
         "model": plan_obj.model,
         "serves": plan_obj.serves,
+        **({"placement": plan_obj.placement} if plan_obj.placement else {}),
         # Rank zero's name, kept as a scalar alias so every existing reader
         # — the health router, the UI, the upstream path — still resolves.
         "container_name": plan_obj.container.name,

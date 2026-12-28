@@ -89,8 +89,13 @@ class RunBackend(Protocol):
         extra_args: list[str] | None = None,
         allow_missing_model: bool = False,
         skip_memory_fit: bool = False,
+        placement: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Plan and launch a run; answer its record as first written."""
+        """Plan and launch a run; answer its record as first written.
+
+        ``placement`` is how its node was chosen, when the caller named none;
+        the record keeps it.
+        """
         ...
 
     def status(self, run_id: str) -> dict[str, Any] | None:

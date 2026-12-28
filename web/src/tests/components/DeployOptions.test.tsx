@@ -7,8 +7,6 @@ import DeployOptions, {
   describeImagePresence, describeModelPresence,
   describeModelSource,
   describeBudget,
-  defaultPeers,
-  defaultWithoutControl,
   describeOccupancy,
   eligibleEngines,
   engineChoices,
@@ -17,7 +15,9 @@ import DeployOptions, {
   occupancy,
   parseExtraArgs,
   parseFraction,
+  describePlacement,
   parsePort,
+  requestNodes,
   proposeParallelism,
   recipeParallelism,
   recipeFraction,
@@ -25,7 +25,7 @@ import DeployOptions, {
   takesLlmParams,
   type DeployOptionsValue,
 } from "@/components/DeployOptions";
-import type { ClusterNode, EngineSummary, MemoryBudget, RecipeDetail } from "@/lib/types";
+import type { ClusterNode, EngineSummary, MemoryBudget, Placement, RecipeDetail } from "@/lib/types";
 import { translatorFor } from "@/tests/translator";
 
 /** The helpers below take a translator; the dictionary they read is the one
@@ -36,12 +36,13 @@ vi.mock("@/lib/api", () => ({
   fetchEngines: vi.fn(),
   fetchModels: vi.fn(),
   fetchNodes: vi.fn(),
+  fetchPlacement: vi.fn(),
   planDeployment: vi.fn(),
   planKubernetes: vi.fn(),
   runPreflight: vi.fn(),
 }));
 
-import { fetchEngines, fetchModels, fetchNodes, planDeployment, runPreflight } from "@/lib/api";
+import { fetchEngines, fetchModels, fetchNodes, fetchPlacement, planDeployment, runPreflight } from "@/lib/api";
 
 // What /api/config says about the control agent; auto until a test says off.
 let controlAgent: "auto" | "off" = "auto";
@@ -345,6 +346,7 @@ describe("DeployOptions", () => {
       { id: "openai/gpt-oss-120b" },
     ] as never);
     vi.mocked(fetchNodes).mockResolvedValue([CONTROL_NODE]);
+    vi.mocked(fetchPlacement).mockResolvedValue({ automatic: false });
     vi.mocked(planDeployment).mockResolvedValue(PLAN as never);
     vi.mocked(runPreflight).mockResolvedValue(REPORT as never);
   });
@@ -779,56 +781,6 @@ describe("proposeParallelism", () => {
   });
 });
 
-describe("defaultWithoutControl", () => {
-  const two = { tensor_parallel: 2, pipeline_parallel: 1 };
-  it("takes the lowest-id schedulable peers the shape occupies", () => {
-    const off = node("spark-09", "10.0.0.19", { id: "peer-0", schedulable: false });
-    expect(defaultWithoutControl([CONTROL_NODE, PEER_NODE_2, off, PEER_NODE], two)).toEqual([
-      PEER_NODE.address,
-      PEER_NODE_2.address,
-    ]);
-  });
-
-  it("falls back to one node when too few are usable", () => {
-    expect(defaultWithoutControl([CONTROL_NODE, PEER_NODE], two)).toEqual([PEER_NODE.address]);
-    expect(defaultWithoutControl([CONTROL_NODE], two)).toEqual([]);
-  });
-});
-
-describe("defaultPeers", () => {
-  it("skips a peer that is not schedulable", () => {
-    const off = node("spark-09", "10.0.0.19", { id: "peer-0", schedulable: false });
-    expect(defaultPeers([CONTROL_NODE, off, PEER_NODE], { tensor_parallel: 2, pipeline_parallel: 1 })).toEqual([
-      PEER_NODE.address,
-    ]);
-  });
-
-  const two = { tensor_parallel: 2, pipeline_parallel: 1 };
-
-  it("picks as many peers as the shape occupies beyond the control node", () => {
-    expect(defaultPeers([CONTROL_NODE, PEER_NODE, PEER_NODE_2], two)).toEqual([PEER_NODE.address]);
-    expect(
-      defaultPeers([CONTROL_NODE, PEER_NODE, PEER_NODE_2], { tensor_parallel: 3, pipeline_parallel: 1 }),
-    ).toEqual([PEER_NODE.address, PEER_NODE_2.address]);
-  });
-
-  it("picks none for a solo shape", () => {
-    expect(defaultPeers([CONTROL_NODE, PEER_NODE], { tensor_parallel: 1, pipeline_parallel: 1 })).toEqual([]);
-  });
-
-  it("passes over a dead node and one whose agent is off the wire", () => {
-    const dead = node("dead", "10.0.0.20", { state: "dead" });
-    const gone = node("gone", "10.0.0.21", {
-      agent: { enrolled: true, connected: false } as ClusterNode["agent"],
-    });
-    expect(defaultPeers([CONTROL_NODE, dead, gone, PEER_NODE], two)).toEqual([PEER_NODE.address]);
-  });
-
-  it("picks none rather than a partial set when too few peers are usable", () => {
-    expect(defaultPeers([CONTROL_NODE, PEER_NODE], { tensor_parallel: 4, pipeline_parallel: 1 })).toEqual([]);
-  });
-});
-
 describe("describeOccupancy", () => {
   it("says a matching shape occupies exactly the nodes selected", () => {
     const fit = describeOccupancy({ tensor_parallel: 2, pipeline_parallel: 1 }, 2, EN);
@@ -908,14 +860,14 @@ describe("DeployOptions parallelism", () => {
     expect(screen.getByLabelText("Tensor parallel")).toHaveValue(1);
   });
 
-  /** The bug this control exists for: the node selector offered a topology the
-   *  form could not express, so ticking a peer produced a request the server
-   *  refuses and nothing on the page could raise the parallelism. */
-  it("proposes the shape that fits when a peer is ticked", async () => {
-    render(<ControlledDeployOptions recipe={V1_RECIPE} />);
+  it("proposes the shape that fits as nodes are picked", async () => {
+    render(<ControlledDeployOptions recipe={TP2_RECIPE} />);
     const user = await openOptions();
 
-    expect(screen.getByTestId("deploy-occupancy")).toHaveTextContent("occupies 1 node");
+    // Automatic takes as many nodes as the shape occupies.
+    expect(screen.getByTestId("deploy-occupancy")).toHaveTextContent("tp=2 pp=1 occupies 2 nodes");
+    await user.click(screen.getByLabelText(new RegExp(CONTROL_NODE.name)));
+    await waitFor(() => expect(screen.getByLabelText("Tensor parallel")).toHaveValue(1));
     await user.click(screen.getByLabelText(new RegExp(PEER_NODE.name)));
 
     await waitFor(() => expect(screen.getByLabelText("Tensor parallel")).toHaveValue(2));
@@ -923,10 +875,11 @@ describe("DeployOptions parallelism", () => {
     expect(screen.getByTestId("deploy-occupancy")).toHaveTextContent("tp=2 pp=1 occupies 2 nodes");
   });
 
-  it("follows the node count back down when the peer is unticked", async () => {
-    render(<ControlledDeployOptions recipe={V1_RECIPE} />);
+  it("follows the node count back down when a node is unticked", async () => {
+    render(<ControlledDeployOptions recipe={TP2_RECIPE} />);
     const user = await openOptions();
 
+    await user.click(screen.getByLabelText(new RegExp(CONTROL_NODE.name)));
     await user.click(screen.getByLabelText(new RegExp(PEER_NODE.name)));
     await waitFor(() => expect(screen.getByLabelText("Tensor parallel")).toHaveValue(2));
     await user.click(screen.getByLabelText(new RegExp(PEER_NODE.name)));
@@ -935,10 +888,7 @@ describe("DeployOptions parallelism", () => {
     expect(screen.getByTestId("deploy-occupancy")).toHaveTextContent("occupies 1 node");
   });
 
-  /** The bug from the cluster: a tp=2 recipe on a two-Spark control plane
-   *  opened with the peer unticked inside a collapsed section, so Deploy sent
-   *  a solo request and the server answered "does not fit 1 node(s)". */
-  it("opens a two-node recipe on two nodes, without the section being opened", async () => {
+  it("opens a two-node recipe on automatic, with its own shape", async () => {
     const onChange = vi.fn();
     function Spy() {
       const [value, setValue] = useState<DeployOptionsValue>({});
@@ -957,35 +907,27 @@ describe("DeployOptions parallelism", () => {
 
     await waitFor(() =>
       expect(onChange).toHaveBeenLastCalledWith(
-        expect.objectContaining({
-          nodes: [CONTROL_NODE.address, PEER_NODE.address],
-          tensor_parallel: 2,
-        }),
+        expect.objectContaining({ nodeMode: "auto", nodes: undefined, tensor_parallel: 2 }),
       ),
     );
-    const user = await openOptions();
-    expect(screen.getByLabelText(new RegExp(PEER_NODE.name))).toBeChecked();
-    expect(screen.getByLabelText(new RegExp(PEER_NODE_2.name))).not.toBeChecked();
+    await openOptions();
+    expect(screen.getByLabelText(/automatic/i)).toBeChecked();
+    expect(screen.getByLabelText(new RegExp(PEER_NODE.name))).not.toBeChecked();
+    expect(screen.getByTestId("deploy-world-size")).toHaveTextContent("2 nodes, ranks 0-1");
     expect(screen.getByTestId("deploy-occupancy")).toHaveTextContent("tp=2 pp=1 occupies 2 nodes");
-
-    // Unticking it is still the operator's call, and the shape follows.
-    await user.click(screen.getByLabelText(new RegExp(PEER_NODE.name)));
-    await waitFor(() => expect(screen.getByLabelText("Tensor parallel")).toHaveValue(1));
   });
 
-  it("ticks no peer for a recipe that runs on one node", async () => {
+  it("starts a recipe that runs on one node on automatic, with no node picked", async () => {
     render(<ControlledDeployOptions recipe={V1_RECIPE} />);
     await openOptions();
 
+    expect(screen.getByLabelText(/automatic/i)).toBeChecked();
     expect(screen.getByLabelText(new RegExp(PEER_NODE.name))).not.toBeChecked();
     expect(screen.getByTestId("deploy-world-size")).toHaveTextContent("1 node");
   });
 
-  /** A proposal is for a form still showing the recipe's number. Once an
-   *  operator has said what they want, the node count must not overwrite it —
-   *  it must show them the mismatch instead. */
   it("never overwrites a value the operator typed", async () => {
-    render(<ControlledDeployOptions recipe={V1_RECIPE} />);
+    render(<ControlledDeployOptions recipe={TP2_RECIPE} />);
     const user = await openOptions();
 
     const tp = screen.getByLabelText("Tensor parallel");
@@ -993,6 +935,7 @@ describe("DeployOptions parallelism", () => {
     await user.type(tp, "4");
     await waitFor(() => expect(tp).toHaveValue(4));
 
+    await user.click(screen.getByLabelText(new RegExp(CONTROL_NODE.name)));
     await user.click(screen.getByLabelText(new RegExp(PEER_NODE.name)));
     await waitFor(() => expect(screen.getByTestId("deploy-world-size")).toHaveTextContent("2 nodes"));
     expect(tp).toHaveValue(4);
@@ -1001,9 +944,10 @@ describe("DeployOptions parallelism", () => {
   });
 
   it("shows the mismatch live while a shape is being typed", async () => {
-    render(<ControlledDeployOptions recipe={V1_RECIPE} />);
+    render(<ControlledDeployOptions recipe={TP2_RECIPE} />);
     const user = await openOptions();
 
+    await user.click(screen.getByLabelText(new RegExp(CONTROL_NODE.name)));
     await user.click(screen.getByLabelText(new RegExp(PEER_NODE.name)));
     await waitFor(() =>
       expect(screen.getByTestId("deploy-occupancy")).toHaveTextContent("occupies 2 nodes"),
@@ -1034,9 +978,10 @@ describe("DeployOptions parallelism", () => {
   });
 
   it("sends the shape to the plan and the pre-flight, and the same one to both", async () => {
-    render(<ControlledDeployOptions recipe={V1_RECIPE} />);
+    render(<ControlledDeployOptions recipe={TP2_RECIPE} />);
     const user = await openOptions();
 
+    await user.click(screen.getByLabelText(new RegExp(CONTROL_NODE.name)));
     await user.click(screen.getByLabelText(new RegExp(PEER_NODE.name)));
     await waitFor(() => expect(screen.getByLabelText("Tensor parallel")).toHaveValue(2));
     await user.click(screen.getByRole("button", { name: /preview/i }));
@@ -1105,21 +1050,26 @@ describe("DeployOptions node selection", () => {
     expect(screen.queryByTestId("deploy-nodes")).not.toBeInTheDocument();
   });
 
-  it("lets the operator add nodes and reports the world size as ranks", async () => {
+  it("lets the operator pick nodes and reports the world size as ranks", async () => {
     vi.mocked(fetchNodes).mockResolvedValue([CONTROL_NODE, PEER_NODE, PEER_NODE_2]);
-    render(<ControlledDeployOptions recipe={V1_RECIPE} />);
+    render(<ControlledDeployOptions recipe={TP2_RECIPE} />);
     const user = userEvent.setup();
     await user.click(screen.getByRole("button", { name: /deploy options/i }));
 
     await waitFor(() => expect(screen.getByTestId("deploy-nodes")).toBeInTheDocument());
-    expect(screen.getByTestId("deploy-world-size")).toHaveTextContent("1 node, ranks 0-0");
+    expect(screen.getByTestId("deploy-world-size")).toHaveTextContent("2 nodes, ranks 0-1");
 
     await user.click(screen.getByLabelText(new RegExp(PEER_NODE.name)));
+    await waitFor(() =>
+      expect(screen.getByTestId("deploy-world-size")).toHaveTextContent("1 node, ranks 0-0"),
+    );
+
+    await user.click(screen.getByLabelText(new RegExp(PEER_NODE_2.name)));
     await waitFor(() =>
       expect(screen.getByTestId("deploy-world-size")).toHaveTextContent("2 nodes, ranks 0-1"),
     );
 
-    await user.click(screen.getByLabelText(new RegExp(PEER_NODE_2.name)));
+    await user.click(screen.getByLabelText(new RegExp(CONTROL_NODE.name)));
     await waitFor(() =>
       expect(screen.getByTestId("deploy-world-size")).toHaveTextContent("3 nodes, ranks 0-2"),
     );
@@ -1161,16 +1111,13 @@ describe("DeployOptions node selection", () => {
 
     await waitFor(() => expect(screen.getByTestId("deploy-nodes")).toBeInTheDocument());
     expect(screen.queryByLabelText(/spark-01/)).not.toBeInTheDocument();
-    // The lowest id is seeded, as the server would pick it; the last one
-    // ticked cannot be unticked.
-    expect(screen.getByLabelText(/spark-02/)).toBeChecked();
-    expect(screen.getByLabelText(/spark-02/)).toBeDisabled();
-    expect(screen.getByTestId("deploy-world-size")).toHaveTextContent("1 node, ranks 0-0");
+    expect(screen.getByLabelText(/automatic/i)).toBeChecked();
 
     await user.click(screen.getByLabelText(/spark-03/));
-    await waitFor(() => expect(screen.getByTestId("deploy-world-size")).toHaveTextContent("2 nodes"));
+    expect(screen.getByLabelText(/spark-03/)).toBeChecked();
+    expect(screen.getByLabelText(/automatic/i)).not.toBeChecked();
     expect(onChange).toHaveBeenLastCalledWith(
-      expect.objectContaining({ nodes: [PEER_NODE.address, PEER_NODE_2.address] }),
+      expect.objectContaining({ nodeMode: "manual", nodes: [PEER_NODE_2.address] }),
     );
   });
 
@@ -1190,9 +1137,9 @@ describe("DeployOptions node selection", () => {
     vi.mocked(fetchNodes).mockResolvedValue([PEER_NODE]);
     const { unmount } = render(<ControlledDeployOptions recipe={V1_RECIPE} />);
     await userEvent.setup().click(screen.getByRole("button", { name: /deploy options/i }));
-    await waitFor(() => expect(screen.getByTestId("deploy-nodes")).toBeInTheDocument());
-    expect(screen.getByLabelText(/spark-02/)).toBeChecked();
-    expect(screen.getByTestId("deploy-world-size")).toHaveTextContent("1 node, ranks 0-0");
+    // One node to choose from: nothing to pick, and the run is one node wide.
+    await waitFor(() => expect(screen.getByTestId("deploy-occupancy")).toBeInTheDocument());
+    expect(screen.queryByTestId("deploy-nodes")).not.toBeInTheDocument();
     expect(screen.getByTestId("deploy-occupancy")).toHaveTextContent("occupies 1 node");
     unmount();
 
@@ -1200,8 +1147,7 @@ describe("DeployOptions node selection", () => {
     render(<ControlledDeployOptions recipe={TP2_RECIPE} />);
     await userEvent.setup().click(screen.getByRole("button", { name: /deploy options/i }));
     await waitFor(() => expect(screen.getByTestId("deploy-nodes")).toBeInTheDocument());
-    expect(screen.getByLabelText(/spark-02/)).toBeChecked();
-    expect(screen.getByLabelText(/spark-03/)).toBeChecked();
+    expect(screen.getByLabelText(/automatic/i)).toBeChecked();
     expect(screen.getByTestId("deploy-world-size")).toHaveTextContent("2 nodes, ranks 0-1");
     expect(screen.getByTestId("deploy-occupancy")).toHaveTextContent("occupies 2 nodes");
   });
@@ -1209,12 +1155,16 @@ describe("DeployOptions node selection", () => {
   it("never offers a stale control row in a control-only deployment", async () => {
     controlAgent = "off";
     // /api/nodes reports the stale row as not schedulable.
-    vi.mocked(fetchNodes).mockResolvedValue([{ ...CONTROL_NODE, schedulable: false }, PEER_NODE]);
+    vi.mocked(fetchNodes).mockResolvedValue([
+      { ...CONTROL_NODE, schedulable: false },
+      PEER_NODE,
+      PEER_NODE_2,
+    ]);
     render(<ControlledDeployOptions recipe={V1_RECIPE} />);
     await userEvent.setup().click(screen.getByRole("button", { name: /deploy options/i }));
     await waitFor(() => expect(screen.getByTestId("deploy-nodes")).toBeInTheDocument());
     expect(screen.queryByLabelText(/spark-01/)).not.toBeInTheDocument();
-    expect(screen.getByLabelText(/spark-02/)).toBeChecked();
+    expect(screen.getByLabelText(/spark-02/)).toBeInTheDocument();
   });
 
   it("lists no stale control row as switched off in a control-only deployment", async () => {
@@ -1240,21 +1190,6 @@ describe("DeployOptions node selection", () => {
     expect(screen.getByLabelText(/spark-03/)).toBeChecked();
   });
 
-  it("treats an emptied selection as the operator's edit when the config lands late", async () => {
-    vi.mocked(fetchNodes).mockResolvedValue([CONTROL_NODE, PEER_NODE, PEER_NODE_2]);
-    const user = userEvent.setup();
-    const { rerender } = render(<ControlledDeployOptions recipe={V1_RECIPE} />);
-    await user.click(screen.getByRole("button", { name: /deploy options/i }));
-    await waitFor(() => expect(screen.getByTestId("deploy-nodes")).toBeInTheDocument());
-    // Tick a peer and untick it again: nothing is selected, and that is a choice.
-    await user.click(screen.getByLabelText(/spark-02/));
-    await user.click(screen.getByLabelText(/spark-02/));
-    controlAgent = "off";
-    rerender(<ControlledDeployOptions recipe={V1_RECIPE} />);
-    await waitFor(() => expect(screen.getByTestId("deploy-nodes")).toBeInTheDocument());
-    expect(screen.getByLabelText(/spark-02/)).not.toBeChecked();
-  });
-
   it("says so when no node takes runs", async () => {
     vi.mocked(fetchNodes).mockResolvedValue([{ ...CONTROL_NODE, schedulable: false }]);
     render(<ControlledDeployOptions recipe={V1_RECIPE} />);
@@ -1272,7 +1207,7 @@ describe("DeployOptions node selection", () => {
     expect(screen.queryByTestId("deploy-nodes")).not.toBeInTheDocument();
   });
 
-  it("drops a node switched off while the dialog was closed and brings the form back", async () => {
+  it("drops a node switched off while the dialog was closed and goes back to automatic", async () => {
     vi.mocked(fetchNodes).mockResolvedValue([CONTROL_NODE, PEER_NODE, PEER_NODE_2]);
     const onChange = vi.fn();
     function Harness() {
@@ -1294,27 +1229,28 @@ describe("DeployOptions node selection", () => {
     await user.click(toggle);
     await waitFor(() => expect(screen.getByTestId("deploy-nodes")).toBeInTheDocument());
     await user.click(screen.getByLabelText(/spark-02/));
-    await waitFor(() => expect(screen.getByTestId("deploy-world-size")).toHaveTextContent("2 nodes"));
+    await waitFor(() => expect(screen.getByLabelText(/spark-02/)).toBeChecked());
 
     // spark-02 is switched off elsewhere; reopening reads the registry again.
     vi.mocked(fetchNodes).mockResolvedValue([CONTROL_NODE, { ...PEER_NODE, schedulable: false }, PEER_NODE_2]);
     await user.click(toggle);
     await user.click(toggle);
     await waitFor(() => expect(screen.queryByLabelText(/spark-02/)).not.toBeInTheDocument());
-    expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ nodes: undefined }));
+    expect(onChange).toHaveBeenLastCalledWith(
+      expect.objectContaining({ nodeMode: "auto", nodes: undefined }),
+    );
+    expect(screen.getByLabelText(/automatic/i)).toBeChecked();
     expect(screen.getByTestId("deploy-world-size")).toHaveTextContent("1 node, ranks 0-0");
   });
 
-  /** Two nodes carried a warning box while multi-node was unproven. Two
-   *  nodes have since run and been measured, so the selector is a selector
-   *  and picking a peer says only how many ranks it makes. */
   it("raises no notice when more than one node is selected", async () => {
     vi.mocked(fetchNodes).mockResolvedValue([CONTROL_NODE, PEER_NODE]);
-    render(<ControlledDeployOptions recipe={V1_RECIPE} />);
+    render(<ControlledDeployOptions recipe={TP2_RECIPE} />);
     const user = userEvent.setup();
     await user.click(screen.getByRole("button", { name: /deploy options/i }));
 
     await waitFor(() => expect(screen.getByTestId("deploy-nodes")).toBeInTheDocument());
+    await user.click(screen.getByLabelText(new RegExp(CONTROL_NODE.name)));
     await user.click(screen.getByLabelText(new RegExp(PEER_NODE.name)));
 
     await waitFor(() =>
@@ -1323,26 +1259,32 @@ describe("DeployOptions node selection", () => {
     expect(screen.queryByRole("note")).not.toBeInTheDocument();
   });
 
-  it("keeps the control node checked and unclickable", async () => {
+  it("lets the control node be picked like any other", async () => {
     vi.mocked(fetchNodes).mockResolvedValue([CONTROL_NODE, PEER_NODE]);
-    render(<DeployOptions recipe={V1_RECIPE} value={{}} onChange={vi.fn()} />);
+    const onChange = vi.fn();
+    render(<DeployOptions recipe={V1_RECIPE} value={{}} onChange={onChange} />);
     const user = userEvent.setup();
     await user.click(screen.getByRole("button", { name: /deploy options/i }));
 
     await waitFor(() => expect(screen.getByTestId("deploy-nodes")).toBeInTheDocument());
-    const controlCheckbox = screen.getByLabelText(new RegExp(CONTROL_NODE.name)) as HTMLInputElement;
-    expect(controlCheckbox.checked).toBe(true);
-    expect(controlCheckbox.disabled).toBe(true);
+    const control = screen.getByLabelText(new RegExp(CONTROL_NODE.name)) as HTMLInputElement;
+    expect(control.disabled).toBe(false);
+    await user.click(control);
+    // Named alone, it plans as the unnamed solo run (the server normalises it).
+    expect(onChange).toHaveBeenLastCalledWith(
+      expect.objectContaining({ nodeMode: "manual", nodes: [CONTROL_NODE.address] }),
+    );
   });
 
   it("puts the control node first and sends only the selected addresses to the plan and pre-flight", async () => {
     vi.mocked(fetchNodes).mockResolvedValue([CONTROL_NODE, PEER_NODE, PEER_NODE_2]);
-    render(<ControlledDeployOptions recipe={V1_RECIPE} />);
+    render(<ControlledDeployOptions recipe={TP2_RECIPE} />);
     const user = userEvent.setup();
     await user.click(screen.getByRole("button", { name: /deploy options/i }));
 
     await waitFor(() => expect(screen.getByTestId("deploy-nodes")).toBeInTheDocument());
     await user.click(screen.getByLabelText(new RegExp(PEER_NODE.name)));
+    await user.click(screen.getByLabelText(new RegExp(CONTROL_NODE.name)));
     await user.click(screen.getByRole("button", { name: /preview/i }));
 
     await waitFor(() => expect(planDeployment).toHaveBeenCalled());
@@ -1353,6 +1295,8 @@ describe("DeployOptions node selection", () => {
     expect(vi.mocked(runPreflight).mock.calls[0][0]).toMatchObject({
       nodes: [CONTROL_NODE.address, PEER_NODE.address],
     });
+    // The one that leads says so.
+    expect(screen.getByTestId("deploy-node-leader")).toBeInTheDocument();
   });
 });
 
@@ -1535,38 +1479,21 @@ describe("DeployOptions when the form's own lookups fail", () => {
     expect(await screen.findByText("Could not read the engines: engines are down")).toBeInTheDocument();
   });
 
-  it("returns to a solo deployment when the last peer is unticked", async () => {
+  it("goes back to automatic when automatic is picked again", async () => {
     vi.mocked(fetchEngines).mockResolvedValue({ engines: [engine("vllm")] } as never);
     vi.mocked(fetchModels).mockResolvedValue([] as never);
     vi.mocked(fetchNodes).mockResolvedValue([CONTROL_NODE, PEER_NODE]);
 
-    const onChange = vi.fn();
-    render(<DeployOptions recipe={V1_RECIPE} value={{ nodes: [] }} onChange={onChange} />);
+    render(<ControlledDeployOptions recipe={V1_RECIPE} />);
     const user = userEvent.setup();
     await user.click(screen.getByRole("button", { name: /deploy options/i }));
     await waitFor(() => expect(screen.getByTestId("deploy-nodes")).toBeInTheDocument());
 
-    // Tick the peer, then untick it: the second call is the one that matters.
     await user.click(screen.getByLabelText(new RegExp(PEER_NODE.name)));
-    expect(onChange).toHaveBeenLastCalledWith(
-      expect.objectContaining({ nodes: [CONTROL_NODE.address, PEER_NODE.address] }),
-    );
-
-    onChange.mockClear();
-    render(
-      <DeployOptions
-        recipe={V1_RECIPE}
-        value={{ nodes: [CONTROL_NODE.address, PEER_NODE.address] }}
-        onChange={onChange}
-      />,
-    );
-    const [, second] = screen.getAllByRole("button", { name: /deploy options/i });
-    await user.click(second);
-    await waitFor(() => expect(screen.getAllByTestId("deploy-nodes")).toHaveLength(2));
-    const ticked = screen.getAllByLabelText(new RegExp(PEER_NODE.name))[1];
-    await user.click(ticked);
-
-    expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ nodes: undefined }));
+    expect(screen.getByLabelText(new RegExp(PEER_NODE.name))).toBeChecked();
+    await user.click(screen.getByLabelText(/automatic/i));
+    expect(screen.getByLabelText(/automatic/i)).toBeChecked();
+    expect(screen.getByLabelText(new RegExp(PEER_NODE.name))).not.toBeChecked();
   });
 });
 
@@ -2162,5 +2089,187 @@ describe("a recipe that serves pictures or video", () => {
 
     await waitFor(() => expect(planDeployment).toHaveBeenCalled());
     expect(vi.mocked(planDeployment).mock.calls[0][0]).toMatchObject({ recipe_id: "wan", params: {} });
+  });
+});
+
+const PLACED: Placement = {
+  automatic: true,
+  nodes: [PEER_NODE.address],
+  labels: ["spark-02"],
+  reason: "spark-02: 61 GiB left after the run",
+  warnings: [],
+  candidates: [
+    {
+      id: "control-1",
+      label: "spark-01",
+      address: CONTROL_NODE.address,
+      is_control: true,
+      readable: true,
+      fits: true,
+      ready: true,
+      free_bytes: 20 * GIB,
+      left_bytes: 12 * GIB,
+      why_not: "",
+      holders: ["qwen3-8b"],
+    },
+    {
+      id: "peer-1",
+      label: "spark-02",
+      address: PEER_NODE.address,
+      is_control: false,
+      readable: true,
+      fits: true,
+      ready: true,
+      free_bytes: 100 * GIB,
+      left_bytes: 61 * GIB,
+      why_not: "",
+      holders: [],
+    },
+  ],
+};
+
+describe("requestNodes", () => {
+  it("names the operator's pick in manual, where automatic resolved to otherwise", () => {
+    expect(requestNodes({ nodeMode: "manual", nodes: ["a"], placed: ["b"] })).toEqual(["a"]);
+    expect(requestNodes({ nodes: ["a"], placed: ["b"] })).toEqual(["b"]);
+    expect(requestNodes({ nodeMode: "auto", nodes: ["a"] })).toBeUndefined();
+    expect(requestNodes({ nodeMode: "manual", nodes: [] })).toBeUndefined();
+  });
+});
+
+describe("describePlacement", () => {
+  it("says where, how much is left, and that the model is there", () => {
+    expect(describePlacement(PLACED, EN)).toBe("spark-02: 61.0 GB left after the run, has the model and the image");
+  });
+
+  it("says the memory was not read rather than drawing it as zero", () => {
+    const unread = { ...PLACED, candidates: [{ ...PLACED.candidates[1], left_bytes: null, free_bytes: null, ready: false }] };
+    expect(describePlacement(unread, EN)).toBe("spark-02: memory not read");
+  });
+
+  it("names every node of a run that spans several", () => {
+    const spans = { ...PLACED, nodes: ["a", "b"], labels: ["spark-01", "spark-02"] };
+    expect(describePlacement(spans, EN)).toBe("spark-01, spark-02: the run spans 2 nodes");
+  });
+});
+
+describe("DeployOptions automatic placement", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(fetchEngines).mockResolvedValue({ engines: [engine("vllm")] } as never);
+    vi.mocked(fetchModels).mockResolvedValue([] as never);
+    vi.mocked(fetchNodes).mockResolvedValue([CONTROL_NODE, PEER_NODE]);
+    vi.mocked(fetchPlacement).mockResolvedValue(PLACED);
+    vi.mocked(planDeployment).mockResolvedValue(PLAN as never);
+    vi.mocked(runPreflight).mockResolvedValue(REPORT as never);
+  });
+
+  const openIt = async () => {
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: /deploy options/i }));
+    await waitFor(() => expect(screen.getByTestId("deploy-nodes")).toBeInTheDocument());
+    return user;
+  };
+
+  it("shows where it would go and why, first in the list", async () => {
+    render(<ControlledDeployOptions recipe={V1_RECIPE} />);
+    await openIt();
+    const line = await screen.findByTestId("deploy-node-auto-line");
+    await waitFor(() => expect(line).toHaveTextContent("spark-02: 61.0 GB left after the run, has the model and the image"));
+    const rows = screen.getAllByRole("radio");
+    expect(rows[0]).toBe(screen.getByLabelText(/automatic/i));
+  });
+
+  it("sends the node it resolved, to the preview and the pre-flight alike", async () => {
+    render(<ControlledDeployOptions recipe={V1_RECIPE} />);
+    const user = await openIt();
+    await waitFor(() => expect(screen.getByTestId("deploy-node-auto-line")).toHaveTextContent("spark-02"));
+    await user.click(screen.getByRole("button", { name: /preview/i }));
+
+    await waitFor(() => expect(planDeployment).toHaveBeenCalled());
+    expect(vi.mocked(planDeployment).mock.calls[0][0]).toMatchObject({ nodes: [PEER_NODE.address] });
+    await waitFor(() => expect(runPreflight).toHaveBeenCalled());
+    expect(vi.mocked(runPreflight).mock.calls[0][0]).toMatchObject({ nodes: [PEER_NODE.address] });
+  });
+
+  it("shows each node's free memory and what runs there", async () => {
+    render(<ControlledDeployOptions recipe={V1_RECIPE} />);
+    await openIt();
+    await waitFor(() => expect(screen.getAllByTestId("deploy-node-figures")).toHaveLength(2));
+    const [control, peer] = screen.getAllByTestId("deploy-node-figures");
+    expect(control).toHaveTextContent("20.0 GB free · running qwen3-8b");
+    expect(peer).toHaveTextContent("100.0 GB free · nothing running");
+  });
+
+  it("says when a node's memory was not read, and never draws it as zero", async () => {
+    vi.mocked(fetchPlacement).mockResolvedValue({
+      ...PLACED,
+      candidates: [{ ...PLACED.candidates[0], free_bytes: null, left_bytes: null }, PLACED.candidates[1]],
+    });
+    render(<ControlledDeployOptions recipe={V1_RECIPE} />);
+    await openIt();
+    await waitFor(() => expect(screen.getAllByTestId("deploy-node-figures")).toHaveLength(2));
+    expect(screen.getAllByTestId("deploy-node-figures")[0]).toHaveTextContent("memory not read");
+    expect(screen.getAllByTestId("deploy-node-figures")[0]).not.toHaveTextContent("0 B");
+  });
+
+  it("says why nothing was chosen when it fits nowhere", async () => {
+    vi.mocked(fetchPlacement).mockRejectedValue(new Error("no node has room: spark-01 (8 GiB left); spark-02 (3 GiB left)"));
+    render(<ControlledDeployOptions recipe={V1_RECIPE} />);
+    await openIt();
+    expect(await screen.findByTestId("deploy-node-auto-line")).toHaveTextContent("No node was chosen: no node has room");
+  });
+
+  it("repeats a warning about a node that could not be read", async () => {
+    vi.mocked(fetchPlacement).mockResolvedValue({ ...PLACED, warnings: ["spark-02 could not be read (no answer)"] });
+    render(<ControlledDeployOptions recipe={V1_RECIPE} />);
+    await openIt();
+    expect(await screen.findByText("spark-02 could not be read (no answer)")).toBeInTheDocument();
+  });
+
+  it("sends nothing and says nothing when only one node could take the run", async () => {
+    vi.mocked(fetchPlacement).mockResolvedValue({ automatic: false });
+    render(<ControlledDeployOptions recipe={V1_RECIPE} />);
+    const user = await openIt();
+    await user.click(screen.getByRole("button", { name: /preview/i }));
+    await waitFor(() => expect(planDeployment).toHaveBeenCalled());
+    expect(vi.mocked(planDeployment).mock.calls[0][0].nodes).toBeUndefined();
+    expect(screen.queryAllByTestId("deploy-node-figures")).toHaveLength(0);
+  });
+
+  it("names what the operator picked, whatever automatic resolved to", async () => {
+    render(<ControlledDeployOptions recipe={V1_RECIPE} />);
+    const user = await openIt();
+    await waitFor(() => expect(screen.getByTestId("deploy-node-auto-line")).toHaveTextContent("spark-02"));
+    await user.click(screen.getByLabelText(new RegExp(CONTROL_NODE.name)));
+    await user.click(screen.getByRole("button", { name: /preview/i }));
+    await waitFor(() => expect(planDeployment).toHaveBeenCalled());
+    expect(vi.mocked(planDeployment).mock.calls[0][0]).toMatchObject({ nodes: [CONTROL_NODE.address] });
+  });
+
+  it("takes exactly one node for a recipe that cannot span, and as many as the shape needs otherwise", async () => {
+    render(<ControlledDeployOptions recipe={{ ...V1_RECIPE, solo_only: true }} />);
+    const user = await openIt();
+    expect(screen.getAllByRole("radio")).toHaveLength(3);
+    await user.click(screen.getByLabelText(new RegExp(CONTROL_NODE.address.replace(/\./g, '\\.'))));
+    await user.click(screen.getByLabelText(new RegExp(PEER_NODE.address.replace(/\./g, '\\.'))));
+    expect(screen.getByLabelText(new RegExp(PEER_NODE.address.replace(/\./g, '\\.')))).toBeChecked();
+    expect(screen.getByLabelText(new RegExp(CONTROL_NODE.address.replace(/\./g, '\\.')))).not.toBeChecked();
+    expect(screen.getByTestId("deploy-world-size")).toHaveTextContent("1 node");
+  });
+
+  it("asks nothing while the options are closed, and nothing with one node", async () => {
+    render(<ControlledDeployOptions recipe={V1_RECIPE} />);
+    await waitFor(() => expect(fetchNodes).toHaveBeenCalled());
+    expect(fetchPlacement).not.toHaveBeenCalled();
+
+    vi.clearAllMocks();
+    vi.mocked(fetchNodes).mockResolvedValue([CONTROL_NODE]);
+    vi.mocked(fetchEngines).mockResolvedValue({ engines: [engine("vllm")] } as never);
+    vi.mocked(fetchModels).mockResolvedValue([] as never);
+    render(<ControlledDeployOptions recipe={V2_RECIPE} />);
+    await userEvent.setup().click(screen.getAllByRole("button", { name: /deploy options/i }).at(-1)!);
+    await waitFor(() => expect(screen.getAllByLabelText("Model override").length).toBeGreaterThan(0));
+    expect(fetchPlacement).not.toHaveBeenCalled();
   });
 });
