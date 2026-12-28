@@ -77,32 +77,33 @@ def test_chatty_libraries_are_held_at_warning_and_uvicorn_is_left_alone(
     assert list(logging.getLogger("uvicorn.error").handlers) == uvicorn_handlers
 
 
-def test_the_access_log_keeps_only_requests_that_failed(clean_root_logger, capsys):
+def test_the_access_log_drops_reads_that_worked_and_keeps_the_rest(
+    clean_root_logger,
+):
     access = logging.getLogger("uvicorn.access")
     logging_setup.configure_logging("info")
+
+    def line(method: str, status: int):
+        return access.makeRecord(
+            "uvicorn.access",
+            logging.INFO,
+            "",
+            0,
+            '%s - "%s %s HTTP/%s" %d',
+            ("1.2.3.4:5", method, "/api/x", "1.1", status),
+            None,
+        )
+
     try:
-        ok = access.makeRecord(
-            "uvicorn.access",
-            logging.INFO,
-            "",
-            0,
-            '%s - "%s %s HTTP/%s" %d',
-            ("1.2.3.4:5", "GET", "/api/nodes", "1.1", 200),
-            None,
-        )
-        bad = access.makeRecord(
-            "uvicorn.access",
-            logging.INFO,
-            "",
-            0,
-            '%s - "%s %s HTTP/%s" %d',
-            ("1.2.3.4:5", "GET", "/api/nodes", "1.1", 500),
-            None,
-        )
-        assert not access.filter(ok)
-        assert access.filter(bad)
+        for method in ("GET", "HEAD", "OPTIONS"):
+            assert not access.filter(line(method, 200))
+        for method in ("POST", "PUT", "PATCH", "DELETE"):
+            assert access.filter(line(method, 200)), method
+            assert access.filter(line(method, 204)), method
+        assert access.filter(line("GET", 500))
+        assert access.filter(line("GET", 404))
         logging_setup.configure_logging("debug")
-        assert access.filter(ok)
+        assert access.filter(line("GET", 200))
     finally:
         for f in list(access.filters):
             access.removeFilter(f)
@@ -476,6 +477,50 @@ async def test_a_start_that_fails_is_tried_again_on_the_backoff(monkeypatch, cap
     finally:
         await agent.stop()
     assert "no such binary" in caplog.text
+
+
+async def test_a_failed_start_counts_once_toward_keeps_dying(monkeypatch):
+    monkeypatch.setattr(local, "RESTART_BACKOFF", (0.01,))
+    tries = []
+    hold = asyncio.Event()
+
+    async def respawn():
+        tries.append(1)
+        if len(tries) >= 2:
+            await hold.wait()  # freeze the state after one failed start
+        raise FileNotFoundError("no such binary")
+
+    agent = local.LocalAgent(
+        await _spawn("import sys; sys.exit(1)"), "node-1", respawn=respawn
+    )
+    agent.supervise()
+    try:
+        await _until(lambda: len(tries) >= 2)
+        # One death, then one failed start: two, not three.
+        assert agent.consecutive_exits == 2
+        assert not agent.keeps_dying
+    finally:
+        hold.set()
+        await agent.stop()
+
+
+async def test_a_clean_exit_right_after_a_start_is_a_death_not_a_hand_over(
+    monkeypatch,
+):
+    monkeypatch.setattr(local, "RESTART_BACKOFF", (0.01,))
+    monkeypatch.setattr(local, "HANDOVER_PAUSE_SECONDS", 0.01)
+
+    async def respawn():
+        return await _spawn("pass")
+
+    agent = local.LocalAgent(await _spawn("pass"), "node-1", respawn=respawn)
+    agent.supervise()
+    try:
+        await _until(lambda: agent.keeps_dying)
+        assert agent.last_exit_code == 0
+        assert agent.health()["keeps_dying"] is True
+    finally:
+        await agent.stop()
 
 
 async def test_the_output_is_bounded_per_minute_and_never_blocks_the_agent(

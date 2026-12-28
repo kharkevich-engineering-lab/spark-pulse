@@ -63,6 +63,9 @@ RESTART_BACKOFF = (1.0, 2.0, 5.0, 15.0, 30.0, 60.0)
 #: backoff over.
 HEALTHY_AFTER_SECONDS = 60.0
 
+#: How long a hand-over (a clean exit) waits before the next agent starts.
+HANDOVER_PAUSE_SECONDS = 1.0
+
 #: This many deaths in a row, and the control plane says the agent keeps dying.
 KEEPS_DYING_AFTER = 3
 
@@ -100,6 +103,7 @@ class LocalAgent:
         self._respawn = respawn
         self._connected = connected
         self._stopping = False
+        self._handed_over = False
         self._spawned_at = time.monotonic()
         self.started_at = time.time()
         self.restarts = 0
@@ -152,11 +156,14 @@ class LocalAgent:
                 return
             ran = time.monotonic() - self._spawned_at
             self.last_exit_code, self.last_exit_at = code, time.time()
-            if code == 0:
-                # A clean exit is how an update hands over: say so once and
-                # start the new one at once, never as a failure.
+            if code == 0 and (ran >= HEALTHY_AFTER_SECONDS or not self._handed_over):
+                # A clean exit is how an update hands over: say so and start
+                # the new one at once, never as a failure. Only the first one,
+                # or one after a healthy run: an agent that exits cleanly again
+                # right after its start is dying, and takes the backoff below.
+                self._handed_over = True
                 self.consecutive_exits = 0
-                delay = 1.0
+                delay = HANDOVER_PAUSE_SECONDS
                 logger.info(
                     "the control node's agent exited cleanly; starting it again"
                 )
@@ -194,7 +201,8 @@ class LocalAgent:
                 assert self._respawn is not None
                 self.process = await self._respawn()
             except Exception as exc:  # noqa: BLE001 — try again after the backoff
-                self.consecutive_exits += 1
+                # Not counted here: the stand-in below ends at once and the
+                # next turn of the loop counts it, so it counts once.
                 logger.warning("could not start the control node's agent: %s", exc)
                 # Stand in for a process that has already ended, so the loop
                 # waits out its backoff and tries again.

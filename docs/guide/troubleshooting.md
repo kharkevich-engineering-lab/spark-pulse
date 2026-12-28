@@ -14,7 +14,7 @@ Where the logs are:
 | An agent on a Mac | `~/Library/Logs/spark-pulse/agent.log` |
 | A run | The run's **Logs** tab. A Mac keeps them in `~/Library/Logs/spark-pulse/runs/`. |
 
-The control plane writes plain lines, `LEVEL logger: message`, and the journal stamps them. The level is `info` unless `SPARK_PULSE_LOG_LEVEL` (or `log_level` in the settings file) says `debug`, `warning` or `error`. A control plane with nothing to report writes only its start-up lines. Its access log keeps the requests that failed (status 400 and above), and every line passes the same redaction as a run's command line, so a key given on a command line never reaches the journal. A failure that repeats on every pass is logged once and again only after it has cleared and come back. Set `debug` for a short while to see every pass.
+The control plane writes plain lines, `LEVEL logger: message`, and the journal stamps them. The level is `info` unless `SPARK_PULSE_LOG_LEVEL` (or `log_level` in the settings file) says `debug`, `warning` or `error`. A control plane with nothing to report writes only its start-up lines. Its access log leaves out the reads that worked (successful `GET`, `HEAD` and `OPTIONS`) and keeps every request that failed (status 400 and above) and every `POST`, `PUT`, `PATCH` and `DELETE`, so a stop or a delete is still in the journal. Every line passes the same redaction as a run's command line, so a key given on a command line never reaches the journal. A failure that repeats on every pass is logged once and again only after it has cleared and come back. Set `debug` for a short while to see every pass.
 
 The control node's own agent writes into the same log, each line prefixed `[control agent]`, at most 30 lines a minute (a line saying how many were left out follows a busier minute).
 
@@ -27,7 +27,7 @@ The Overview shows one line, **Spark Pulse itself is not working properly**, whe
 | The database does not answer | A read of the state database failed. The answer's `database.error` has the reason. | Check the disk and, for PostgreSQL, the connection. The control plane keeps trying. |
 | The *name* task has stopped running | A background task (the reconciler, a sampler, the updater) has not completed a pass in three of its periods: it died or is stuck in a call that never returns. | Read the log for the last error of that task, then restart the control plane. `loops[].last_error` has it too. |
 | The *name* task keeps failing | Its last pass raised. The loop goes on and tries again. | The log line has the cause, written once. |
-| The agent on this machine keeps stopping | The control node's own agent died three times in a row. The control plane starts it again after 1, 2, 5, 15, 30 and then 60 seconds. | Read the `[control agent]` lines just above for why it died. |
+| The agent on this machine keeps stopping | The control node's own agent died three times in a row (a clean exit right after its start counts as a death too). The control plane starts it again after 1, 2, 5, 15, 30 and then 60 seconds. | Read the `[control agent]` lines just above for why it died. |
 | The agent on this machine is not running | It has been down for more than 30 seconds. | The same lines. A control plane whose agent never starts does not finish starting. |
 
 A replica that is not the leader runs none of the tasks and reports none.

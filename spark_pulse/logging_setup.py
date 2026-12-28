@@ -12,7 +12,7 @@ their own handlers, reached the journal. This module sets it up once at start.
   way out, so a command line with ``--api-key X`` never reaches the journal.
 * uvicorn keeps its own handlers and does not propagate, so its lines are not
   written twice.
-* uvicorn's access log keeps only the requests that failed (400 and above).
+* uvicorn's access log drops successful GET, HEAD and OPTIONS; failures and every change are kept.
 * Libraries that narrate every request are held at WARNING.
 
 :func:`warn_once` is the other half: a failure that repeats every pass says so
@@ -59,20 +59,32 @@ class _RedactingFormatter(logging.Formatter):
         return redact_flags(super().format(record))
 
 
+#: Methods that only read. A successful one is noise; a successful change is
+#: the only trace of who stopped or deleted something, so it is kept.
+_READ_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+
+
 class _AccessFilter(logging.Filter):
-    """uvicorn's access log keeps the requests that failed.
+    """uvicorn's access log drops the reads that worked.
 
     A page open in a browser asks the API every few seconds, and a line for
-    each of them is hours of journal for no news. Anything that answered 400
-    or above is still written, and so is everything at ``debug``.
+    each of them is hours of journal for no news. Everything that failed
+    (400 and above) is kept, every POST, PUT, PATCH and DELETE is kept, and so
+    is everything at ``debug``. No path is left out by name: nothing posts on a
+    timer (the page polls with GET, and an agent talks to the control plane
+    over its own gRPC listener, not through uvicorn).
     """
 
     def filter(self, record: logging.LogRecord) -> bool:
         if logging.getLogger().level <= logging.DEBUG:
             return True
         args = record.args
-        status = args[-1] if isinstance(args, tuple) and args else None
-        return not isinstance(status, int) or status >= 400
+        if not isinstance(args, tuple) or len(args) < 5:
+            return True
+        method, status = str(args[1]).upper(), args[-1]
+        if not isinstance(status, int) or status >= 400:
+            return True
+        return method not in _READ_METHODS
 
 
 def resolve_level(value: object = None) -> int:
