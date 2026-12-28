@@ -37,6 +37,8 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from sqlalchemy.exc import IntegrityError
 
+from spark_pulse.tools import leadership
+from spark_pulse.logging_setup import warn_once
 from spark_pulse.db import Base, is_done, mark_done_within, session_scope
 from spark_pulse.tools import benchmark_figures
 
@@ -570,8 +572,15 @@ def _sweep_loop(stop: threading.Event) -> None:
     while not stop.is_set():
         try:
             sweep_interrupted()
+            leadership.loop_pass("benchmark-sweeper")
         except Exception as exc:  # noqa: BLE001 — try again next round
-            logger.warning("benchmark sweep failed: %s", exc)
+            leadership.loop_failed("benchmark-sweeper", exc)
+            warn_once(
+                logger,
+                ("sweep", "benchmark-sweeper", type(exc).__name__),
+                "benchmark sweep failed: %s",
+                exc,
+            )
         stop.wait(SWEEP_SECONDS)
 
 

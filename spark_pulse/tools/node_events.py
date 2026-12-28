@@ -83,6 +83,8 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
+from spark_pulse.tools import leadership
+from spark_pulse.logging_setup import warn_once
 from spark_pulse.agent.errors import agent_too_old
 from spark_pulse import tools
 from spark_pulse.db import Base, session_scope
@@ -1193,8 +1195,15 @@ class EventSampler:
             began = time.monotonic()
             try:
                 self.poll_once()
+                leadership.loop_pass("node-events")
             except Exception as exc:  # noqa: BLE001 — one bad sweep is not the last
-                logger.warning("Node events sweep failed: %s", exc)
+                leadership.loop_failed("node-events", exc)
+                warn_once(
+                    logger,
+                    ("sweep", "node-events", type(exc).__name__),
+                    "Node events sweep failed: %s",
+                    exc,
+                )
             self._stop.wait(max(0.0, self._interval - (time.monotonic() - began)))
 
     def poll_once(self, services: Any | None = None) -> None:

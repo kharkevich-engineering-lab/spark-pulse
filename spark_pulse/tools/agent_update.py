@@ -30,6 +30,8 @@ import threading
 import time
 from collections.abc import Callable
 from typing import Any
+from spark_pulse.tools import leadership
+from spark_pulse.logging_setup import warn_once
 from spark_pulse.agent.errors import STAGE_BEING_CHECKED
 
 logger = logging.getLogger(__name__)
@@ -1174,8 +1176,15 @@ def _run() -> None:
         try:
             if _auto_update_on():
                 sweep_once()
+            leadership.loop_pass("agent-update")
         except Exception as exc:  # a background loop must never die
-            logger.debug("agent auto-update sweep failed: %s", exc)
+            leadership.loop_failed("agent-update", exc)
+            warn_once(
+                logger,
+                ("sweep", "agent-update", type(exc).__name__),
+                "agent auto-update sweep failed: %s",
+                exc,
+            )
 
 
 def start_updater() -> None:

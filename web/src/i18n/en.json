@@ -1787,6 +1787,18 @@
   },
   "overview": {
     "heading": "Overview",
+    "controlPlane": {
+      "failing": "Spark Pulse itself is not working properly: {what}",
+      "more": {
+        "one": "{what}, and {count} more",
+        "other": "{what}, and {count} more"
+      },
+      "database": "the database does not answer",
+      "loopLate": "the {name} task has stopped running",
+      "loopFailing": "the {name} task keeps failing",
+      "agentDying": "the agent on this machine keeps stopping",
+      "agentDown": "the agent on this machine is not running"
+    },
     "deploy": "Deploy",
     "runningCount": {
       "one": "{count} run serving",

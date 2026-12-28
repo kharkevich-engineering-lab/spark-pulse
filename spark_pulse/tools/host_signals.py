@@ -46,6 +46,8 @@ from collections import deque
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
+from spark_pulse.tools import leadership
+from spark_pulse.logging_setup import warn_once
 from spark_pulse import tools
 from spark_pulse.config import config
 
@@ -411,8 +413,16 @@ class SignalSampler:
             began = time.monotonic()
             try:
                 self.sample_once()
+                leadership.loop_pass(self.thread_name)
             except Exception as exc:  # noqa: BLE001 — one bad sweep is not the last
-                logger.warning("%s sweep failed: %s", self.thread_name, exc)
+                leadership.loop_failed(self.thread_name, exc)
+                warn_once(
+                    logger,
+                    ("sweep", self.thread_name, type(exc).__name__),
+                    "%s sweep failed: %s",
+                    self.thread_name,
+                    exc,
+                )
             # The cadence is the interval from one sweep's start to the next's.
             self._stop.wait(max(0.0, self._interval - (time.monotonic() - began)))
 
