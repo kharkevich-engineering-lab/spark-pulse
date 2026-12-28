@@ -111,7 +111,7 @@ export default function GpuClockLimit({
   const draftMhz = Math.round(Number(draft));
   const inRange = draftMhz >= data.min_mhz && (max === 0 || draftMhz <= max);
   // Set, and kept, but not applied since the node last started: it failed at boot.
-  const idle = limit > 0 && data.persisted && !data.active;
+  const idle = limit > 0 && data.persisted === true && data.active === false;
   const effect = idle ? ({ kind: "none" } as const) : clockEffect(limit, stats.gpu[0]);
   const mhz = (n: number) => new Intl.NumberFormat(language).format(n);
   const describe = (name: string, n: number) =>
@@ -136,7 +136,7 @@ export default function GpuClockLimit({
               ? t("gpuClock.notApplied", { mhz: mhz(limit) })
               : t("gpuClock.limited", { mhz: mhz(limit) })
             : t("gpuClock.none")}
-          {limit > 0 && !idle && data.persisted && (
+          {limit > 0 && !idle && data.persisted === true && (
             <span className="ml-2 font-normal text-muted">{t("gpuClock.kept")}</span>
           )}
         </p>

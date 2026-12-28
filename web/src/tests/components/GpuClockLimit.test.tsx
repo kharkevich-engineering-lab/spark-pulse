@@ -111,6 +111,14 @@ describe("GpuClockLimit", () => {
     expect(setGpuClockLimit).toHaveBeenCalledWith("n", 2000);
   });
 
+  it("does not call a limit unapplied when systemd did not say", async () => {
+    vi.mocked(fetchGpuClockLimit).mockResolvedValue(read({ limit_mhz: 2200, persisted: null, active: null }));
+    render(<GpuClockLimit nodeId="n" stats={stats(2200)} />);
+    expect(await screen.findByTestId("gpu-clock-state")).toHaveTextContent("Limited to 2,200 MHz");
+    expect(screen.getByTestId("gpu-clock-state")).not.toHaveTextContent("Kept across restarts");
+    expect(screen.queryByRole("button", { name: "Apply again" })).toBeNull();
+  });
+
   it("removes the limit", async () => {
     vi.mocked(fetchGpuClockLimit).mockResolvedValue(read({ limit_mhz: 2200, persisted: true, active: true }));
     vi.mocked(setGpuClockLimit).mockResolvedValue(read());
