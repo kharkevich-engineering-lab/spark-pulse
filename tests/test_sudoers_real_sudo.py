@@ -27,9 +27,8 @@ FIXTURE = (
 )
 
 pytestmark = pytest.mark.skipif(
-    os.environ.get("SPARK_PULSE_SUDO_CONTAINERS") != "1"
-    or shutil.which("podman") is None,
-    reason="set SPARK_PULSE_SUDO_CONTAINERS=1 with podman installed",
+    os.environ.get("SPARK_PULSE_SUDO_CONTAINERS") != "1",
+    reason="set SPARK_PULSE_SUDO_CONTAINERS=1 (podman needed); the sudoers workflow does",
 )
 
 CHECK = r"""
@@ -70,14 +69,24 @@ t refused connection add type bridge con-name spark-pulse-br0 ifname br0 $P
 
 """
 
-#: image, and whether its sudo (1.9.10 and later) reads the regular expressions.
+#: image, and whether its sudo reads the rules: 1.9.10 and later does; an older
+#: one does not (Debian 11 rejects the file, Ubuntu 22.04 takes it and allows
+#: nothing), and neither does sudo-rs (0.2.8 on Ubuntu 25.10 takes it and allows
+#: nothing, 0.2.13 on Ubuntu 26.04 rejects it).
 IMAGES = [
     ("ubuntu:24.04", True),
     ("debian:12", True),
     ("fedora:latest", True),
     ("ubuntu:22.04", False),
     ("debian:11", False),
+    ("ubuntu:25.10", False),
+    ("ubuntu:26.04", False),
 ]
+
+
+def test_podman_is_there_when_the_containers_are_asked_for():
+    # A run that was asked for must not pass by skipping everything.
+    assert shutil.which("podman"), "SPARK_PULSE_SUDO_CONTAINERS=1 needs podman"
 
 
 @pytest.mark.parametrize(("image", "reads_regex"), IMAGES)

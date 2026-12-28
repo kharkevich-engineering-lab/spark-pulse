@@ -1673,6 +1673,102 @@ def test_the_old_wide_nmcli_rules_read_as_out_of_date():
     assert "out of date" in found.detail and "write the drop-ins again" in found.detail
 
 
+def test_an_old_sudo_does_not_hide_other_missing_drop_ins_nor_get_them_a_repair_it_cannot_do():
+    from spark_pulse.agent.doctor_checks import CheckContext, Reads
+    from spark_pulse.agent.doctor_checks.node import evaluate_agent_privilege
+
+    reads = Reads(values={"missing": ["memory", "tuning"], "unsupported": ["nmcli"]})
+    found = evaluate_agent_privilege(reads, CheckContext(now=0.0))
+    assert found.status == "warn" and found.verdict == FIXABLE
+    assert "missing memory, tuning" in found.detail
+    assert "older than 1.9.10" in found.detail and "nmcli" in found.detail
+    # The repair writes the two it can, and not the one this sudo cannot take.
+    assert found.dropins == ("memory", "tuning")
+    control = evaluate_agent_privilege(reads, CheckContext(now=0.0, control_node=True))
+    assert "--sudoers memory,tuning" in control.remedy
+    assert "nmcli" not in control.remedy.split("--sudoers ")[1]
+    # sudo-rs is named as itself.
+    rs = evaluate_agent_privilege(
+        Reads(values={**reads.values, "sudo_rs": True}), CheckContext(now=0.0)
+    )
+    assert "sudo-rs" in rs.detail
+
+
+def test_nothing_is_offered_for_a_rule_this_sudo_cannot_take_or_could_not_be_judged():
+    from spark_pulse.agent.doctor_checks import CheckContext, Reads
+    from spark_pulse.agent.doctor_checks.node import evaluate_agent_privilege
+
+    row = next(r for r in doctor_repairs.REPAIRS if r.id == "write-agent-sudoers")
+    old = evaluate_agent_privilege(
+        Reads(values={"missing": [], "unsupported": ["nmcli"]}), CheckContext(now=0.0)
+    )
+    unknown = evaluate_agent_privilege(
+        Reads(values={"missing": [], "undetermined": ["nmcli"]}),
+        CheckContext(now=0.0),
+    )
+    for finding in (old, unknown):
+        assert finding.status == "warn" and finding.verdict == NEEDS_HUMAN
+        assert finding.dropins == ()
+        assert not row.when(finding)
+    assert "could not tell which sudo" in unknown.detail
+    assert "sudo -V" in unknown.remedy
+    # With something to write, the row is offered.
+    some = evaluate_agent_privilege(
+        Reads(values={"missing": ["memory"], "undetermined": ["nmcli"]}),
+        CheckContext(now=0.0),
+    )
+    assert row.when(some) and some.dropins == ("memory", "tuning")
+
+
+def test_the_wide_rule_an_old_sudo_keeps_is_said_and_how_to_remove_it():
+    from spark_pulse.agent.doctor_checks import CheckContext, Reads
+    from spark_pulse.agent.doctor_checks.node import evaluate_agent_privilege
+
+    reads = Reads(values={"missing": [], "unsupported": ["nmcli"], "wide": ["nmcli"]})
+    found = evaluate_agent_privilege(reads, CheckContext(now=0.0))
+    for words in (
+        "still there and still works",
+        "cannot read the narrower one",
+        "the helper replaces the need",
+        "sudo rm /etc/sudoers.d/spark-pulse-agent-nmcli",
+    ):
+        assert words in found.detail, words
+    # With the helper running it is still said, and the finding is fine.
+    served = evaluate_agent_privilege(
+        reads,
+        CheckContext(now=0.0, helper_capabilities=("action.configure_fabric_port",)),
+    )
+    assert served.status == "ok" and "still there and still works" in served.detail
+
+
+@pytest.mark.asyncio
+async def test_the_repair_writes_the_named_kinds_and_a_rule_this_sudo_cannot_take_is_not_a_failure(
+    monkeypatch,
+):
+    from spark_pulse.agent import bootstrap
+    from spark_pulse.agent.doctor_checks.model import Finding as Found
+
+    seen = {}
+
+    async def fake(session, runner, caps, paths, install, *, bundle=None, kinds=None):
+        seen["kinds"] = tuple(kinds or ())
+        install.concede("sudoers-unsupported", "sudo-rs reads no such rule", "x")
+
+    monkeypatch.setattr(bootstrap, "install_sudoers_dropins", fake)
+    step = SimpleNamespace(
+        session=None, runner=None, caps=SimpleNamespace(user="alex"), paths=None
+    )
+    finding = Found("agent-privilege", "warn", "d", dropins=("memory", "tuning"))
+    repair = await doctor._ssh_write_sudoers(step, finding)
+    assert repair.applied and seen["kinds"] == ("memory", "tuning")
+
+    async def fails(session, runner, caps, paths, install, *, bundle=None, kinds=None):
+        install.concede("sudoers", "visudo rejected it", "x")
+
+    monkeypatch.setattr(bootstrap, "install_sudoers_dropins", fails)
+    assert not (await doctor._ssh_write_sudoers(step, finding)).applied
+
+
 def test_a_sudo_that_cannot_pin_values_gets_no_nmcli_rule_and_the_finding_says_so():
     from spark_pulse.agent.doctor_checks import CheckContext, Reads
     from spark_pulse.agent.doctor_checks.node import evaluate_agent_privilege

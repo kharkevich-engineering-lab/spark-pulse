@@ -962,23 +962,37 @@ fn agent_privilege(env: &Env) -> CheckFinding {
     let mut missing = Vec::new();
     let mut outdated = Vec::new();
     let mut unsupported = Vec::new();
+    let mut undetermined = Vec::new();
+    // Unsupported, and the wide rules an older release wrote are still listed:
+    // they keep working, and stay until a person removes them.
+    let mut wide = Vec::new();
     let mut expected_kinds = Vec::new();
     // What this machine's sudo can pin decides what the drop-ins are written as.
-    let support = crate::render::sudo_support(&env.exec.run("sudo", &["-V"], EXEC_TIMEOUT).stdout);
-    // An unreadable version is not held against the node: the rules are
-    // expected in their regular-expression form, as on a current sudo.
-    let support = if support == crate::render::SudoSupport::Unknown {
-        crate::render::SudoSupport::Regex
-    } else {
-        support
-    };
+    // The installer asks the same way (`render::detect_sudo`).
+    let support = crate::render::detect_sudo(&|program, args| {
+        let ran = env.exec.run(program, args, EXEC_TIMEOUT);
+        (ran.code == 0 && !ran.timed_out).then_some(ran.stdout)
+    });
     for (kind, _) in crate::render::DROPINS {
         expected_kinds.push(kind.to_string());
-        let Ok(text) = crate::render::sudoers_for(kind, "agent", support) else {
-            // A sudo that cannot pin the rule gets no drop-in: not missing,
-            // which no write would fix, but unsupported.
-            unsupported.push(kind.to_string());
-            continue;
+        let text = match crate::render::sudoers_for(kind, "agent", support) {
+            Ok(text) => text,
+            Err(error) if error.downcast_ref::<crate::render::NotWritable>().is_some() => {
+                // Not missing: no write would fix it. Either this sudo cannot
+                // read the rule, or it could not be asked, and then the node
+                // is not judged at all.
+                if support == crate::render::SudoSupport::Unknown {
+                    undetermined.push(kind.to_string());
+                } else {
+                    unsupported.push(kind.to_string());
+                    let legacy = crate::render::legacy_commands(kind);
+                    if !legacy.is_empty() && legacy.iter().all(|c| listed.contains(c)) {
+                        wide.push(kind.to_string());
+                    }
+                }
+                continue;
+            }
+            Err(_) => continue,
         };
         let commands = expected_commands(&text);
         if !commands.iter().all(|c| listed.contains(c)) {
@@ -990,6 +1004,7 @@ fn agent_privilege(env: &Env) -> CheckFinding {
             }
         }
     }
+    let sudo_rs = support == crate::render::SudoSupport::SudoRs;
     read_ok(
         "agent_privilege",
         vec![
@@ -999,6 +1014,9 @@ fn agent_privilege(env: &Env) -> CheckFinding {
             list("missing", &missing),
             list("outdated", &outdated),
             list("unsupported", &unsupported),
+            list("undetermined", &undetermined),
+            list("wide", &wide),
+            flag("sudo_rs", sudo_rs),
             list("dropins", &expected_kinds),
         ],
     )
@@ -2969,6 +2987,10 @@ mod tests {
         assert!(found.is_empty());
     }
 
+    /// What `sudo -V` says on a current sudo, as the installer asks for it.
+    const CURRENT_SUDO: (&str, i32, &str, &str) =
+        ("env LC_ALL=C sudo -V", 0, "Sudo version 1.9.15p5\n", "");
+
     const LISTING_HEAD: &str = "User spark may run the following commands on dgx:\n";
 
     fn all_dropin_commands() -> Vec<String> {
@@ -2997,7 +3019,7 @@ mod tests {
             listing.push_str(command);
         }
         listing.push('\n');
-        let exec = Table::new(&[("sudo -n -l", 0, &listing, "")]);
+        let exec = Table::new(&[("sudo -n -l", 0, &listing, ""), CURRENT_SUDO]);
         let found = ask(&scratch("sudo-ok"), &exec, "agent_privilege", |_| {});
         assert!(list_of(&found[0], "missing").is_empty());
         assert!(!flag_of(&found[0], "blocked"));
@@ -3014,7 +3036,7 @@ mod tests {
                 .unwrap(),
         );
         let listing = format!("{LISTING_HEAD}    (root) NOPASSWD: {}\n", nmcli.join(", "));
-        let exec = Table::new(&[("sudo -n -l", 0, &listing, "")]);
+        let exec = Table::new(&[("sudo -n -l", 0, &listing, ""), CURRENT_SUDO]);
         let found = ask(&scratch("sudo-partial"), &exec, "agent_privilege", |_| {});
         assert_eq!(list_of(&found[0], "missing"), vec!["memory", "tuning"]);
     }
@@ -3023,31 +3045,81 @@ mod tests {
     fn the_old_wildcard_rules_read_as_out_of_date_not_as_absent() {
         let legacy = crate::render::legacy_commands("nmcli");
         let listing = format!("{LISTING_HEAD}    (root) NOPASSWD: {}\n", legacy.join(", "));
-        let exec = Table::new(&[("sudo -n -l", 0, &listing, "")]);
+        let exec = Table::new(&[("sudo -n -l", 0, &listing, ""), CURRENT_SUDO]);
         let found = ask(&scratch("sudo-legacy"), &exec, "agent_privilege", |_| {});
         assert!(list_of(&found[0], "missing").contains(&"nmcli".to_string()));
         assert_eq!(list_of(&found[0], "outdated"), vec!["nmcli"]);
         // A node with no nmcli drop-in at all is missing it, not out of date.
-        let none = Table::new(&[("sudo -n -l", 0, LISTING_HEAD, "")]);
+        let none = Table::new(&[("sudo -n -l", 0, LISTING_HEAD, ""), CURRENT_SUDO]);
         let found = ask(&scratch("sudo-none"), &none, "agent_privilege", |_| {});
         assert!(list_of(&found[0], "outdated").is_empty());
     }
 
+    fn with_sudo(version: &'static str, listing: &str) -> Table {
+        Table::new(&[
+            ("sudo -n -l", 0, listing, ""),
+            ("env LC_ALL=C sudo -V", 0, version, ""),
+        ])
+    }
+
     #[test]
-    fn a_sudo_without_regular_expressions_has_no_nmcli_rule_to_miss() {
-        let exec = Table::new(&[
-            ("sudo -n -l", 0, LISTING_HEAD, ""),
-            ("sudo -V", 0, "Sudo version 1.9.9\n", ""),
-        ]);
-        let found = ask(&scratch("sudo-old"), &exec, "agent_privilege", |_| {});
+    fn an_old_sudo_has_no_nmcli_rule_to_miss_and_hides_nothing_else() {
+        for (name, version, rs) in [
+            ("old", "Sudo version 1.9.9\n", false),
+            ("rs", "sudo-rs 0.2.8\n", true),
+        ] {
+            let found = ask(
+                &scratch(&format!("sudo-{name}")),
+                &with_sudo(version, LISTING_HEAD),
+                "agent_privilege",
+                |_| {},
+            );
+            assert_eq!(list_of(&found[0], "unsupported"), vec!["nmcli"]);
+            assert_eq!(list_of(&found[0], "missing"), vec!["memory", "tuning"]);
+            assert!(list_of(&found[0], "undetermined").is_empty());
+            assert!(list_of(&found[0], "wide").is_empty());
+            assert_eq!(flag_of(&found[0], "sudo_rs"), rs);
+        }
+    }
+
+    #[test]
+    fn the_wide_rules_left_on_an_old_sudo_are_named() {
+        let legacy = crate::render::legacy_commands("nmcli");
+        let listing = format!("{LISTING_HEAD}    (root) NOPASSWD: {}\n", legacy.join(", "));
+        let found = ask(
+            &scratch("sudo-old-wide"),
+            &with_sudo("Sudo version 1.9.5p2\n", &listing),
+            "agent_privilege",
+            |_| {},
+        );
         assert_eq!(list_of(&found[0], "unsupported"), vec!["nmcli"]);
-        assert_eq!(list_of(&found[0], "missing"), vec!["memory", "tuning"]);
+        assert_eq!(list_of(&found[0], "wide"), vec!["nmcli"]);
+    }
+
+    #[test]
+    fn a_sudo_that_cannot_be_asked_is_not_judged_for_nmcli() {
+        // `sudo -V` unscripted (not found), failing, or unreadable.
+        for (name, exec) in [
+            ("none", Table::new(&[("sudo -n -l", 0, LISTING_HEAD, "")])),
+            ("garbled", with_sudo("what is this\n", LISTING_HEAD)),
+        ] {
+            let found = ask(
+                &scratch(&format!("sudo-unknown-{name}")),
+                &exec,
+                "agent_privilege",
+                |_| {},
+            );
+            assert_eq!(list_of(&found[0], "undetermined"), vec!["nmcli"]);
+            assert!(list_of(&found[0], "unsupported").is_empty());
+            assert!(!list_of(&found[0], "missing").contains(&"nmcli".to_string()));
+            assert_eq!(list_of(&found[0], "missing"), vec!["memory", "tuning"]);
+        }
     }
 
     #[test]
     fn unrestricted_sudo_grants_every_command() {
         let listing = format!("{LISTING_HEAD}    (ALL : ALL) NOPASSWD: ALL\n");
-        let exec = Table::new(&[("sudo -n -l", 0, &listing, "")]);
+        let exec = Table::new(&[("sudo -n -l", 0, &listing, ""), CURRENT_SUDO]);
         let found = ask(&scratch("sudo-all"), &exec, "agent_privilege", |_| {});
         assert!(flag_of(&found[0], "all"));
     }

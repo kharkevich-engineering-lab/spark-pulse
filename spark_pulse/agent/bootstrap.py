@@ -59,6 +59,7 @@ import shlex
 import subprocess
 import time
 import uuid
+from collections.abc import Iterable
 from contextlib import asynccontextmanager
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
@@ -1912,8 +1913,11 @@ async def install_sudoers_dropins(
     report: InstallReport,
     *,
     bundle: AgentBundle | None = None,
+    kinds: Iterable[str] | None = None,
 ) -> None:
-    """Write the node's three sudoers drop-ins again, through the agent.
+    """Write the node's sudoers drop-ins again, through the agent: all three, or
+    the ``kinds`` named (the doctor leaves out one this machine's sudo cannot
+    take).
 
     The doctor's repair for a drop-in that is missing or has drifted: the
     shipped binary is uploaded and run as ``install --sudoers-only``, which
@@ -1921,8 +1925,8 @@ async def install_sudoers_dropins(
     code the install runs, with no release laid out, no unit written and no
     enrolment. Raises :class:`BootstrapError` when it could not.
     """
-    kinds = ",".join(d.name for d in SUDOERS_DROPINS)
-    asked = ["--sudoers-only", "--sudoers", kinds]
+    named = ",".join(kinds if kinds is not None else (d.name for d in SUDOERS_DROPINS))
+    asked = ["--sudoers-only", "--sudoers", named]
     await _run_shipped_installer(session, runner, caps, paths, report, asked, bundle)
 
 

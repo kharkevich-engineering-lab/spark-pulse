@@ -1,0 +1,43 @@
+name: Sudoers rules
+# The nmcli sudoers drop-in, run against a real sudo in containers: every
+# command the fabric setup runs is allowed, and the same with an extra property,
+# another profile or a second command is refused. A rule that no longer holds
+# fails here. See tests/test_sudoers_real_sudo.py.
+on:
+  pull_request:
+    types: [opened, reopened, synchronize]
+    paths:
+      - "agent/src/render.rs"
+      - "agent/src/executor/fabric.rs"
+      - "agent/tests/fixtures/sudoers-*"
+      - "tests/test_sudoers_real_sudo.py"
+      - ".github/workflows/sudoers.yml"
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+jobs:
+  real-sudo:
+    name: The nmcli rules against a real sudo
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Set up Python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.13"
+          cache: pip
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+      - name: Check the rules in containers
+        env:
+          SPARK_PULSE_SUDO_CONTAINERS: "1"
+        run: |
+          podman --version
+          python -m pytest tests/test_sudoers_real_sudo.py -v -rs -p no:cacheprovider

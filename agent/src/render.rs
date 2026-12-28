@@ -462,22 +462,32 @@ pub enum SudoSupport {
     /// An older sudo, whose `*` also matches spaces and which cannot pin a
     /// value: no `nmcli` drop-in is written for it.
     NoRegex,
-    /// `sudo -V` printed nothing this could read.
+    /// sudo-rs (the default sudo from Ubuntu 25.10). Run in containers, 0.2.8
+    /// takes the file and allows none of its commands, and 0.2.13 rejects it:
+    /// it does not read these rules.
+    SudoRs,
+    /// `sudo -V` printed nothing this could read: the node cannot be judged.
     Unknown,
 }
 
 /// The first release whose sudoers takes `^...$` regular expressions as arguments.
 const REGEX_SINCE: (u32, u32, u32) = (1, 9, 10);
 
-/// Read `sudo -V`'s first line (`Sudo version 1.9.15p5`).
+/// Read `sudo -V`'s first line (`Sudo version 1.9.15p5`, or `sudo-rs 0.2.8`).
 pub fn sudo_support(version_output: &str) -> SudoSupport {
-    let Some(line) = version_output
+    let first = version_output
         .lines()
-        .find(|l| l.to_ascii_lowercase().starts_with("sudo version"))
-    else {
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("");
+    let lower = first.to_ascii_lowercase();
+    if lower.starts_with("sudo-rs") {
+        return SudoSupport::SudoRs;
+    }
+    if !lower.starts_with("sudo version") {
         return SudoSupport::Unknown;
-    };
-    let number = line.rsplit(' ').next().unwrap_or("");
+    }
+    let number = first.rsplit(' ').next().unwrap_or("");
     let mut parts = number.split('.').map(|part| {
         part.chars()
             .take_while(char::is_ascii_digit)
@@ -497,28 +507,64 @@ pub fn sudo_support(version_output: &str) -> SudoSupport {
     }
 }
 
-/// The version of the sudo on this machine, read the one way there is.
-fn local_sudo_support() -> SudoSupport {
-    std::process::Command::new("sudo")
-        .arg("-V")
-        .env("LC_ALL", "C")
-        .output()
-        .map(|out| sudo_support(&String::from_utf8_lossy(&out.stdout)))
+/// The one way a machine's sudo is asked its version, for the installer and the
+/// doctor alike: `run` runs a program with arguments and returns what it
+/// printed on stdout, `None` when it could not be run. The language is forced
+/// to C so the line is the one `sudo_support` reads.
+pub fn detect_sudo(run: &dyn Fn(&str, &[&str]) -> Option<String>) -> SudoSupport {
+    run("env", &["LC_ALL=C", "sudo", "-V"])
+        .map(|out| sudo_support(&out))
         .unwrap_or(SudoSupport::Unknown)
 }
 
+/// This machine's sudo.
+pub fn local_sudo_support() -> SudoSupport {
+    detect_sudo(&|program, args| {
+        std::process::Command::new(program)
+            .args(args)
+            .output()
+            .ok()
+            .map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
+    })
+}
+
+/// A drop-in this machine cannot take, and why. Not a failure of the install or
+/// of a repair: the others are written, and this one is said, once.
+#[derive(Debug)]
+pub struct NotWritable(pub String);
+
+impl std::fmt::Display for NotWritable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for NotWritable {}
+
 /// A drop-in granting those five `nmcli connection` commands and nothing else.
 fn nmcli_sudoers(user: &str, support: SudoSupport) -> Result<String> {
-    if support != SudoSupport::Regex {
-        bail!(
-            "{}; the fabric is configured through the helper's ConfigureFabricPort when it runs, \
-             and otherwise by hand: the doctor prints the nmcli commands to run as root",
-            match support {
-                SudoSupport::NoRegex =>
-                    "this machine's sudo is older than 1.9.10 and cannot pin the values of an nmcli command, so no nmcli sudoers rule is written (a wildcard rule would also allow further nmcli properties)",
-                _ => "could not read this machine's sudo version (sudo -V), so no nmcli sudoers rule is written",
-            }
-        );
+    let why = match support {
+        SudoSupport::Regex => None,
+        SudoSupport::NoRegex => Some(
+            "this machine's sudo is older than 1.9.10 and cannot pin the values of an nmcli \
+             command, so no nmcli sudoers rule is written (a wildcard rule would also allow \
+             further nmcli properties)",
+        ),
+        SudoSupport::SudoRs => Some(
+            "this machine's sudo is sudo-rs, which does not read the regular expressions the \
+             nmcli rule needs, so no nmcli sudoers rule is written",
+        ),
+        SudoSupport::Unknown => Some(
+            "could not tell this machine's sudo version (sudo -V), so no nmcli sudoers rule is \
+             written",
+        ),
+    };
+    if let Some(why) = why {
+        return Err(NotWritable(format!(
+            "{why}; the fabric is configured through the helper's ConfigureFabricPort when it \
+             runs, and otherwise by hand"
+        ))
+        .into());
     }
     let commands = nmcli_regex_commands().join(", ");
     Ok(format!(
@@ -686,15 +732,22 @@ mod tests {
             ("Sudo version 1.9.15p5\n", SudoSupport::Regex),
             ("Sudo version 1.9.16", SudoSupport::Regex),
             ("Sudo version 2.0.0", SudoSupport::Regex),
+            ("sudo-rs 0.2.8\n", SudoSupport::SudoRs),
+            ("sudo-rs 0.2.13-0ubuntu1.3", SudoSupport::SudoRs),
             ("", SudoSupport::Unknown),
             ("not sudo at all", SudoSupport::Unknown),
+            ("Sudo version x.y", SudoSupport::Unknown),
         ] {
             assert_eq!(sudo_support(output), support, "{output:?}");
         }
-        for support in [SudoSupport::NoRegex, SudoSupport::Unknown] {
-            let refused = sudoers_for("nmcli", "spark", support)
-                .unwrap_err()
-                .to_string();
+        for support in [
+            SudoSupport::NoRegex,
+            SudoSupport::SudoRs,
+            SudoSupport::Unknown,
+        ] {
+            let error = sudoers_for("nmcli", "spark", support).unwrap_err();
+            assert!(error.downcast_ref::<NotWritable>().is_some());
+            let refused = error.to_string();
             assert!(
                 refused.contains("helper") && refused.contains("by hand"),
                 "{refused}"
@@ -703,6 +756,37 @@ mod tests {
         // The other two do not need regular expressions.
         assert!(sudoers_for("memory", "spark", SudoSupport::NoRegex).is_ok());
         assert!(sudoers_for("tuning", "spark", SudoSupport::NoRegex).is_ok());
+    }
+
+    #[test]
+    fn the_installer_and_the_doctor_ask_sudo_the_same_way() {
+        use std::cell::RefCell;
+        let asked = RefCell::new(Vec::new());
+        let answer = |out: Option<&str>| {
+            let out = out.map(str::to_string);
+            let asked = &asked;
+            move |program: &str, args: &[&str]| {
+                asked
+                    .borrow_mut()
+                    .push(format!("{program} {}", args.join(" ")));
+                out.clone()
+            }
+        };
+        assert_eq!(
+            detect_sudo(&answer(Some("Sudo version 1.9.15p5\n"))),
+            SudoSupport::Regex
+        );
+        assert_eq!(
+            detect_sudo(&answer(Some("sudo-rs 0.2.8"))),
+            SudoSupport::SudoRs
+        );
+        // A sudo that could not be run, or said nothing, is "cannot tell".
+        assert_eq!(detect_sudo(&answer(None)), SudoSupport::Unknown);
+        assert_eq!(detect_sudo(&answer(Some(""))), SudoSupport::Unknown);
+        assert!(asked
+            .borrow()
+            .iter()
+            .all(|line| line == "env LC_ALL=C sudo -V"));
     }
 
     #[test]
