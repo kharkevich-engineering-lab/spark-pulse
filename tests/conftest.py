@@ -588,14 +588,30 @@ def agent_rendering_from_goldens(monkeypatch):
 
     real = agent_render.sudoers
     fixtures = Path(__file__).resolve().parent.parent / "agent" / "tests" / "fixtures"
+    #: A render that names no sudo is for the machine the test runs on, whose sudo
+    #: is whatever it is (a CI runner may have sudo-rs). No test depends on that:
+    #: it is rendered for a current sudo unless the test says another.
+    current = "Sudo version 1.9.15p5"
 
-    def sudoers(kind: str, user: str):
-        rendered = real(kind, user)
+    def reads_regex(line: str) -> bool:
+        match = re.match(r"(?i)sudo version (\d+)\.(\d+)(?:\.(\d+))?", line.strip())
+        if not match:
+            return False
+        major, minor, patch = (int(g or 0) for g in match.groups())
+        return (major, minor, patch) >= (1, 9, 10)
+
+    def sudoers(kind: str, user: str, *, sudo_version: str | None = None):
+        version = current if sudo_version is None else sudo_version
+        rendered = real(kind, user, sudo_version=version)
         if rendered is not None:
             return rendered
         golden = fixtures / f"sudoers-{kind}"
         if not golden.is_file():
             return None
+        if kind == "nmcli" and not reads_regex(version):
+            raise agent_render.NotWritable(
+                "the sudo cannot take the nmcli rule (simulated)"
+            )
         return re.sub(r"(?m)^spark ", f"{user} ", golden.read_text())
 
     monkeypatch.setattr(agent_render, "sudoers", sudoers)

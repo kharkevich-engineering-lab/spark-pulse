@@ -546,16 +546,16 @@ fn nmcli_sudoers(user: &str, support: SudoSupport) -> Result<String> {
     let why = match support {
         SudoSupport::Regex => None,
         SudoSupport::NoRegex => Some(
-            "this machine's sudo is older than 1.9.10 and cannot pin the values of an nmcli \
+            "the sudo is older than 1.9.10 and cannot pin the values of an nmcli \
              command, so no nmcli sudoers rule is written (a wildcard rule would also allow \
              further nmcli properties)",
         ),
         SudoSupport::SudoRs => Some(
-            "this machine's sudo is sudo-rs, which does not read the regular expressions the \
+            "the sudo is sudo-rs, which does not read the regular expressions the \
              nmcli rule needs, so no nmcli sudoers rule is written",
         ),
         SudoSupport::Unknown => Some(
-            "could not tell this machine's sudo version (sudo -V), so no nmcli sudoers rule is \
+            "could not tell the sudo version (sudo -V), so no nmcli sudoers rule is \
              written",
         ),
     };
