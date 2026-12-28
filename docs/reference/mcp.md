@@ -38,7 +38,7 @@ Neither era gets a session: no `Mcp-Session-Id` is ever minted. A request that a
 flowchart LR
   C["MCP client"] -->|"Streamable HTTP"| M["/mcp"]
   S["spark-pulse mcp (stdio)"] -->|"HTTP + OAuth"| M
-  M -->|"in-process ASGI"| R["the app's own REST API"]
+  M -->|"in-process"| R["REST API"]
   R --> T["tools/*"]
 ```
 
