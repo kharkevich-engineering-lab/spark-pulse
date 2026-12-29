@@ -174,7 +174,7 @@ class ChatMessage(_Strict):
 
 class ChatRequest(_Strict):
     messages: list[ChatMessage] = Field(min_length=1, max_length=MAX_MESSAGES)
-    max_tokens: int = Field(default=1024, ge=1, le=engine_calls.MAX_TOKENS)
+    max_tokens: int = Field(default=4096, ge=1, le=engine_calls.MAX_TOKENS)
     temperature: float | None = Field(default=None, ge=0, le=2)
     thinking: bool | None = None
 
