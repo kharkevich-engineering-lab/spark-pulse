@@ -22,6 +22,7 @@ const CAN: UpgradePlan = {
   to: "2.17.0",
   can_upgrade: true,
   reasons: [],
+  commands: ["uv tool upgrade spark-pulse", "spark-pulse stop-service --user", "spark-pulse start-service --user"],
   busy: { downloads: 0, benchmarks: 0, runs_settling: 0 },
   state: {},
 };
@@ -106,13 +107,17 @@ describe("UpdateMark", () => {
     expect(screen.getByTestId("update-commands")).toBeInTheDocument();
   });
 
-  it("offers only the commands when the plan cannot be read", async () => {
-    vi.mocked(fetchUpgradePlan).mockRejectedValue(new Error("404"));
-    await openDialog({ ...OUT, release_url: null });
+  it("says so when the plan cannot be read, and leads to the guide", async () => {
+    vi.mocked(fetchUpgradePlan).mockRejectedValue(new Error("not reached"));
+    const u = user();
+    render(<UpdateMark update={{ ...OUT, release_url: null }} />);
+    await u.click(screen.getByTestId("update-mark"));
 
+    expect(await screen.findByText("not reached")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Upgrade guide" })).toHaveAttribute("href", expect.stringContaining("/docs/guide/upgrades"));
     expect(screen.queryByRole("link", { name: "Release notes" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /Upgrade/ })).not.toBeInTheDocument();
-    expect(screen.queryByTestId("update-reasons")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Upgrade|Copy/ })).not.toBeInTheDocument();
+    expect(screen.queryByTestId("update-commands")).not.toBeInTheDocument();
   });
 
   it("walks the steps, waits out the restart and reloads on the new version", async () => {

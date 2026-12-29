@@ -36,13 +36,13 @@ It stops, and changes nothing, when:
 
 ### From the control plane itself
 
-The **Upgrade** button in the release dialog, `spark-pulse upgrade` (add `--user` for a user unit) and `POST /api/update/upgrade` do the three commands above with a way back. The dialog names each step as it runs, waits while the service restarts, and reloads the page when the new version answers; it can be closed meanwhile. It is offered only where it can work, and `GET /api/update/upgrade` gives the reasons when it is not: an install made by pip from PyPI, a site-packages the service may write, a SQLite database, one control plane, and a systemd unit that restarts on failure (the one `spark-pulse install` writes). With several replicas keep to [the rolling upgrade](#ha-a-rolling-upgrade).
+The **Upgrade** button in the release dialog, `spark-pulse upgrade` (add `--user` for a user unit) and `POST /api/update/upgrade` do the three commands above with a way back. The dialog names each step as it runs, waits while the service restarts, and reloads the page when the new version answers; it can be closed meanwhile. It is offered only where it can work, and `GET /api/update/upgrade` gives the reasons when it is not: an install made by pip from PyPI (one made with uv keeps to the commands above, which the dialog shows), a site-packages the service may write, a SQLite database, one control plane, and a systemd unit that restarts on failure (the one `spark-pulse install` writes). With several replicas keep to [the rolling upgrade](#ha-a-rolling-upgrade).
 
 What it does, in order, each step named in `~/.config/spark-pulse/upgrade.json` as it starts:
 
 1. Backs up the database and `settings.json` and `secrets.json` into `~/.config/spark-pulse/backups/pre-<version>-<time>/`.
 2. Downloads the wheel of the new release and of the running one, and refuses either unless its sha256 is the one PyPI publishes.
-3. Installs the new wheel.
+3. Installs the new wheel. An install that fails is put back, as below.
 4. Checks it: a fresh Python imports the app and migrates a copy of the backed-up database. A build that fails is replaced by the old wheel at once, and nothing restarts.
 5. Ends the service with a failure status after its ordinary shutdown, so the unit starts the new version. Nothing needs sudo.
 

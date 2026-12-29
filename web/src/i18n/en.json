@@ -100,14 +100,14 @@
     "what": "The database and the settings are backed up, the release is checked against PyPI and installed, and the service restarts. Serving runs carry on. A version that does not start is put back with the backup.",
     "busy": "A restart ends work that is under way: {downloads} download job(s), {benchmarks} benchmark(s), {runs} run(s) starting or stopping.",
     "cannot": "It cannot be done from here:",
-    "byHand": "By hand, on the control node. Back up first, and add --user to both service commands for a user unit. Agents and helpers follow by themselves.",
+    "byHand": "By hand, on the control node. Back up first. Agents and helpers follow by themselves.",
     "failed": "The upgrade failed: {error}",
     "step": {
       "backingUp": "Backing up the database and the settings…",
       "downloading": "Downloading the release and checking it…",
       "installing": "Installing…",
       "checking": "Checking the new build…",
-      "rollingBack": "The new build failed its check. Putting the old one back…",
+      "rollingBack": "The new build failed. Putting the old one back…",
       "restarting": "Restarting. This page reloads when the new version answers."
     }
   },

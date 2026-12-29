@@ -331,6 +331,62 @@ def test_a_build_that_fails_its_check_is_replaced_before_any_restart(real, monke
     assert restarted == []
 
 
+def test_an_install_cut_short_is_put_back_and_both_reasons_are_said(real, monkeypatch):
+    tried = []
+
+    def install(wheel):
+        tried.append(wheel.name)
+        raise RuntimeError(f"no room for {wheel.name}")
+
+    monkeypatch.setattr(self_update, "_install", install)
+    restarted = []
+    self_update._run("2.16.2", "2.17.0", lambda: restarted.append(1))
+    state = self_update.read_state()
+    assert tried == [
+        "spark_pulse-2.17.0-py3-none-any.whl",
+        "spark_pulse-2.16.2-py3-none-any.whl",
+    ]
+    assert state["state"] == "failed" and restarted == []
+    assert "no room for spark_pulse-2.17.0" in state["error"]
+    assert "putting 2.16.2 back failed" in state["error"]
+
+
+def test_a_python_the_distribution_manages_is_told_the_install_is_meant(
+    real, monkeypatch, tmp_path
+):
+    monkeypatch.setattr(self_update.sysconfig, "get_path", lambda name: str(tmp_path))
+    monkeypatch.setattr(self_update.sys, "prefix", "/usr")
+    monkeypatch.setattr(self_update.sys, "base_prefix", "/usr")
+    self_update._install(tmp_path / "a.whl")
+    (tmp_path / "EXTERNALLY-MANAGED").touch()
+    self_update._install(tmp_path / "b.whl")
+    # A virtual environment is its own, whatever the system Python says.
+    monkeypatch.setattr(self_update.sys, "prefix", str(tmp_path / "venv"))
+    self_update._install(tmp_path / "c.whl")
+    assert ["--break-system-packages" in call for call in real] == [False, True, False]
+
+
+def test_the_commands_are_for_the_way_this_install_was_made(monkeypatch, tmp_path):
+    _environment(monkeypatch, tmp_path)
+    monkeypatch.setattr(self_update, "_pip_flags", lambda: ["--break-system-packages"])
+    monkeypatch.setattr(self_update, "_unit", lambda: ("spark-pulse.service", True))
+    monkeypatch.setattr(self_update.sys, "prefix", str(tmp_path))
+    monkeypatch.setattr(self_update.sys, "executable", "/usr/bin/python3")
+    assert self_update.commands() == [
+        "/usr/bin/python3 -m pip install --break-system-packages --upgrade spark-pulse",
+        "spark-pulse stop-service --user",
+        "spark-pulse start-service --user",
+    ]
+    monkeypatch.setattr(self_update, "_unit", lambda: ("spark-pulse.service", False))
+    _environment(monkeypatch, tmp_path, installer="uv")
+    assert self_update.commands()[:2] == [
+        "uv pip install --python /usr/bin/python3 --upgrade spark-pulse",
+        "spark-pulse stop-service",
+    ]
+    (tmp_path / "uv-receipt.toml").touch()
+    assert self_update.commands()[0] == "uv tool upgrade spark-pulse"
+
+
 def test_the_check_runs_the_new_build_over_a_copy_of_the_backup(monkeypatch, tmp_path):
     monkeypatch.setenv("SIMULATION_MODE", "0")
     monkeypatch.setattr(
@@ -504,6 +560,44 @@ def test_a_way_back_that_fails_stays_on_the_new_version_and_says_so(real, monkey
     state = self_update.read_state()
     assert exits == []
     assert state["state"] == "failed" and "disk full" in state["error"]
+
+
+def test_an_attempt_whose_process_is_gone_is_settled_and_can_be_made_again(
+    monkeypatch,
+):
+    # This process's own pid and no thread: the service was killed and came back.
+    self_update._begin("2.16.2", "2.17.0")
+    self_update._write_state(state="installing")
+    assert "an upgrade is under way" not in self_update.plan()["reasons"]
+    self_update.on_startup()
+    state = self_update.read_state()
+    assert state["state"] == "failed"
+    assert state["error"] == "spark-pulse stopped while it was installing"
+
+
+def test_an_attempt_of_the_command_line_is_left_alone_while_it_runs(monkeypatch):
+    self_update._begin("2.16.2", "2.17.0")
+    self_update._write_state(state="installing", pid=4242)
+
+    def kill(pid, sig):
+        assert (pid, sig) == (4242, 0)
+
+    monkeypatch.setattr(self_update.os, "kill", kill)
+    assert "an upgrade is under way" in self_update.plan()["reasons"]
+    self_update.on_startup()
+    assert self_update.read_state()["state"] == "installing"
+    # Too long in one step: that pid is somebody else's by now.
+    monkeypatch.setattr(self_update, "STEP_LIMIT_SECONDS", -1)
+    assert "an upgrade is under way" not in self_update.plan()["reasons"]
+
+
+def test_a_dead_command_line_is_not_an_upgrade_under_way(monkeypatch):
+    def gone(pid, sig):
+        raise ProcessLookupError
+
+    monkeypatch.setattr(self_update.os, "kill", gone)
+    assert self_update._alive(4242) is False
+    assert self_update._alive(None) is False
 
 
 def test_no_attempt_means_nothing_happens_at_startup():

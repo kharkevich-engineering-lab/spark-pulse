@@ -186,8 +186,11 @@ MAY_SIGNAL_A_PROCESS: dict[str, str] = {
     **_excuse(
         "self_update.py",
         "SIGTERM to this very process and no other pid: the ordinary "
-        "shutdown before the unit starts the upgraded control plane (#643)",
+        "shutdown before the unit starts the upgraded control plane (#643); "
+        "and signal 0, which only asks whether the command line's own upgrade "
+        "is still running",
         "_leave",
+        "_alive",
     ),
 }
 

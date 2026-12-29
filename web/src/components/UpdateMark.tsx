@@ -17,6 +17,7 @@
  */
 
 import { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import { ArrowUpCircle, Check, Copy } from "lucide-react";
 import { fetchUpgradePlan, startUpgrade } from "@/lib/api";
 import { useT } from "@/lib/i18n";
@@ -24,9 +25,7 @@ import { useCopy } from "@/hooks/useCopy";
 import type { UpdateStatus, UpgradePlan } from "@/lib/types";
 import { Button, ErrorLine, Modal, Spinner } from "@/ui";
 
-const UPGRADE_GUIDE_URL = "https://kharkevich-engineering-lab.github.io/spark-pulse/#/guide/upgrades";
-
-const COMMANDS = ["python3 -m pip install --upgrade spark-pulse", "spark-pulse stop-service", "spark-pulse start-service"].join("\n");
+const UPGRADE_GUIDE_URL = "https://spark-pulse.kharkevich.com/docs/guide/upgrades/";
 
 /** How often the mark asks while an upgrade runs. */
 export const POLL_MS = 1500;
@@ -48,9 +47,10 @@ export function UpdateMark({ update, compact = false }: { update: UpdateStatus |
     fetchUpgradePlan()
       .then((answer) => {
         setPlan(answer);
+        setRefused("");
         if (UNDER_WAY.includes(answer.state.state ?? "")) setGoing(true);
       })
-      .catch(() => {});
+      .catch((e) => setRefused(e instanceof Error ? e.message : String(e)));
   }, [open]);
 
   useEffect(() => {
@@ -81,6 +81,7 @@ export function UpdateMark({ update, compact = false }: { update: UpdateStatus |
     rolling_back: t("update.step.rollingBack"),
     restarting: t("update.step.restarting"),
   };
+  const commandText = (plan?.commands ?? []).join("\n");
   const busy = plan?.busy ?? {};
   const isBusy = Object.values(busy).some((count) => (count ?? 0) > 0);
   const failed = plan?.state.state === "failed" && plan.state.to === latest ? (plan.state.error ?? "") : "";
@@ -109,79 +110,89 @@ export function UpdateMark({ update, compact = false }: { update: UpdateStatus |
         <ArrowUpCircle size={12} />
         {!compact && <span>{latest}</span>}
       </button>
-      <Modal
-        open={open}
-        onClose={() => setOpen(false)}
-        title={label}
-        icon={<ArrowUpCircle size={18} />}
-        size="md"
-      >
-        <div className="space-y-3 text-[13.5px]">
-          <p>{t("update.versions", { current: update.version, latest })}</p>
-          {update.release_url && (
-            <p>
-              <a href={update.release_url} target="_blank" rel="noopener">
-                {t("update.notes")}
-              </a>
-            </p>
-          )}
-
-          {going ? (
-            <p className="flex items-center gap-2" role="status" data-testid="update-step">
-              <Spinner />
-              {steps[plan?.state.state ?? ""] ?? steps.backing_up}
-            </p>
-          ) : (
-            <>
-              {failed && <ErrorLine>{t("update.failed", { error: failed })}</ErrorLine>}
-              {refused && <ErrorLine>{refused}</ErrorLine>}
-              {plan?.can_upgrade && (
-                <>
-                  <p className="text-muted">{t("update.what")}</p>
-                  {isBusy && (
-                    <p data-testid="update-busy">
-                      {t("update.busy", {
-                        downloads: busy.downloads ?? 0,
-                        benchmarks: busy.benchmarks ?? 0,
-                        runs: busy.runs_settling ?? 0,
-                      })}
-                    </p>
-                  )}
-                  <Button variant="primary" icon={ArrowUpCircle} onClick={() => void begin()}>
-                    {isBusy ? t("update.upgradeAnyway") : t("update.upgrade", { latest })}
-                  </Button>
-                </>
-              )}
-              {plan && !plan.can_upgrade && (
-                <div data-testid="update-reasons">
-                  <p>{t("update.cannot")}</p>
-                  <ul className="list-disc pl-5 text-muted">
-                    {plan.reasons.map((reason) => (
-                      <li key={reason}>{reason}</li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-              <p className="text-muted">{t("update.byHand")}</p>
-              <pre
-                aria-label={t("update.commands")}
-                data-testid="update-commands"
-                className="overflow-auto whitespace-pre-wrap break-all rounded-md border border-line bg-bg p-3 font-mono text-[12.5px]"
-              >
-                {COMMANDS}
-              </pre>
-              <div className="flex items-center gap-3">
-                <Button size="sm" icon={commands.state === "copied" ? Check : Copy} onClick={() => void commands.copy(COMMANDS)}>
-                  {commands.state === "copied" ? t("common.copied") : t("common.copy")}
-                </Button>
-                <a href={UPGRADE_GUIDE_URL} target="_blank" rel="noopener">
-                  {t("update.guide")}
+      {/* On the body: the bar and the sidebar it sits in each stack below the page. */}
+      {createPortal(
+        <Modal
+          open={open}
+          onClose={() => setOpen(false)}
+          title={label}
+          icon={<ArrowUpCircle size={18} />}
+          size="md"
+        >
+          <div className="space-y-3 text-[13.5px]">
+            <p>{t("update.versions", { current: update.version, latest })}</p>
+            {update.release_url && (
+              <p>
+                <a href={update.release_url} target="_blank" rel="noopener">
+                  {t("update.notes")}
                 </a>
-              </div>
-            </>
-          )}
-        </div>
-      </Modal>
+              </p>
+            )}
+
+            {going ? (
+              <p className="flex items-center gap-2" role="status" data-testid="update-step">
+                <Spinner />
+                {steps[plan?.state.state ?? ""] ?? steps.backing_up}
+              </p>
+            ) : (
+              <>
+                {failed && <ErrorLine>{t("update.failed", { error: failed })}</ErrorLine>}
+                {refused && <ErrorLine>{refused}</ErrorLine>}
+                {plan?.can_upgrade && (
+                  <>
+                    <p className="text-muted">{t("update.what")}</p>
+                    {isBusy && (
+                      <p data-testid="update-busy">
+                        {t("update.busy", {
+                          downloads: busy.downloads ?? 0,
+                          benchmarks: busy.benchmarks ?? 0,
+                          runs: busy.runs_settling ?? 0,
+                        })}
+                      </p>
+                    )}
+                    <Button variant="primary" icon={ArrowUpCircle} onClick={() => void begin()}>
+                      {isBusy ? t("update.upgradeAnyway") : t("update.upgrade", { latest })}
+                    </Button>
+                  </>
+                )}
+                {plan && !plan.can_upgrade && (
+                  <div data-testid="update-reasons">
+                    <p>{t("update.cannot")}</p>
+                    <ul className="list-disc pl-5 text-muted">
+                      {plan.reasons.map((reason) => (
+                        <li key={reason}>{reason}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+                {commandText && (
+                  <>
+                    <p className="text-muted">{t("update.byHand")}</p>
+                    <pre
+                      aria-label={t("update.commands")}
+                      data-testid="update-commands"
+                      className="overflow-auto whitespace-pre-wrap break-all rounded-md border border-line bg-bg p-3 font-mono text-[12.5px]"
+                    >
+                      {commandText}
+                    </pre>
+                  </>
+                )}
+                <div className="flex items-center gap-3">
+                  {commandText && (
+                    <Button size="sm" icon={commands.state === "copied" ? Check : Copy} onClick={() => void commands.copy(commandText)}>
+                      {commands.state === "copied" ? t("common.copied") : t("common.copy")}
+                    </Button>
+                  )}
+                  <a href={UPGRADE_GUIDE_URL} target="_blank" rel="noopener">
+                    {t("update.guide")}
+                  </a>
+                </div>
+              </>
+            )}
+          </div>
+        </Modal>,
+        document.body,
+      )}
     </>
   );
 }

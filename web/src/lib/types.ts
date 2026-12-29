@@ -727,6 +727,8 @@ export interface UpgradePlan {
   to: string | null;
   can_upgrade: boolean;
   reasons: string[];
+  /** The same upgrade by hand, for the way this install was made. */
+  commands: string[];
   busy: { downloads?: number; benchmarks?: number; runs_settling?: number };
   state: { state?: string; error?: string; to?: string };
 }

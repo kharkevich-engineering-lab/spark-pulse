@@ -51,6 +51,7 @@ import signal
 import sqlite3
 import subprocess
 import sys
+import sysconfig
 import threading
 import urllib.parse
 from collections.abc import Callable
@@ -76,6 +77,8 @@ MAX_STARTS = 3
 LEAVE_GRACE_SECONDS = 5.0
 CHECK_TIMEOUT_SECONDS = 300
 PIP_TIMEOUT_SECONDS = 900
+#: A step still named after this long is not running: no step may take longer.
+STEP_LIMIT_SECONDS = 2 * PIP_TIMEOUT_SECONDS
 PYPI_VERSION_URL = "https://pypi.org/pypi/spark-pulse/{version}/json"
 _KEPT_FILES = ("settings.json", "secrets.json")
 #: The steps that mean an attempt is under way.
@@ -198,16 +201,85 @@ def _environment_reasons(*, service: bool) -> list[str]:
     return reasons
 
 
-def _restart_policy() -> str | None:
-    """``Restart=`` of the unit this process runs in; None outside systemd."""
+def _pip_flags() -> list[str]:
+    """What pip needs to change this install.
+
+    A distribution that manages its own Python (PEP 668) refuses a plain
+    ``pip install`` outside a virtual environment. This package is already
+    there, put there by an operator who said so with this flag, so replacing
+    it with its next release says so too.
+    """
+    if sys.prefix != sys.base_prefix:
+        return []
+    marker = Path(sysconfig.get_path("stdlib")) / "EXTERNALLY-MANAGED"
+    return ["--break-system-packages"] if marker.exists() else []
+
+
+def commands() -> list[str]:
+    """The same upgrade by hand, for the way this install was made."""
+    dist = importlib.metadata.distribution("spark-pulse")
+    if (Path(sys.prefix) / "uv-receipt.toml").exists():
+        install = "uv tool upgrade spark-pulse"
+    elif (dist.read_text("INSTALLER") or "").strip() == "uv":
+        install = f"uv pip install --python {sys.executable} --upgrade spark-pulse"
+    else:
+        flags = "".join(f"{flag} " for flag in _pip_flags())
+        install = f"{sys.executable} -m pip install {flags}--upgrade spark-pulse"
+    user = " --user" if _unit()[1] else ""
+    return [
+        install,
+        f"spark-pulse stop-service{user}",
+        f"spark-pulse start-service{user}",
+    ]
+
+
+def _unit() -> tuple[str, bool]:
+    """The systemd service this process runs in, and whether it is a user
+    unit; ``("", False)`` outside one."""
     if not os.environ.get("INVOCATION_ID"):
-        return None
+        return "", False
     try:
         cgroup = Path("/proc/self/cgroup").read_text(encoding="utf-8").strip()
-        unit = cgroup.rsplit("/", 1)[-1]
-        if not unit.endswith(".service"):
-            return None
-        scope = ["--user"] if "/user@" in cgroup else []
+    except OSError:
+        return "", False
+    unit = cgroup.rsplit("/", 1)[-1]
+    return (unit, "/user@" in cgroup) if unit.endswith(".service") else ("", False)
+
+
+def _alive(pid: Any) -> bool:
+    """Whether the process that began an attempt is still there."""
+    if not isinstance(pid, int) or pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return True
+    return True
+
+
+def _under_way(state: dict[str, Any]) -> bool:
+    """Whether an attempt is running, in this process or in the CLI's."""
+    if state.get("state") not in ACTIVE_STATES:
+        return False
+    if state.get("pid") == os.getpid():
+        return _thread is not None and _thread.is_alive()
+    try:
+        since = datetime.fromisoformat(str(state.get("updated_at")))
+        age = (datetime.now(timezone.utc) - since).total_seconds()
+    except (TypeError, ValueError):
+        return False
+    return age < STEP_LIMIT_SECONDS and _alive(state.get("pid"))
+
+
+def _restart_policy() -> str | None:
+    """``Restart=`` of the unit this process runs in; None outside systemd."""
+    unit, user = _unit()
+    if not unit:
+        return None
+    scope = ["--user"] if user else []
+    try:
         result = subprocess.run(
             ["systemctl", *scope, "show", "-p", "Restart", "--value", unit],
             capture_output=True,
@@ -254,17 +326,14 @@ def plan(*, service: bool = True) -> dict[str, Any]:
         reasons.append(release["detail"] or "no newer release is known")
     reasons += _environment_reasons(service=service)
     state = read_state()
-    if (
-        state.get("state") in ACTIVE_STATES
-        and _thread is not None
-        and _thread.is_alive()
-    ):
+    if _under_way(state):
         reasons.append("an upgrade is under way")
     return {
         "from": release["version"],
         "to": release["latest"],
         "can_upgrade": not reasons,
         "reasons": reasons,
+        "commands": commands(),
         "busy": busy() if service else {},
         "state": state,
     }
@@ -284,6 +353,10 @@ def _pip(*args: str) -> None:
     if result.returncode != 0:
         tail = (result.stderr or result.stdout or "").strip()[-1500:]
         raise RuntimeError(f"pip {args[0]} failed: {tail}")
+
+
+def _install(wheel: Path) -> None:
+    _pip("install", "--no-input", *_pip_flags(), str(wheel))
 
 
 def _published_digests(version: str) -> dict[str, str]:
@@ -411,13 +484,20 @@ def _run(frm: str, to: str, restart: Callable[[], None]) -> None:
         old = _download(frm, backup / "wheels")
         new = _download(to, backup / "wheels")
         _write_state(state="installing", old_wheel=str(old))
-        _pip("install", "--no-input", str(new))
-        _write_state(state="checking")
         try:
+            _install(new)
+            _write_state(state="checking")
             _check(backup)
-        except Exception:
+        except Exception as exc:
+            # An install cut short leaves neither version whole, so it is put
+            # back like a build that fails its check.
             _write_state(state="rolling_back")
-            _pip("install", "--no-input", str(old))
+            try:
+                _install(old)
+            except Exception as back:  # noqa: BLE001 — both reasons are said
+                raise RuntimeError(
+                    f"{exc}; and putting {frm} back failed: {back}"
+                ) from exc
             raise
         _write_state(state="restarting", starts=0)
         logger.warning("Upgraded %s -> %s; restarting", frm, to)
@@ -431,6 +511,7 @@ def _begin(frm: str, to: str) -> None:
     _write_state(
         state="backing_up",
         **{"from": frm, "to": to},
+        pid=os.getpid(),
         started_at=_now(),
         finished_at=None,
         error="",
@@ -477,14 +558,17 @@ def run_now(restart: Callable[[], None]) -> dict[str, Any]:
 
 
 def _roll_back(state: dict[str, Any]) -> None:
-    """Put the old wheel and the backup back. The caller ends the process."""
+    """Put the backup and the old wheel back. The caller ends the process.
+
+    The files first: stopped half way, the next start is still the new
+    version's and does all of it again. The other way round it would be the
+    old version, on a database it may not know."""
     logger.error(
         "spark-pulse %s did not start %d times; going back to %s",
         state.get("to"),
         MAX_STARTS,
         state.get("from"),
     )
-    _pip("install", "--no-input", str(state["old_wheel"]))
     backup = Path(state["backup"])
     database = _sqlite_file()
     if database is not None and (backup / database.name).exists():
@@ -494,6 +578,7 @@ def _roll_back(state: dict[str, Any]) -> None:
     for name in _KEPT_FILES:
         if (backup / name).exists():
             shutil.copy2(backup / name, _state_dir() / name)
+    _install(Path(state["old_wheel"]))
 
 
 def on_startup() -> None:
@@ -504,6 +589,14 @@ def on_startup() -> None:
     state = read_state()
     if state.get("state") == "rolled_back":
         _write_state(state="failed", finished_at=_now())
+        return
+    if state.get("state") in ACTIVE_STATES and not _under_way(state):
+        # Killed in the middle: the record would say "installing" for good.
+        _write_state(
+            state="failed",
+            error=f"spark-pulse stopped while it was {state['state'].replace('_', ' ')}",
+            finished_at=_now(),
+        )
         return
     if state.get("state") != "restarting":
         return

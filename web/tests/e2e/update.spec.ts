@@ -38,6 +38,7 @@ test("a release that is out is marked, and upgrading ends in a reload", async ({
         to: LATEST,
         can_upgrade: true,
         reasons: [],
+        commands: ["uv tool upgrade spark-pulse"],
         busy: { downloads: 1, benchmarks: 0, runs_settling: 0 },
         state: posted.length ? { state: "done", to: LATEST } : {},
       },
@@ -51,8 +52,14 @@ test("a release that is out is marked, and upgrading ends in a reload", async ({
 
   const dialog = page.getByRole("dialog");
   await expect(dialog.getByRole("link", { name: "Release notes" })).toBeVisible();
+  // Above the page and whole, though the mark sits in the bar or the sidebar.
+  expect(await dialog.evaluate((el) => {
+    const box = el.getBoundingClientRect();
+    const hit = (x: number, y: number) => el.contains(document.elementFromPoint(x, y));
+    return box.top >= 0 && hit(box.right - 8, box.top + 40) && hit(box.right - 8, box.bottom - 40);
+  })).toBe(true);
   await expect(dialog.getByTestId("update-busy")).toContainText("1 download job(s)");
-  await expect(dialog.getByTestId("update-commands")).toContainText("pip install --upgrade spark-pulse");
+  await expect(dialog.getByTestId("update-commands")).toContainText("uv tool upgrade spark-pulse");
 
   const reloaded = page.waitForEvent("load");
   await dialog.getByRole("button", { name: "Upgrade anyway" }).click();
@@ -71,7 +78,7 @@ test("where it cannot upgrade itself, the dialog gives the reasons and the comma
   );
   await page.route("**/api/update/upgrade", (route) =>
     route.fulfill({
-      json: { from: "1.2.3", to: LATEST, can_upgrade: false, reasons: ["this install was not made with pip"], busy: {}, state: {} },
+      json: { from: "1.2.3", to: LATEST, can_upgrade: false, reasons: ["this install was not made with pip"], commands: ["uv tool upgrade spark-pulse"], busy: {}, state: {} },
     }),
   );
 
