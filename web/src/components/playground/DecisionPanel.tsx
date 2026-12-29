@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useKept } from "@/hooks/useKept";
 import { usePlaygroundCalls, wasAborted } from "@/hooks/usePlaygroundCalls";
 import { Plus, X } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
@@ -15,16 +15,16 @@ interface Row {
 
 export default function DecisionPanel({ run }: { run: PlaygroundRun }) {
   const { t } = useI18n();
-  const [state, setState] = useState(t("playground.decision.example.state"));
-  const [rows, setRows] = useState<Row[]>(() => [
+  const [state, setState] = useKept(run.id, "state", t("playground.decision.example.state"));
+  const [rows, setRows] = useKept<Row[]>(run.id, "rows", () => [
     { type: "choice", text: t("playground.decision.example.team"), options: t("playground.decision.example.teams") },
     { type: "yes_no", text: t("playground.decision.example.refund"), options: "" },
     { type: "score", text: t("playground.decision.example.urgent"), options: t("playground.decision.example.levels") },
   ]);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [answer, setAnswer] = useState<DecisionAnswer | null>(null);
-  const begin = usePlaygroundCalls();
+  const [busy, setBusy] = useKept(run.id, "busy", false);
+  const [error, setError] = useKept<string | null>(run.id, "error", null);
+  const [answer, setAnswer] = useKept<DecisionAnswer | null>(run.id, "answer", null);
+  const { begin, done, stop } = usePlaygroundCalls(run.id);
 
   const patch = (i: number, change: Partial<Row>) => setRows((all) => all.map((r, k) => (k === i ? { ...r, ...change } : r)));
 
@@ -47,7 +47,8 @@ export default function DecisionPanel({ run }: { run: PlaygroundRun }) {
       setAnswer(null);
       setError(e instanceof Error ? e.message : String(e));
     } finally {
-      if (!call.signal.aborted) setBusy(false);
+      done(call);
+      setBusy(false);
     }
   };
 
@@ -79,9 +80,12 @@ export default function DecisionPanel({ run }: { run: PlaygroundRun }) {
           {t("playground.decision.add")}
         </Button>
       </div>
-      <Button variant="primary" loading={busy} disabled={!state.trim() || rows.every((r) => !r.text.trim())} onClick={() => void go()}>
-        {t("playground.decision.ask")}
-      </Button>
+      <div className="flex flex-wrap items-center gap-2">
+        <Button variant="primary" loading={busy} disabled={!state.trim() || rows.every((r) => !r.text.trim())} onClick={() => void go()}>
+          {t("playground.decision.ask")}
+        </Button>
+        {busy && <Button onClick={() => stop()}>{t("playground.stop")}</Button>}
+      </div>
       {error && <ErrorLine>{error}</ErrorLine>}
       {answer && (
         <div className="space-y-4" data-testid="decision-answer">

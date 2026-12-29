@@ -1,26 +1,41 @@
-import { useState } from "react";
+import { useKept } from "@/hooks/useKept";
 import { usePlaygroundCalls, wasAborted } from "@/hooks/usePlaygroundCalls";
-import { Download } from "lucide-react";
+import { Download, X } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 import { imageDataUrl } from "@/lib/safeUrl";
-import { Button, ErrorLine, Field, Input, Select, Textarea } from "@/ui";
+import { Button, ErrorLine, Field, IconButton, Input, Select, Textarea } from "@/ui";
+import { addToFeed } from "@/lib/playgroundStore";
 import { blobOf, makeImage, saveBlob, type ImageAnswer, type PlaygroundRun, duration } from "@/lib/playground";
+
+/** A picture with the prompt it was drawn from, for the row of earlier ones. */
+type Shot = ImageAnswer & { prompt?: string };
 
 export default function ImagePanel({ run }: { run: PlaygroundRun }) {
   const { t } = useI18n();
-  const [prompt, setPrompt] = useState("");
-  const [size, setSize] = useState("512x512");
-  const [steps, setSteps] = useState("");
-  const [seed, setSeed] = useState("");
-  const [lora, setLora] = useState("");
+  const [prompt, setPrompt] = useKept(run.id, "prompt", "");
+  const [size, setSize] = useKept(run.id, "size", "512x512");
+  const [steps, setSteps] = useKept(run.id, "steps", "");
+  const [seed, setSeed] = useKept(run.id, "seed", "");
+  const [lora, setLora] = useKept(run.id, "lora", "");
   const loras = run.loras ?? [];
   const chosen = loras.find((l) => l.name === lora);
   // Its words are wanted once: offered until the prompt has them.
   const missing = chosen?.trigger && !prompt.toLowerCase().includes(chosen.trigger.toLowerCase());
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [answer, setAnswer] = useState<ImageAnswer | null>(null);
-  const begin = usePlaygroundCalls();
+  const [busy, setBusy] = useKept(run.id, "busy", false);
+  const [error, setError] = useKept<string | null>(run.id, "error", null);
+  const [answer, setAnswer] = useKept<Shot | null>(run.id, "answer", null);
+  // The pictures before the one shown, newest first: this run's history.
+  const [earlier, setEarlier] = useKept<Shot[]>(run.id, "earlier", []);
+  // Showing another puts the one shown back among the earlier ones.
+  const show = (shot: Shot | null) =>
+    setAnswer((was) => {
+      setEarlier((all) => {
+        const rest = all.filter((s) => s !== shot);
+        return was?.decodable ? addToFeed(rest, was) : rest;
+      });
+      return shot;
+    });
+  const { begin, done, stop } = usePlaygroundCalls(run.id);
 
   const go = async () => {
     if (busy) return;
@@ -37,13 +52,14 @@ export default function ImagePanel({ run }: { run: PlaygroundRun }) {
         seed: used,
         lora: lora || undefined,
       }, call.signal);
-      setAnswer({ ...got, seed: used });
+      show({ ...got, seed: used, prompt: prompt.trim() });
     } catch (e) {
       if (wasAborted(e)) return;
       setAnswer(null);
       setError(e instanceof Error ? e.message : String(e));
     } finally {
-      if (!call.signal.aborted) setBusy(false);
+      done(call);
+      setBusy(false);
     }
   };
 
@@ -88,14 +104,17 @@ export default function ImagePanel({ run }: { run: PlaygroundRun }) {
           {chosen && <span className="pb-1.5 text-[12.5px] text-muted">{t("playground.image.loraScale", { value: chosen.scale })}</span>}
         </div>
       )}
-      <Button variant="primary" loading={busy} disabled={!prompt.trim()} onClick={() => void go()}>
-        {t("playground.image.make")}
-      </Button>
+      <div className="flex flex-wrap items-center gap-2">
+        <Button variant="primary" loading={busy} disabled={!prompt.trim()} onClick={() => void go()}>
+          {t("playground.image.make")}
+        </Button>
+        {busy && <Button onClick={() => stop()}>{t("playground.stop")}</Button>}
+      </div>
       {error && <ErrorLine>{error}</ErrorLine>}
       {answer && (
         <figure className="space-y-2" data-testid="image-answer">
           {src ? (
-            <img src={src} alt={prompt} className="max-h-[32rem] max-w-full rounded-md border border-line" />
+            <img src={src} alt={answer.prompt ?? prompt} className="max-h-[32rem] max-w-full rounded-md border border-line" />
           ) : (
             <ErrorLine>{t("playground.image.undecodable")}</ErrorLine>
           )}
@@ -109,6 +128,18 @@ export default function ImagePanel({ run }: { run: PlaygroundRun }) {
             )}
           </figcaption>
         </figure>
+      )}
+      {earlier.length > 0 && (
+        <ul className="flex flex-wrap gap-2" aria-label={t("playground.image.earlier")} data-testid="image-earlier">
+          {earlier.map((shot, i) => (
+            <li key={`${shot.seed}-${i}`} className="relative">
+              <button type="button" className="block rounded-md border border-line p-0 hover:border-blue" title={shot.prompt} onClick={() => show(shot)}>
+                <img src={imageDataUrl(shot.mime, shot.image_base64) ?? undefined} alt={shot.prompt ?? ""} className="h-20 w-20 rounded-md object-cover" loading="lazy" />
+              </button>
+              <IconButton size="sm" icon={X} label={t("playground.image.remove")} className="absolute -right-1.5 -top-1.5 bg-surface" onClick={() => setEarlier((all) => all.filter((s) => s !== shot))} />
+            </li>
+          ))}
+        </ul>
       )}
     </div>
   );

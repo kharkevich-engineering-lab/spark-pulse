@@ -9,9 +9,10 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { render, screen, within } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
+import { beginCall, endCall, forgetForTests } from "@/lib/playgroundStore";
 import Layout, { NAV_GROUPS, activeGroup } from "@/components/Layout";
 import { I18nProvider } from "@/lib/i18n";
 import type { AppConfig } from "@/lib/config";
@@ -118,6 +119,19 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+});
+
+describe("a Playground request under way", () => {
+  it("is a dot beside its menu item, wherever the user is, until it ends", async () => {
+    forgetForTests();
+    config = withAuth({ playground_enabled: true, assistant_enabled: false });
+    renderLayout("/");
+    expect(screen.queryByTestId("playground-running")).toBeNull();
+    const call = beginCall("r1");
+    expect(await screen.findByTestId("playground-running")).toHaveAccessibleName("A request is under way");
+    endCall("r1", call);
+    await waitFor(() => expect(screen.queryByTestId("playground-running")).toBeNull());
+  });
 });
 
 describe("the sidebar", () => {

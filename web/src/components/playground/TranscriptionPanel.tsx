@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { useKept } from "@/hooks/useKept";
 import { usePlaygroundCalls, wasAborted } from "@/hooks/usePlaygroundCalls";
 import { Copy, Mic, Square } from "lucide-react";
 import { copyText } from "@/lib/clipboard";
@@ -9,16 +10,16 @@ import { microphoneBlocker, transcribe, type PlaygroundRun, type TranscriptionAn
 
 export default function TranscriptionPanel({ run }: { run: PlaygroundRun }) {
   const { t } = useI18n();
-  const [file, setFile] = useState<File | null>(null);
-  const [language, setLanguage] = useState("");
+  const [file, setFile] = useKept<File | null>(run.id, "file", null);
+  const [language, setLanguage] = useKept(run.id, "language", "");
   const [recording, setRecording] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [answer, setAnswer] = useState<TranscriptionAnswer | null>(null);
+  const [busy, setBusy] = useKept(run.id, "busy", false);
+  const [error, setError] = useKept<string | null>(run.id, "error", null);
+  const [answer, setAnswer] = useKept<TranscriptionAnswer | null>(run.id, "answer", null);
   const [copied, setCopied] = useState(false);
   const recorder = useRef<MediaRecorder | null>(null);
   const blocker = microphoneBlocker();
-  const begin = usePlaygroundCalls();
+  const { begin, done, stop } = usePlaygroundCalls(run.id);
   const tracks = useRef<MediaStreamTrack[]>([]);
 
   // Leaving the page, or choosing another run, lets go of the microphone.
@@ -48,7 +49,8 @@ export default function TranscriptionPanel({ run }: { run: PlaygroundRun }) {
       setAnswer(null);
       setError(e instanceof Error ? e.message : String(e));
     } finally {
-      if (!call.signal.aborted) setBusy(false);
+      done(call);
+      setBusy(false);
     }
   };
 
@@ -87,6 +89,7 @@ export default function TranscriptionPanel({ run }: { run: PlaygroundRun }) {
         <Button variant="primary" loading={busy} disabled={!file} onClick={() => file && void send(file, file.name)}>
           {t("playground.transcription.transcribe")}
         </Button>
+        {busy && <Button onClick={() => stop()}>{t("playground.stop")}</Button>}
         {recording ? (
           <Button icon={Square} onClick={() => recorder.current?.stop()}>
             {t("playground.transcription.stopRecording")}

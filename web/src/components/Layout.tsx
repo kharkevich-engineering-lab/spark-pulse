@@ -53,7 +53,8 @@ import {
 } from "lucide-react";
 import CommandPalette, { openCommandPalette, paletteShortcut } from "@/components/CommandPalette";
 import { PulseIcon } from "@/components/BrandIcons";
-import { lazy, Suspense, useCallback, useEffect, useRef, useState, useMemo } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState, useMemo, useSyncExternalStore } from "react";
+import { runningCalls, watchAll } from "@/lib/playgroundStore";
 import { Link, useLocation } from "react-router-dom";
 import { useAssistant } from "@/lib/assistant";
 
@@ -161,6 +162,8 @@ const AGENT_LAYER_REPAIR_URL =
 export default function Layout({ children }: { children: React.ReactNode }) {
   const t = useT();
   const { config } = useConfig();
+  // A Playground request goes on when its page is left: the menu says one is under way.
+  const running = useSyncExternalStore(watchAll, runningCalls);
   const [open, setOpen] = useState(false);
   const location = useLocation();
   const [version, setVersion] = useState("");
@@ -272,13 +275,16 @@ export default function Layout({ children }: { children: React.ReactNode }) {
                     title={t(group.labelKey)}
                     aria-current={active ? "page" : undefined}
                     className={cn(
-                      "flex items-center gap-2.5 rounded-sm px-2.5 py-1.5 text-[13.5px] font-medium no-underline hover:no-underline transition-colors",
+                      "relative flex items-center gap-2.5 rounded-sm px-2.5 py-1.5 text-[13.5px] font-medium no-underline hover:no-underline transition-colors",
                       rail && "justify-center px-0 py-2",
                       active ? "bg-surface text-text shadow-[inset_2px_0_0_var(--blue)]" : cn("text-muted hover:text-text", HOVER),
                     )}
                   >
                     <Icon size={16} aria-hidden="true" className="shrink-0" />
                     <span className={cn(rail && "sr-only")}>{t(group.labelKey)}</span>
+                    {group.href === "/playground" && running > 0 && (
+                      <span role="status" aria-label={t("playground.running")} title={t("playground.running")} className={cn("h-2 w-2 shrink-0 animate-pulse rounded-full bg-blue", rail ? "absolute right-2 top-1.5" : "ml-auto")} data-testid="playground-running" />
+                    )}
                   </Link>
                 );
               })}
@@ -287,7 +293,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
         })}
       </nav>
     ),
-    [current, groups, rail, t],
+    [current, groups, rail, running, t],
   );
 
   // The mark is a button, so it sits beside the home link and not inside it.

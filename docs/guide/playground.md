@@ -40,7 +40,17 @@ First-token time, total time and tokens a second are shown where they exist, wit
 
 ## What is kept
 
-Nothing. A conversation, a picture or a recording lives in the page and is gone when you leave it. The server does not store it or write it to the event log or its own logs.
+On the server, nothing: it does not store a conversation, a picture or a recording, or write one to the event log or its own logs.
+
+In your browser, what you do. Each run keeps its own conversation, prompts, settings and answers, so they are there when you go to another page and come back, after a reload, and the next day. Pictures stay in a row under the last one: click one to show it again, or remove it. This history is in this browser on this computer only, and anyone who uses the same browser profile can see it.
+
+- The page says how much is kept. **Clear this history** forgets all of it, for every run, after asking.
+- One answer larger than 64 MB is not kept: it stays in the page until you leave, and **Save** puts it on your disk. Past 256 MB in all, what you touched longest ago goes first.
+- A browser that cannot store (a private window, a full disk) keeps it for the page only.
+
+## Requests go on without the page
+
+A request belongs to its run, not to the page. Start a picture, go to **Runs**, and it finishes: a dot beside **Playground** in the menu says one is under way, and the answer is there when you come back. **Stop** in the panel ends it, and the server then ends its request to the engine. Closing the tab or reloading ends it too.
 
 ## Limits
 

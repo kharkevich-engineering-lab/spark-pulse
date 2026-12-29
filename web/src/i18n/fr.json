@@ -2759,7 +2759,13 @@
     "runLabel": "{name} sur {node} ({kind})",
     "later": "viendra dans une prochaine version",
     "laterNote": "Les exécutions vidéo et musique sont de longs travaux. Le terrain d'essai ne les prend pas encore en charge.",
-    "kept": "Rien n'est conservé ici : une conversation reste dans cette page et disparaît quand vous la quittez.",
+    "kept": "Ce que vous faites ici est conservé dans ce navigateur, sur cet ordinateur, et vous le retrouvez en revenant : {size} pour l'instant. Le serveur n'en garde rien.",
+    "keptNothing": "Ce que vous faites ici est conservé dans ce navigateur, sur cet ordinateur, et vous le retrouvez en revenant. Le serveur n'en garde rien.",
+    "clearKept": "Effacer cet historique",
+    "clearKeptTitle": "Effacer l'historique du Playground ?",
+    "clearKeptMessage": "Chaque conversation, prompt, image et enregistrement que le Playground a conservé dans ce navigateur est oublié, pour toutes les exécutions, et les requêtes en cours sont arrêtées. Rien ne change sur le serveur.",
+    "stop": "Arrêter",
+    "running": "Une requête est en cours",
     "failed": "Impossible de lire les exécutions : {error}",
     "save": "Enregistrer",
     "copy": "Copier",
@@ -2880,7 +2886,9 @@
       "noLora": "Aucun",
       "loraScale": "À la force voulue par ses auteurs, {value}.",
       "addTrigger": "Ajouter « {value} » au prompt",
-      "withLora": "avec le LoRA {value}"
+      "withLora": "avec le LoRA {value}",
+      "earlier": "Images précédentes",
+      "remove": "Retirer cette image"
     },
     "speech": {
       "text": "Texte à dire",
