@@ -52,6 +52,7 @@ import sqlite3
 import subprocess
 import sys
 import threading
+import urllib.parse
 from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
@@ -140,13 +141,34 @@ def _sqlite_file() -> Path | None:
     return None if url.database == ":memory:" else Path(url.database)
 
 
+def _own_install(direct_url: str) -> bool:
+    """Whether a ``direct_url.json`` is the mark of this module's own install.
+
+    An upgrade installs the wheel it downloaded and checked against PyPI from
+    its backup directory, and pip records an install from a file as a direct
+    one. That is still an install from PyPI: without this the first upgrade
+    from here would be the last. Anything else direct (an editable install, a
+    checkout, a wheel from somewhere else) is not.
+    """
+    try:
+        info = json.loads(direct_url)
+    except ValueError:
+        return False
+    url = str(info.get("url") or "") if isinstance(info, dict) else ""
+    if "archive_info" not in info or not url.startswith("file://"):
+        return False
+    wheel = Path(urllib.parse.unquote(url[len("file://") :])).resolve()
+    return (_state_dir() / "backups").resolve() in wheel.parents
+
+
 def _environment_reasons(*, service: bool) -> list[str]:
     """Why this install cannot upgrade itself; empty when it can."""
     if _simulated():
         return []
     reasons: list[str] = []
     dist = importlib.metadata.distribution("spark-pulse")
-    if dist.read_text("direct_url.json"):
+    direct = dist.read_text("direct_url.json")
+    if direct and not _own_install(direct):
         reasons.append(
             "this is not an install from PyPI (an editable install, a local "
             "file or a checkout)"

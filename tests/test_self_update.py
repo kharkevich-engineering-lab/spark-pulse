@@ -206,6 +206,47 @@ def test_every_place_it_cannot_work_says_so(monkeypatch, tmp_path):
     assert "Restart=" not in " ".join(self_update._environment_reasons(service=False))
 
 
+def test_an_install_made_by_an_upgrade_can_be_upgraded_again(monkeypatch, tmp_path):
+    """pip records an install from a wheel file as a direct one, and an upgrade
+    installs from the wheel it downloaded: without this the first upgrade from
+    the console would be the last (seen on a cluster after 2.16.2 to 2.18.0)."""
+    wheel = (
+        tmp_path
+        / "backups"
+        / "pre-2.18.0-x"
+        / "wheels"
+        / "spark_pulse-2.18.0-py3-none-any.whl"
+    )
+    own = json.dumps({"archive_info": {"hash": "sha256=ab"}, "url": f"file://{wheel}"})
+    _environment(monkeypatch, tmp_path, direct_url=own)
+    assert self_update._environment_reasons(service=True) == []
+
+    for other in (
+        json.dumps(
+            {
+                "archive_info": {},
+                "url": "file:///home/me/Downloads/spark_pulse-2.18.0.whl",
+            }
+        ),
+        json.dumps(
+            {"dir_info": {"editable": True}, "url": f"file://{tmp_path}/backups/src"}
+        ),
+        json.dumps(
+            {"vcs_info": {"vcs": "git"}, "url": "https://github.com/x/spark-pulse"}
+        ),
+        json.dumps(
+            {"archive_info": {}, "url": "https://example.org/spark_pulse-2.18.0.whl"}
+        ),
+        "not json",
+        json.dumps(["a list"]),
+    ):
+        _environment(monkeypatch, tmp_path, direct_url=other)
+        assert (
+            "not an install from PyPI"
+            in self_update._environment_reasons(service=True)[0]
+        )
+
+
 def test_the_restart_policy_is_read_from_this_process_s_unit(monkeypatch, tmp_path):
     monkeypatch.delenv("INVOCATION_ID", raising=False)
     assert self_update._restart_policy() is None
