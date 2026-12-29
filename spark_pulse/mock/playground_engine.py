@@ -240,6 +240,8 @@ async def _handle(request: httpx.Request) -> httpx.Response:
         return httpx.Response(
             200, json={"data": [{"b64_json": base64.b64encode(png).decode()}]}
         )
+    if path.endswith(("/set_lora", "/unmerge_lora_weights")):
+        return httpx.Response(200, json={"status": "ok", "message": "simulated"})
     if path.endswith("/audio/voices"):
         return httpx.Response(200, json={"voices": ["alloy", "ember", "juniper"]})
     if path.endswith("/audio/speech"):

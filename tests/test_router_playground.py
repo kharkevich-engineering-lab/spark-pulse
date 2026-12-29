@@ -6,6 +6,7 @@ building, bounds and verdicts against an engine that answers like the real ones.
 
 from __future__ import annotations
 
+import json
 import asyncio
 import base64
 from unittest.mock import PropertyMock, patch
@@ -329,6 +330,60 @@ class TestKinds:
             ).status_code
             == 422
         )
+
+    def _sent(self, monkeypatch):
+        """What reaches the engine, in order: (path, body)."""
+        seen: list[tuple[str, dict]] = []
+        handle = playground_engine._handle
+
+        async def spy(request):
+            seen.append((request.url.path, json.loads(request.content or b"{}")))
+            return await handle(request)
+
+        monkeypatch.setattr(playground_engine, "_handle", spy)
+        return seen
+
+    def test_a_lora_taken_in_the_request_is_added_to_it(
+        self, client, runs, monkeypatch
+    ):
+        lora = {"name": "ink", "trigger": "ink wash", "scale": 0.8}
+        base = _with(runs, "image", engine="vllm-omni", loras=[lora])
+        listed = client.get("/api/playground/runs").json()[0]
+        assert listed["loras"] == [lora]
+
+        seen = self._sent(monkeypatch)
+        r = client.post(f"{base}/image", json={"prompt": "a dog", "lora": "ink"})
+        assert r.json()["lora"] == "ink"
+        assert [path for path, _ in seen] == ["/v1/images/generations"]
+        assert seen[0][1]["lora"] == {"name": "ink", "path": "/loras/ink", "scale": 0.8}
+        # Without one the request is the request it always was.
+        client.post(f"{base}/image", json={"prompt": "a dog"})
+        assert "lora" not in seen[1][1]
+
+        r = client.post(f"{base}/image", json={"prompt": "a dog", "lora": "nope"})
+        assert r.status_code == 400 and "no LoRA named nope" in r.json()["detail"]
+
+    def test_a_lora_set_by_a_call_is_set_before_the_picture_and_ended_for_a_plain_one(
+        self, client, runs, monkeypatch
+    ):
+        lora = {"name": "ink", "trigger": "", "scale": 1.0}
+        base = _with(runs, "image", engine="sglang-diffusion", loras=[lora])
+        seen = self._sent(monkeypatch)
+
+        client.post(f"{base}/image", json={"prompt": "a dog", "lora": "ink"})
+        client.post(f"{base}/image", json={"prompt": "a dog"})
+        assert [path for path, _ in seen] == [
+            "/v1/set_lora",
+            "/v1/images/generations",
+            "/v1/unmerge_lora_weights",
+            "/v1/images/generations",
+        ]
+        assert seen[0][1] == {
+            "lora_nickname": "ink",
+            "lora_path": "/loras/ink/adapter_model.safetensors",
+            "strength": 1.0,
+        }
+        assert "lora" not in seen[1][1]
 
     def test_speech_lists_voices_and_answers_audible_sound(self, client, runs):
         base = _with(runs, "speech")

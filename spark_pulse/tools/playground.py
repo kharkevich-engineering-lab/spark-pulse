@@ -22,7 +22,7 @@ import json
 import math
 import struct
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, AsyncIterator, Callable
 
 import httpx
@@ -78,6 +78,8 @@ class Target:
     headers: dict[str, str]
     engine: str
     name: str
+    #: The run's LoRAs by name, each with how this engine is given one (`use`).
+    loras: dict[str, dict[str, Any]] = field(default_factory=dict)
 
 
 # ── Which runs, and which kinds ──────────────────────────────────────────────
@@ -115,8 +117,32 @@ def list_runs() -> list[dict[str, Any]]:
                 "kind": kind,
                 "supported": supported,
                 "later": kind in LATER_KINDS,
+                # What a prompt can be drawn with, for the panel's picker.
+                "loras": [
+                    {
+                        "name": lora.get("name"),
+                        "trigger": lora.get("trigger") or "",
+                        "scale": lora.get("scale", 1.0),
+                    }
+                    for lora in _loras_of(record).values()
+                ],
             }
         )
+    return out
+
+
+def _loras_of(record: dict) -> dict[str, dict[str, Any]]:
+    """The run's LoRAs by name, each with its `use`.
+
+    A run started before `use` was kept on the record is given the same answer
+    its plan would get now: it depends on the engine alone."""
+    engine = str(record.get("engine") or "")
+    out: dict[str, dict[str, Any]] = {}
+    for lora in record.get("loras") or []:
+        if not isinstance(lora, dict) or not lora.get("name"):
+            continue
+        use = lora.get("use") or tools.recipe_schema.lora_use(engine, lora)
+        out[str(lora["name"])] = {**lora, "use": use}
     return out
 
 
@@ -164,6 +190,7 @@ def resolve(run_id: str, *, kind: str | None = None) -> Target:
         headers={},
         engine=str(record.get("engine") or ""),
         name=str(record.get("name") or ""),
+        loras=_loras_of(record),
     )
 
 
@@ -739,6 +766,29 @@ def _decode_picture(encoded: str) -> tuple[bytes, dict[str, Any] | None]:
     return data, image_facts(data)
 
 
+#: Setting a LoRA by a call may take minutes the first time in a run: the
+#: engine makes room for one then (336 s was seen on Qwen-Image-2512).
+LORA_CALL_SECONDS = 900.0
+
+#: One at a time per run, where a LoRA is set by a call: the engine keeps it for
+#: every request until the next call, so "set this one, then draw" has to be one
+#: step or two people draw with each other's LoRA.
+_LORA_TURNS: dict[str, asyncio.Lock] = {}
+
+
+async def _lora_call(target: Target, step: dict[str, Any]) -> None:
+    # `use` writes the path from the port's root, and `base_url` ends in /v1.
+    path = str(step.get("path") or "").removeprefix("/v1")
+    await _body(
+        target,
+        "POST",
+        path,
+        timeout=LORA_CALL_SECONDS,
+        cap=CAPS["small"],
+        json=step.get("body") or {},
+    )
+
+
 async def paint(
     target: Target,
     prompt: str,
@@ -746,8 +796,40 @@ async def paint(
     size: str | None,
     steps: int | None,
     seed: int | None,
+    lora: str | None = None,
+) -> dict[str, Any]:
+    """One picture, with the run's LoRA named ``lora`` or with none.
+
+    Where the engine takes a LoRA in the request, its fields are added. Where it
+    is told by a call, the call (or the one that ends a LoRA, for a plain
+    picture) and the picture are one turn of the run."""
+    if lora is not None and lora not in target.loras:
+        raise PlaygroundError(400, f"run {target.run_id} has no LoRA named {lora}")
+    use = target.loras[lora]["use"] if lora else {}
+    by_call = next(
+        (one["use"] for one in target.loras.values() if one["use"].get("call")),
+        None,
+    )
+    if by_call is None:
+        return await _paint(target, prompt, size, steps, seed, lora, use.get("request"))
+    # ponytail: the call is made every time, also when the LoRA is unchanged;
+    # remember the last one per run if the seconds it costs come to matter.
+    async with _LORA_TURNS.setdefault(target.run_id, asyncio.Lock()):
+        await _lora_call(target, use["call"] if lora else by_call["off"])
+        return await _paint(target, prompt, size, steps, seed, lora, None)
+
+
+async def _paint(
+    target: Target,
+    prompt: str,
+    size: str | None,
+    steps: int | None,
+    seed: int | None,
+    lora: str | None,
+    extra: dict[str, Any] | None,
 ) -> dict[str, Any]:
     body: dict[str, Any] = {
+        **(extra or {}),
         "model": target.model,
         "prompt": prompt,
         "n": 1,
@@ -776,6 +858,7 @@ async def paint(
     return {
         "seconds": round(time.monotonic() - started, 3),
         "seed": seed,
+        "lora": lora,
         "bytes": len(data),
         "decodable": facts is not None,
         "mime": facts["mime"] if facts else None,
