@@ -119,6 +119,8 @@
     "path": "Path",
     "trigger": "Trigger",
     "scale": "Scale",
+    "engines": "Engines",
+    "everyEngine": "every engine",
     "noTrigger": "none"
   },
   "agentLayer": {

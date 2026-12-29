@@ -136,6 +136,18 @@ def test_a_recipe_without_loras_has_the_payload_it_always_had():
             [{"name": "a", "repo": "org/x", "file": "a.safetensors", "url": "x"}],
             id="an-unknown-field",
         ),
+        pytest.param(
+            [{"name": "a", "repo": "org/x", "file": "a", "files": {"t": "b"}}],
+            id="a-file-and-files",
+        ),
+        pytest.param(
+            [{"name": "a", "repo": "org/x", "files": {"T 1": "b"}}],
+            id="a-part-that-is-no-file-name",
+        ),
+        pytest.param(
+            [{"name": "a", "repo": "org/x", "files": {"t": "../b"}}],
+            id="a-part-whose-file-climbs",
+        ),
         pytest.param(["org/x"], id="item-not-a-mapping"),
         pytest.param({"name": "a"}, id="not-a-list"),
     ],
@@ -412,3 +424,72 @@ def test_a_plan_says_how_each_lora_is_used_on_its_engine():
         },
     }
     assert use["off"]["path"] == "/v1/unmerge_lora_weights"
+
+
+# ── A LoRA for some engines, and one of several files ────────────────────────
+
+PAIR = {
+    "name": "fast",
+    "repo": "org/pair",
+    "files": {
+        "transformer": "v2/high.safetensors",
+        "transformer_2": "v2/low.safetensors",
+    },
+    "engines": ["sglang-diffusion"],
+}
+
+
+def _two_engines(**extra):
+    doc = _recipe(**extra)
+    doc["engines"] = {**doc.get("engines", {}), "sglang-diffusion": {}, "vllm-omni": {}}
+    return doc
+
+
+def test_an_engine_the_recipe_does_not_have_is_refused():
+    lora = {**LORAS[0], "engines": ["sglang-difusion"]}
+    with pytest.raises(RecipeValidationError, match="not an engine of this recipe"):
+        parse_recipe(_two_engines(loras=[lora]))
+
+
+def test_a_lora_of_several_files_downloads_each_and_keeps_its_engines():
+    payload = to_payload(parse_recipe(_two_engines(loras=[PAIR])), "w", "w")
+    assert payload["loras"] == [
+        {**PAIR, "trigger": "", "scale": 1.0, "path": "/loras/fast"}
+    ]
+    assert payload["downloads"] == [
+        {"repo": "org/pair", "patterns": ["v2/high.safetensors", "v2/low.safetensors"]}
+    ]
+
+
+def test_several_files_are_one_call_with_a_target_each():
+    use = recipe_schema.lora_use("sglang-diffusion", {**PAIR, "scale": 0.5})
+    assert use["call"]["body"] == {
+        "lora_nickname": ["fast-transformer", "fast-transformer_2"],
+        "lora_path": [
+            "/loras/fast/transformer.safetensors",
+            "/loras/fast/transformer_2.safetensors",
+        ],
+        "target": ["transformer", "transformer_2"],
+        "strength": [0.5, 0.5],
+    }
+
+
+def test_several_files_are_a_link_each_under_the_loras_name(tmp_path):
+    docker = _Docker()
+    plan = _plan([{**PAIR, "path": "/loras/fast"}], "sglang-diffusion")
+    lifecycle._prepare_loras(docker, plan, "r")
+    assert docker.execs[0][1][4:] == [
+        "--link-only",
+        "fast:transformer=org/pair:v2/high.safetensors",
+        "fast:transformer_2=org/pair:v2/low.safetensors",
+    ]
+
+    hub = tmp_path / "hub"
+    snapshot = hub / "models--org--pair" / "snapshots" / "abc" / "v2"
+    snapshot.mkdir(parents=True)
+    (snapshot / "high.safetensors").write_bytes(b"h")
+    (snapshot / "low.safetensors").write_bytes(b"l")
+    out = tmp_path / "loras"
+    lora_adapters.build(docker.execs[0][1][5:], str(hub), str(out), config=False)
+    assert (out / "fast" / "transformer.safetensors").read_bytes() == b"h"
+    assert (out / "fast" / "transformer_2.safetensors").read_bytes() == b"l"

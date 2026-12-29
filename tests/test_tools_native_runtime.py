@@ -793,10 +793,15 @@ class TestStart:
             "scale": 1.0,
             "path": "/loras/retroanime",
         }
+        # Two more the plan leaves out: one for another engine, and one of
+        # several files, which this engine cannot be given.
+        elsewhere = {**lora, "name": "elsewhere", "engines": ["sglang-diffusion"]}
+        pair = {**lora, "name": "pair", "files": {"transformer": lora["file"]}}
+        del pair["file"]
         recipe = {
             **V1_RECIPE,
             "id": "with-loras",
-            "loras": [lora],
+            "loras": [lora, elsewhere, pair],
             "downloads": [{"repo": lora["repo"], "patterns": [lora["file"]]}],
         }
         monkeypatch.setitem(RECIPES, "with-loras", recipe)
@@ -811,6 +816,8 @@ class TestStart:
         use = {"request": {"lora": {k: lora[k] for k in ("name", "path", "scale")}}}
         lora = {**lora, "use": use}
         assert plan.loras == [lora]
+        assert any("pair is several files" in w for w in plan.warnings)
+        assert not any("elsewhere" in w for w in plan.warnings)
         record = native.start(plan, docker=docker, wait=True)
         assert record["loras"] == [lora]
 

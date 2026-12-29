@@ -119,6 +119,8 @@
     "path": "Chemin",
     "trigger": "Déclencheur",
     "scale": "Force",
+    "engines": "Moteurs",
+    "everyEngine": "tous les moteurs",
     "noTrigger": "aucun"
   },
   "agentLayer": {

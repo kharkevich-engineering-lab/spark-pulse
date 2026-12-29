@@ -9,7 +9,11 @@ export interface RecipeDownloadPart {
 export interface RecipeLora {
   name: string;
   repo: string;
-  file: string;
+  /** One of the two: a LoRA is a file, or a file per transformer of the model. */
+  file?: string;
+  files?: Record<string, string>;
+  /** The engines it is offered on; absent is every engine of the recipe. */
+  engines?: string[];
   trigger: string;
   scale: number;
   path: string;

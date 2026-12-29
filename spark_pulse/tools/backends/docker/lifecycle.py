@@ -197,8 +197,13 @@ def _prepare_loras(
     """
     if not plan_obj.loras:
         return []
+    # One entry a file: a LoRA of several is `name:part=...` for each.
     entries = [
-        f"{lora['name']}={lora['repo']}:{lora['file']}" for lora in plan_obj.loras
+        f"{lora['name']}{':' + part if part else ''}={lora['repo']}:{file}"
+        for lora in plan_obj.loras
+        for part, file in (
+            sorted(lora["files"].items()) if lora.get("files") else [("", lora["file"])]
+        )
     ]
     docker.copy_to_container(
         container_name, str(_LORA_SCRIPT), _LORA_SCRIPT_IN_CONTAINER
