@@ -435,20 +435,26 @@ describe("NodeCard", () => {
     expect(nodeUpgrade({ ...NODE, agent: { enrolled: true, connected: false, current: null, updating: true } })).toBe("agent");
     expect(nodeUpgrade({ ...NODE, agent })).toBe("outdated");
     const current = { enrolled: true, connected: true, current: true };
-    expect(nodeUpgrade({ ...NODE, agent: current, helper_update: "pending" })).toBe("helper");
+    expect(nodeUpgrade({ ...NODE, agent: current, helper_update: "pending", helper_updating: true })).toBe("helper");
+    // Behind with automatic updates off: nobody is moving it.
+    expect(nodeUpgrade({ ...NODE, agent: current, helper_update: "pending", helper_updating: false })).toBeNull();
     expect(nodeUpgrade({ ...NODE, agent: current, helper_update: "current" })).toBeNull();
     expect(nodeUpgrade({ ...NODE, agent: current, helper_update: "unavailable: unsigned release" })).toBeNull();
     expect(nodeUpgrade(undefined)).toBeNull();
-    expect(nodeCondition(stats(), { ...NODE, agent: current, helper_update: "pending" })).toBe("warn");
+    expect(nodeCondition(stats(), { ...NODE, agent: current, helper_update: "pending", helper_updating: true })).toBe("warn");
+    // Not answering because its agent restarts, and not answering at all.
+    const restarting = { enrolled: true, connected: false, current: null };
+    expect(nodeCondition(stats({ reachable: false }), { ...NODE, agent: { ...restarting, updating: true } })).toBe("warn");
+    expect(nodeCondition(stats({ reachable: false }), { ...NODE, agent: { ...restarting, updating: false } })).toBe("bad");
   });
 
   it.each([
     [{ enrolled: true, connected: true, current: false, updating: true }, undefined, "Updating agent"],
-    [{ enrolled: true, connected: true, current: true }, "pending", "Updating helper"],
-  ])("says on the card what is being updated", (agent, helper_update, label) => {
+    [{ enrolled: true, connected: true, current: true }, true, "Updating helper"],
+  ])("says on the card what is being updated", (agent, helper_updating, label) => {
     render(
       <MemoryRouter>
-        <NodeCard stats={stats()} node={{ ...NODE, agent, helper_update }} layout={null} />
+        <NodeCard stats={stats()} node={{ ...NODE, agent, helper_updating }} layout={null} />
       </MemoryRouter>,
     );
     expect(screen.getByText(label)).toBeInTheDocument();

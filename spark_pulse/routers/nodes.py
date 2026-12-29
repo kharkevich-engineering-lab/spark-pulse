@@ -285,6 +285,10 @@ def _node_payload(
         if connection is not None
         else tools.agent_update.helper_update_state(node_id)
     )
+    # Whether somebody is bringing that `pending` helper along.
+    data["helper_updating"] = tools.agent_update.helper_updating(
+        node_id, data["helper_update"]
+    )
     # With `pending`: which helper units are still on an older build (#374).
     data["helper_units_behind"] = (
         tools.agent_update.helper_units_behind_now(node)
@@ -331,8 +335,8 @@ def _agent_currency(connection: Any | None, node_id: str = "") -> dict[str, Any]
         # Why the release is not pushed (`needs a look: ...`), empty when it is.
         "rolled_back": rolled_back,
         # On its way to the shipped build: pushed and restarting, or behind
-        # with the sweep about to push. An outdated agent nobody is moving
-        # reads false, and that one is the operator's.
+        # with the sweep about to push. An outdated agent nobody is moving, or
+        # whose push failed, reads false, and that one is the operator's.
         "updating": tools.agent_update.agent_updating(node_id, current, rolled_back),
     }
 

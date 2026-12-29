@@ -1225,8 +1225,72 @@ class TestHelperUpdate:
         assert au.agent_updating(PEER_ID, False) is True
         clock[0] += au.UPDATING_SECONDS
         assert au.agent_updating(PEER_ID, None) is False
+        # Pushed, and still behind when it should have been back: somebody's
+        # to look at, with auto-update on as well.
+        monkeypatch.setattr(au, "_auto_update_on", lambda: True)
+        assert au.agent_updating(PEER_ID, False) is False
         au.reset()
         assert au._pushed_at == {}
+
+    async def test_a_failed_push_is_outdated_and_not_updating(self, monkeypatch):
+        from spark_pulse.tools import agent_update as au
+
+        au.reset()
+        node = self.node()
+        monkeypatch.setattr(au, "_auto_update_on", lambda: True)
+        monkeypatch.setattr(au, "stale_peers", lambda: [node])
+        monkeypatch.setattr(au, "_connected_nodes", lambda: [])
+        assert au.agent_updating(PEER_ID, False) is True
+        monkeypatch.setattr(
+            au, "update_node", lambda n: {"updated": False, "name": "peer"}
+        )
+        au.sweep_once()
+        assert au.agent_updating(PEER_ID, False) is False
+        au.reset()
+        monkeypatch.setattr(au, "update_node", lambda n: 1 / 0)
+        au.sweep_once()
+        assert au.agent_updating(PEER_ID, False) is False
+        au.reset()
+
+    async def test_a_node_that_took_the_bundle_is_not_sent_it_every_few_seconds(
+        self, monkeypatch
+    ):
+        from spark_pulse.tools import agent_update as au
+
+        au.reset()
+        clock = [50.0]
+        sent = []
+
+        def push(node):
+            sent.append(clock[0])
+            au._pushed_at[node.id] = clock[0]
+            return {"updated": True, "name": "peer"}
+
+        monkeypatch.setattr(au, "_now", lambda: clock[0])
+        monkeypatch.setattr(au, "stale_peers", lambda: [self.node()])
+        monkeypatch.setattr(au, "_connected_nodes", lambda: [])
+        monkeypatch.setattr(au, "helper_after_update", lambda node, report: None)
+        monkeypatch.setattr(au, "update_node", push)
+        for _ in range(21):
+            au.sweep_once()
+            clock[0] += au.SETTLE_INTERVAL_SECONDS
+        assert sent == [50.0, 50.0 + au.CHECK_INTERVAL_SECONDS]
+        au.reset()
+
+    async def test_a_pending_helper_is_updating_only_while_somebody_moves_it(
+        self, monkeypatch
+    ):
+        from spark_pulse.tools import agent_update as au
+
+        au.reset()
+        monkeypatch.setattr(au, "_auto_update_on", lambda: True)
+        assert au.helper_updating(PEER_ID, "pending") is True
+        assert au.helper_updating(PEER_ID, "current") is False
+        monkeypatch.setattr(au, "_auto_update_on", lambda: False)
+        assert au.helper_updating(PEER_ID, "pending") is False
+        au._passes_running.add(PEER_ID)
+        assert au.helper_updating(PEER_ID, "pending") is True
+        au.reset()
 
     async def test_a_nothing_staged_refusal_is_reported(self, running, helper):
         au, calls, state = helper

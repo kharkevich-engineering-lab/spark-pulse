@@ -24,15 +24,16 @@ const CONDITION: Record<string, NodeCondition> = { healthy: "ok", unknown: "unkn
 export function nodeUpgrade(node?: ClusterNode): "agent" | "helper" | "outdated" | null {
   if (node?.agent?.updating) return "agent";
   if (node?.agent?.connected && node.agent.current === false) return "outdated";
-  if (node?.agent?.connected && node.helper_update === "pending") return "helper";
+  if (node?.agent?.connected && node.helper_updating) return "helper";
   return null;
 }
 
-/** The condition the card leads with: unreachable beats the registry's word,
+/** The condition the card leads with: unreachable beats the registry's word
+ *  unless the node is restarting its agent, which is why it does not answer,
  *  and an agent or helper that is behind or on its way is a warning on an
  *  otherwise healthy node. */
 export function nodeCondition(stats: NodeStats, node?: ClusterNode): NodeCondition {
-  if (!stats.reachable) return "bad";
+  if (!stats.reachable) return node?.agent?.updating ? "warn" : "bad";
   if (nodeUpgrade(node)) return "warn";
   return node ? CONDITION[node.state] ?? "unknown" : "ok";
 }

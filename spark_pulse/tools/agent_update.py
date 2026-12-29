@@ -40,6 +40,7 @@ __all__ = [
     "helper_after_update",
     "helper_update_state",
     "agent_updating",
+    "helper_updating",
     "start_updater",
     "note_bundle_pushed",
     "stale_peers",
@@ -243,6 +244,7 @@ def update_node(node: Any, retry_failed: bool = False) -> dict[str, Any]:
                 _helper_final[plan[2]] = base["helper_error"]
     with _lock:
         _pushed_at[node.id] = _now()
+        _push_failed.discard(node.id)
     return {
         **base,
         "updated": True,
@@ -331,6 +333,8 @@ def _now() -> float:
 
 #: When the agent bundle was last pushed to each node, by this process.
 _pushed_at: dict[str, float] = {}
+#: Nodes the sweep's last push did not reach or was refused by.
+_push_failed: set[str] = set()
 #: When the sweeper started, which is when the control plane did.
 _started_at = 0.0
 
@@ -340,17 +344,40 @@ def agent_updating(node_id: str, current: bool | None, rolled_back: str = "") ->
 
     Either the bundle was just pushed and the agent has not come back on it
     yet (it restarts, so for a moment there is nobody to ask), or it is
-    behind and the sweep is about to push: connected, auto-update on, and not
-    held by a release it already rolled back from. ``current`` is the
-    listing's own verdict, ``None`` with no connection.
+    behind and the sweep is about to push for the first time: connected,
+    auto-update on, and not held by a release it already rolled back from. A
+    push that failed, or that the agent did not come back from in time, is an
+    outdated agent and not an updating one: somebody has to look. ``current``
+    is the listing's own verdict, ``None`` with no connection.
     """
     if current is True:
         return False
     with _lock:
         pushed = _pushed_at.get(node_id)
-    if pushed is not None and _now() - pushed < UPDATING_SECONDS:
-        return True
-    return current is False and not rolled_back and _auto_update_on()
+        failed = node_id in _push_failed
+    if pushed is not None:
+        return _now() - pushed < UPDATING_SECONDS
+    return current is False and not (rolled_back or failed) and _auto_update_on()
+
+
+def helper_updating(node_id: str, state: str | None) -> bool:
+    """Whether a helper that reads ``pending`` is being brought along: its pass
+    is running, or the sweep will come to it. With auto-update off nobody does."""
+    if state != "pending":
+        return False
+    with _lock:
+        running = node_id in _passes_running
+    return running or _auto_update_on()
+
+
+def _just_pushed(node_id: str) -> bool:
+    """Whether the bundle went to ``node_id`` less than a normal interval ago.
+
+    An agent that took it and still reports the old build (it could not restart
+    itself, say) is not sent it again at the pace of a fresh start."""
+    with _lock:
+        pushed = _pushed_at.get(node_id)
+    return pushed is not None and _now() - pushed < CHECK_INTERVAL_SECONDS
 
 
 _PROTOCOL = re.compile(r"protocol (\d+), this one (\d+)")
@@ -1050,6 +1077,7 @@ def reset() -> None:
         for table in (_helper_state, _helper_final, _backoff, _pushed_at):
             table.clear()
         _passes_running.clear()
+        _push_failed.clear()
         _node_locks.clear()
         _reinstalling.clear()
         for keyed in (_restaged, _current_for, _repushed, _reported_unavailable):
@@ -1188,10 +1216,14 @@ def sweep_once() -> None:
     pushed: set[str] = set()
     for node in stale_peers():
         leadership.loop_progress("agent-update")  # one node done, the next begins
+        if _just_pushed(node.id):
+            continue
         try:
             report = update_node(node)
         except Exception as exc:  # one node never stops the sweep
             logger.warning("agent update of %s failed: %s", node.id, exc)
+            with _lock:
+                _push_failed.add(node.id)
             continue
         if report.get("updated"):
             pushed.add(node.id)
@@ -1201,6 +1233,8 @@ def sweep_once() -> None:
             # not a whole sweep later.
             helper_after_update(node, report)
         else:
+            with _lock:
+                _push_failed.add(node.id)
             logger.debug(
                 "auto-update skipped %s: %s", report["name"], report.get("detail")
             )
