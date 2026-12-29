@@ -65,8 +65,10 @@ export default function ImagePanel({ run }: { run: PlaygroundRun }) {
         </Field>
       </div>
       {loras.length > 0 && (
+        // One line, level with the picker: the field carries no hint, or the
+        // button would sit level with the hint instead.
         <div className="flex flex-wrap items-end gap-3">
-          <Field label={t("playground.image.lora")} hint={chosen ? t("playground.image.loraScale", { value: chosen.scale }) : undefined}>
+          <Field label={t("playground.image.lora")}>
             {(p) => (
               <Select {...p} value={lora} onChange={(e) => setLora(e.target.value)}>
                 <option value="">{t("playground.image.noLora")}</option>
@@ -79,10 +81,11 @@ export default function ImagePanel({ run }: { run: PlaygroundRun }) {
             )}
           </Field>
           {missing && (
-            <Button size="sm" onClick={() => setPrompt((was) => `${chosen.trigger} ${was}`.trim())}>
+            <Button onClick={() => setPrompt((was) => `${chosen.trigger} ${was}`.trim())}>
               {t("playground.image.addTrigger", { value: chosen.trigger })}
             </Button>
           )}
+          {chosen && <span className="pb-1.5 text-[12.5px] text-muted">{t("playground.image.loraScale", { value: chosen.scale })}</span>}
         </div>
       )}
       <Button variant="primary" loading={busy} disabled={!prompt.trim()} onClick={() => void go()}>
