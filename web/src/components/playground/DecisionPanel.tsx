@@ -84,7 +84,7 @@ export default function DecisionPanel({ run }: { run: PlaygroundRun }) {
         <Button variant="primary" loading={busy} disabled={!state.trim() || rows.every((r) => !r.text.trim())} onClick={() => void go()}>
           {t("playground.decision.ask")}
         </Button>
-        {busy && <Button onClick={() => stop()}>{t("playground.stop")}</Button>}
+        {busy && <Button tip={t("playground.stopTip")} onClick={() => stop()}>{t("playground.stop")}</Button>}
       </div>
       {error && <ErrorLine>{error}</ErrorLine>}
       {answer && (

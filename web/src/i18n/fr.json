@@ -1953,7 +1953,12 @@
     "installFor": "Installer {name}",
     "updateFor": "Mettre à jour {name}",
     "colDisk": "Taille sur disque",
-    "colDiskHint": "Taille du téléchargement sur disque, d’après la liste des fichiers Hugging Face ; pas la mémoire qu’un lancement occupe"
+    "colDiskHint": "Taille du téléchargement sur disque, d’après la liste des fichiers Hugging Face ; pas la mémoire qu’un lancement occupe",
+    "tipRecipe": "Le nom de la recette et le modèle qu'elle sert. Cliquez sur une ligne pour l'ouvrir.",
+    "tipEngines": "Les moteurs sur lesquels cette recette peut démarrer ; le premier est celui par défaut.",
+    "tipNodes": "Combien de nœuds occupe une exécution : un seul, ou un cluster.",
+    "tipServes": "Ce que répond une exécution : chat, images, vidéo, parole, etc.",
+    "tipState": "Si elle tournerait ici : elle tient, c'est juste, ou pourquoi elle ne tiendra pas."
   },
   "recipeSources": {
     "colSource": "Origine",
@@ -2917,7 +2922,9 @@
       "took": "durée {value}"
     },
     "runLabelNoNode": "{name} ({kind})",
-    "fileUnreadable": "Ce fichier n'a pas pu être lu."
+    "fileUnreadable": "Ce fichier n'a pas pu être lu.",
+    "stopTip": "Arrête cette requête. Le serveur cesse d'interroger le moteur, et rien n'est gardé d'une réponse qui n'était pas arrivée.",
+    "clearKeptTip": "Oublie tout ce que le Playground conserve dans ce navigateur, pour toutes les exécutions. Une confirmation est demandée."
   },
   "tidy": {
     "button": "Ranger la mémoire",
@@ -2936,5 +2943,15 @@
     "detail": "Via {via}, en {seconds} s",
     "basisZone": "zone Normal du noyau",
     "basisAll": "toutes les zones"
+  },
+  "runsTable": {
+    "tipRun": "Le nom de l'exécution. Cliquez sur une ligne pour ses journaux, événements et réglages.",
+    "tipPhase": "Où en est l'exécution : démarrage, en marche, arrêt, ou pourquoi elle s'est arrêtée.",
+    "tipEngine": "Le moteur qui sert le modèle, et sa variante si une a été choisie.",
+    "tipModel": "Le modèle servi, tel que les clients le nomment.",
+    "tipNodes": "Les nœuds de l'exécution ; le premier répond aux requêtes.",
+    "tipPort": "Le port où répond son API, sur le premier nœud.",
+    "tipThroughput": "Jetons par seconde que le moteur rapporte en ce moment, toutes requêtes confondues.",
+    "tipUp": "Depuis combien de temps l'exécution est prête."
   }
 }

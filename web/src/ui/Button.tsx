@@ -16,6 +16,7 @@ import { forwardRef } from "react";
 import type { LucideIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Spinner } from "./Spinner";
+import { useTip } from "./Tooltip";
 
 export type ButtonVariant = "primary" | "ghost" | "danger";
 export type ButtonSize = "md" | "sm";
@@ -27,6 +28,9 @@ export interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElemen
   icon?: LucideIcon;
   /** Swaps the icon for a spinner and disables the button. */
   loading?: boolean;
+  /** What pressing it does, shown on hover and focus. `null` says its own
+   *  words already say all of it (Cancel, Close). */
+  tip?: string | null;
   children?: React.ReactNode;
 }
 
@@ -61,10 +65,16 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
     className,
     children,
     type = "button",
+    tip,
+    onMouseEnter,
+    onMouseLeave,
+    onFocus,
+    onBlur,
     ...rest
   },
   ref,
 ) {
+  const explained = useTip(tip, { onMouseEnter, onMouseLeave, onFocus, onBlur });
   return (
     <button
       ref={ref}
@@ -73,7 +83,9 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
       aria-busy={loading || undefined}
       className={cn(SHELL, VARIANTS[variant], PADDING[size], className)}
       {...rest}
+      {...explained.props}
     >
+      {explained.bubble}
       {loading ? (
         <Spinner size={size === "sm" ? "sm" : "md"} />
       ) : (

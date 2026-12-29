@@ -83,3 +83,5 @@ export { ShellHeaderContext, useShellHeader, type ShellHeaderSlot } from "./Shel
 
 export { useSort, sortRows, nextSort } from "./sort";
 export type { SortDir, SortState, SortValue, SortProps } from "./sort";
+export { useTip, TIP_DELAY_MS } from "./Tooltip";
+export type { Tip } from "./Tooltip";
