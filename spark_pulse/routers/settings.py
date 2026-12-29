@@ -59,6 +59,8 @@ _ALLOWED_SETTING_KEYS = frozenset(
         "default_port_range_end",
         "webui_port",
         "agent_auto_update",
+        "update_check",
+        "self_update",
         "job_retention_days",
         "deploy_ready_timeout_seconds",
         "docker_pull_stall_timeout_seconds",
@@ -456,6 +458,8 @@ def _editable(src: Any) -> dict:
         "default_port_range_end": src.default_port_range_end,
         "webui_port": src.webui_port,
         "agent_auto_update": src.agent_auto_update,
+        "update_check": src.update_check,
+        "self_update": src.self_update,
         "job_retention_days": src.job_retention_days,
         "deploy_ready_timeout_seconds": src.deploy_ready_timeout_seconds,
         "docker_pull_stall_timeout_seconds": src.docker_pull_stall_timeout_seconds,
@@ -502,6 +506,8 @@ def _defaults() -> dict:
     fresh = type(config).packaged()
     out = _editable(fresh)
     out["agent_auto_update"] = bool(fresh._data.get("agent_auto_update", True))
+    out["update_check"] = bool(fresh._data.get("update_check", True))
+    out["self_update"] = bool(fresh._data.get("self_update", True))
     out["benchmarking_enabled"] = bool(fresh._data.get("benchmarking_enabled", False))
     out["playground_enabled"] = bool(fresh._data.get("playground_enabled", True))
     out["assistant_enabled"] = bool(fresh._data.get("assistant_enabled", True))

@@ -235,6 +235,30 @@ describe("the brand lockup", () => {
     expect(screen.getAllByText(/Kharkevich Engineering Lab/).length).toBeGreaterThan(0);
   });
 
+  it("marks the version when a newer release is out, once per brand", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) =>
+        url === "/version"
+          ? { json: async () => ({ version: "1.2.3" }) }
+          : {
+              ok: true,
+              status: 200,
+              json: async () => ({ version: "1.2.3", enabled: true, latest: "1.3.0", update_available: true, release_url: null, checked_at: null, detail: "" }),
+            },
+      ),
+    );
+    renderLayout();
+    expect((await screen.findAllByRole("button", { name: "Spark Pulse 1.3.0 is out" })).length).toBeGreaterThan(0);
+    expect(vi.mocked(fetch).mock.calls.filter(([url]) => String(url).endsWith("/update"))).toHaveLength(1);
+  });
+
+  it("draws no mark when the release check cannot be read", async () => {
+    renderLayout();
+    await screen.findAllByText("1.2.3");
+    expect(screen.queryByTestId("update-mark")).not.toBeInTheDocument();
+  });
+
   it("goes home", () => {
     renderLayout("/settings");
     for (const link of screen.getAllByRole("link", { name: /Spark Pulse home/ })) {

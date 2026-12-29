@@ -1,4 +1,4 @@
-import type { RecipeSummary, RecipeDetail, Deployment, MemoryResponse, CacheResponse, CacheCleanResponse, Settings, SecretsResponse, ModSummary, ModDetail, RecipeCustomization, CustomRecipeInfo, CustomModInfo, ModFileMap, BenchmarkResult, BenchmarkComparison, OciRegistry, OciRegistryUpdate, OciCollection, OciCollectionState, OciCollectionApplyResult, OciRecipeMeta, OciAutoUpdateSettings, EngineListResponse, EngineIndexRefreshResult, ModelEntry, ModelSource, ModelDownloadJob, ModelSyncResult, ModelPresence, ModelDeleteResult, ImageEntry, ImagePullJob, ImageSyncResult, ImagePresence, ImageDeleteResult, DeployPlan, DeployPlanRequest, MemoryTidy, Placement, KubernetesPlan, KubernetesPlanRequest, PreflightReport, EngineMetricsWindow, NodeSignalsWindow, UsageHistory, NodeEventsWindow, NodeHealth, DoctorHistoryWindow, NodeHelper, ScheduledDeploy, GpuClockLimit, SettingTrial, TrialRun } from "@/lib/types";
+import type { RecipeSummary, RecipeDetail, Deployment, MemoryResponse, CacheResponse, CacheCleanResponse, Settings, SecretsResponse, ModSummary, ModDetail, RecipeCustomization, CustomRecipeInfo, CustomModInfo, ModFileMap, BenchmarkResult, BenchmarkComparison, OciRegistry, OciRegistryUpdate, OciCollection, OciCollectionState, OciCollectionApplyResult, OciRecipeMeta, OciAutoUpdateSettings, EngineListResponse, EngineIndexRefreshResult, ModelEntry, ModelSource, ModelDownloadJob, ModelSyncResult, ModelPresence, ModelDeleteResult, ImageEntry, ImagePullJob, ImageSyncResult, ImagePresence, ImageDeleteResult, DeployPlan, DeployPlanRequest, MemoryTidy, Placement, KubernetesPlan, KubernetesPlanRequest, PreflightReport, EngineMetricsWindow, NodeSignalsWindow, UsageHistory, NodeEventsWindow, NodeHealth, DoctorHistoryWindow, NodeHelper, ScheduledDeploy, GpuClockLimit, SettingTrial, TrialRun, UpdateStatus, UpgradePlan } from "@/lib/types";
 
 import type { DeploymentEventPage } from "@/lib/operations";
 
@@ -231,6 +231,9 @@ export async function cleanAllCaches(node: string): Promise<CacheCleanResponse> 
 
 // ── Settings ────────────────────────────────────────────────────────────────
 
+export async function fetchUpdate(signal?: AbortSignal): Promise<UpdateStatus> { return json<UpdateStatus>("/update", { signal }); }
+export async function fetchUpgradePlan(signal?: AbortSignal): Promise<UpgradePlan> { return json<UpgradePlan>("/update/upgrade", { signal }); }
+export async function startUpgrade(confirmBusy: boolean): Promise<UpgradePlan["state"]> { return json<UpgradePlan["state"]>("/update/upgrade", { method: "POST", body: JSON.stringify({ confirm_busy: confirmBusy }) }); }
 export async function fetchSettings(signal?: AbortSignal): Promise<Settings> { return json<Settings>("/settings", { signal }); }
 export async function updateSettings(partial: Partial<Settings>): Promise<Settings> { return json<Settings>("/settings", { method: "PUT", body: JSON.stringify(partial) }); }
 export async function fetchSecrets(signal?: AbortSignal): Promise<SecretsResponse> { return json<SecretsResponse>("/settings/secrets", { signal }); }

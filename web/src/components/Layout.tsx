@@ -26,6 +26,9 @@ import { useT } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import { useConfig } from "@/lib/config";
 import { BrandFooter } from "@/components/BrandFooter";
+import { UpdateMark } from "@/components/UpdateMark";
+import { fetchUpdate } from "@/lib/api";
+import type { UpdateStatus } from "@/lib/types";
 import { useMediaQuery, useWideLayout } from "@/hooks/useMediaQuery";
 import { ShellHeaderContext, type ShellHeaderSlot } from "@/ui";
 import {
@@ -161,6 +164,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
   const [open, setOpen] = useState(false);
   const location = useLocation();
   const [version, setVersion] = useState("");
+  const [update, setUpdate] = useState<UpdateStatus | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const menuButtonRef = useRef<HTMLButtonElement>(null);
   const wide = useWideLayout();
@@ -185,6 +189,9 @@ export default function Layout({ children }: { children: React.ReactNode }) {
     fetch("/version")
       .then((r) => r.json())
       .then((d) => setVersion(d.version))
+      .catch(() => {});
+    fetchUpdate()
+      .then(setUpdate)
       .catch(() => {});
   }, []);
 
@@ -283,20 +290,24 @@ export default function Layout({ children }: { children: React.ReactNode }) {
     [current, groups, rail, t],
   );
 
+  // The mark is a button, so it sits beside the home link and not inside it.
   const brand = (
-    <Link
-      to="/"
-      aria-label={t("a11y.home")}
-      className="inline-flex items-center gap-2.5 text-text no-underline hover:no-underline"
-    >
-      <PulseIcon className="text-blue2 shrink-0" size={26} />
-      <span className={cn("flex flex-col leading-[1.05]", rail && "hidden")}>
-        <strong className="text-[14.5px] font-bold tracking-[-0.01em] whitespace-nowrap">{t("brand.product")}</strong>
-        {version && (
-          <small className="mt-[3px] text-[9.5px] font-medium uppercase tracking-[0.2em] text-muted">{version}</small>
-        )}
-      </span>
-    </Link>
+    <div className={cn("flex items-center gap-2", rail && "flex-col gap-1")}>
+      <Link
+        to="/"
+        aria-label={t("a11y.home")}
+        className="inline-flex items-center gap-2.5 text-text no-underline hover:no-underline"
+      >
+        <PulseIcon className="text-blue2 shrink-0" size={26} />
+        <span className={cn("flex flex-col leading-[1.05]", rail && "hidden")}>
+          <strong className="text-[14.5px] font-bold tracking-[-0.01em] whitespace-nowrap">{t("brand.product")}</strong>
+          {version && (
+            <small className="mt-[3px] text-[9.5px] font-medium uppercase tracking-[0.2em] text-muted">{version}</small>
+          )}
+        </span>
+      </Link>
+      <UpdateMark update={update} compact={rail} />
+    </div>
   );
 
   const askButton = useMemo(

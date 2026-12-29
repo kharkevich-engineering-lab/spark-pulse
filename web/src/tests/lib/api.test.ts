@@ -239,6 +239,15 @@ const CASES: Case[] = [
 
   // ── Settings and secrets ──────────────────────────────────────────────────
   { name: "fetchSettings", call: () => api.fetchSettings(), path: "/api/settings", method: "GET" },
+  { name: "fetchUpdate", call: () => api.fetchUpdate(), path: "/api/update", method: "GET" },
+  { name: "fetchUpgradePlan", call: () => api.fetchUpgradePlan(), path: "/api/update/upgrade", method: "GET" },
+  {
+    name: "startUpgrade",
+    call: () => api.startUpgrade(true),
+    path: "/api/update/upgrade",
+    method: "POST",
+    body: { confirm_busy: true },
+  },
   {
     name: "updateSettings",
     call: () => api.updateSettings({ webui_port: 8100 }),

@@ -488,4 +488,17 @@ spark-pulse uninstall [OPTIONS]
 | Option | Type | Default | What it does |
 |---|---|---|---|
 | `--user` | flag |  | Uninstall user-scoped systemd service |
+
+### `spark-pulse upgrade`
+
+Upgrade this control plane to the newest release, with a way back.
+
+```
+spark-pulse upgrade [OPTIONS]
+```
+
+| Option | Type | Default | What it does |
+|---|---|---|---|
+| `--user` | flag |  | Restart the user-scoped systemd service |
+| `--yes` | flag |  | Do not ask before upgrading |
 <!-- /generated:cli-commands -->
