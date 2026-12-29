@@ -729,7 +729,10 @@ def realise(
     )
     # Trained for the recipe's own model, like ``keep_after_start`` below.
     loras = (
-        [dict(lora) for lora in recipe.get("loras") or []]
+        [
+            {**lora, "use": tools.recipe_schema.lora_use(intent.engine_name, lora)}
+            for lora in recipe.get("loras") or []
+        ]
         if intent.model == str(recipe.get("model") or "")
         else []
     )

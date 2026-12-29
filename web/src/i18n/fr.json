@@ -115,6 +115,7 @@
     "title": "LoRA",
     "about": "À propos des LoRA",
     "how": "Une requête peut en utiliser un. Mettez son chemin, un nom et une force dans le champ lora de la requête, et le déclencheur dans le prompt.",
+    "howCall": "Ce moteur en applique un à la fois, à chaque requête jusqu'au prochain appel. Envoyez son nom et son chemin par POST à {path} sur le port de l'exécution, et mettez le déclencheur dans le prompt.",
     "path": "Chemin",
     "trigger": "Déclencheur",
     "scale": "Force",

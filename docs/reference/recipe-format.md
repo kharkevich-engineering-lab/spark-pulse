@@ -215,7 +215,7 @@ loras:
     scale: 1.0
 ```
 
-Each is said once. The control plane downloads `file` of `repo` with the model, as it does a repository `downloads` names, and copies it to the run's nodes. Before the engine starts, every rank's container gets `/loras/<name>`: a link to the file in the Hugging Face cache and an `adapter_config.json` read from the file's own header, which is the directory vLLM and vLLM-Omni take a LoRA as. Nothing is written into the cache, and no mod is involved. A LoRA whose file is missing, or is not a LoRA, fails the start and says which. A run on a Mac has no container, so it gets no LoRAs, and the Preview says so.
+Each is said once. The control plane downloads `file` of `repo` with the model, as it does a repository `downloads` names, and copies it to the run's nodes. Before the engine starts, every rank's container gets `/loras/<name>`: a link to the file in the Hugging Face cache and an `adapter_config.json` read from the file's own header, which is the directory vLLM and vLLM-Omni take a LoRA as. Nothing is written into the cache, and no mod is involved. A LoRA whose file is missing, or is not a LoRA, fails the start and says which. SGLang Diffusion reads the file itself, in more layouts than a config describes, so there the container gets the link alone and the file is not opened. A run on a Mac has no container, so it gets no LoRAs, and the Preview says so.
 
 The recipe's page and the run's **Overview** list them, and the Preview names them before you deploy: the path a request names, the trigger its prompt has to carry, and the scale. A recipe and a run carry the same list over the API (`loras`, each with its `path`), so a client can offer them. A request to vLLM-Omni then looks like this:
 
@@ -223,6 +223,15 @@ The recipe's page and the run's **Overview** list them, and the Preview names th
 {"model": "krea/Krea-2-Turbo", "prompt": "A deer in a forest. Purple retro anime style",
  "lora": {"name": "retroanime", "path": "/loras/retroanime", "scale": 1.0}}
 ```
+
+SGLang Diffusion is told by a call instead, and uses that LoRA for every request until the next call:
+
+```bash
+curl -X POST http://<node>:<port>/v1/set_lora -H 'Content-Type: application/json' \
+  -d '{"lora_nickname": "retroanime", "lora_path": "/loras/retroanime/adapter_model.safetensors", "strength": 1.0}'
+```
+
+`POST /v1/unmerge_lora_weights` ends it. A client does not have to know which engine it talks to: on a plan and on a run each LoRA carries `use`, which is either `request`, the fields to add to the request's body, or `call` and `off`, the path and body of the two calls. Applying a LoRA there costs memory beside the model: Qwen-Image-2512 took 62 GiB of a node before the first one and 92 GiB after.
 
 A name is unique in the list, since a request picks by it. `file` is a path inside the repository and cannot climb out of it. A run asked to serve another model than the recipe's gets none of them. Whether the engine can apply a LoRA to this model is the engine's: spark-pulse makes the files ready and does not check that.
 

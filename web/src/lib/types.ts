@@ -13,6 +13,14 @@ export interface RecipeLora {
   trigger: string;
   scale: number;
   path: string;
+  /** On a plan and a run: how a client makes this engine use it. `request`
+   * is fields for the body of the request it is for; `call` a POST to the
+   * run's port that holds until the next one, and `off` the POST that ends it. */
+  use?: {
+    request?: Record<string, unknown>;
+    call?: { path: string; body: Record<string, unknown> };
+    off?: { path: string; body: Record<string, unknown> };
+  };
 }
 
 export interface RecipeSummary {

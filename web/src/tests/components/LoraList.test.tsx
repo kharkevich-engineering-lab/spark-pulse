@@ -33,4 +33,16 @@ describe("LoraList", () => {
     // A LoRA that needs no phrase says so, and is not an empty cell.
     expect(within(second).getByText("none")).toBeInTheDocument();
   });
+
+  it("on an engine told by a call, gives the file and names the call", () => {
+    const use = {
+      call: { path: "/v1/set_lora", body: { lora_nickname: "plain", lora_path: "/loras/plain/adapter_model.safetensors", strength: 1 } },
+      off: { path: "/v1/unmerge_lora_weights", body: {} },
+    };
+    render(<LoraList loras={[{ ...LORAS[1], use }]} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "About LoRAs" }));
+    expect(screen.getByText(/POST its name and path to \/v1\/set_lora/)).toBeInTheDocument();
+    expect(screen.getByText("/loras/plain/adapter_model.safetensors")).toBeInTheDocument();
+  });
 });

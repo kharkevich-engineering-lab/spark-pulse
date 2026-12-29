@@ -325,6 +325,38 @@ LORA_NAME_PATTERN = r"^[a-z0-9][a-z0-9_.-]*$"
 LORA_FILE_PATTERN = r"^[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"
 #: Where a run's LoRAs are found inside its container: ``<dir>/<name>``.
 LORA_DIR = "/loras"
+#: The name every LoRA's file has in its directory there.
+LORA_FILE_NAME = "adapter_model.safetensors"
+#: Engines that are told which LoRA to use by a call that changes the server,
+#: until the next call. Every other engine takes it in the request it is for.
+#: By name, like :data:`engine_metrics.METRICS_BY_ENGINE`: it is a fact about
+#: the server's API, which no spec in an index says.
+LORA_BY_CALL = frozenset({"sglang-diffusion"})
+
+
+def lora_use(engine: str, lora: dict[str, Any]) -> dict[str, Any]:
+    """How a client of a run on ``engine`` makes it use ``lora``.
+
+    ``request``: fields to add to the body of the request the LoRA is for.
+    ``call``: a POST to the run's own port, before the requests it is for,
+    and ``off`` the one that ends it. A client follows whichever it is given
+    and needs to know no engine.
+    """
+    path = f"{LORA_DIR}/{lora['name']}"
+    scale = lora.get("scale", 1.0)
+    if engine in LORA_BY_CALL:
+        return {
+            "call": {
+                "path": "/v1/set_lora",
+                "body": {
+                    "lora_nickname": lora["name"],
+                    "lora_path": f"{path}/{LORA_FILE_NAME}",
+                    "strength": scale,
+                },
+            },
+            "off": {"path": "/v1/unmerge_lora_weights", "body": {}},
+        }
+    return {"request": {"lora": {"name": lora["name"], "path": path, "scale": scale}}}
 
 
 class RecipeLora(BaseModel):

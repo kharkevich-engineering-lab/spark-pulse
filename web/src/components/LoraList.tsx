@@ -13,6 +13,8 @@ import { InfoTip, Section, Table, Td, Th, THead, Tr } from "@/ui";
 export default function LoraList({ loras, "data-testid": testId }: { loras?: RecipeLora[]; "data-testid"?: string }) {
   const { t } = useI18n();
   if (!loras?.length) return null;
+  // One engine for a whole run, so the first row speaks for the list.
+  const call = loras[0].use?.call;
   return (
     <Section
       flush
@@ -20,7 +22,7 @@ export default function LoraList({ loras, "data-testid": testId }: { loras?: Rec
       meta={
         <span className="inline-flex items-center gap-1">
           {loras.length}
-          <InfoTip label={t("loras.about")}>{t("loras.how")}</InfoTip>
+          <InfoTip label={t("loras.about")}>{call ? t("loras.howCall", { path: call.path }) : t("loras.how")}</InfoTip>
         </span>
       }
       data-testid={testId}
@@ -35,7 +37,7 @@ export default function LoraList({ loras, "data-testid": testId }: { loras?: Rec
           {loras.map((lora) => (
             <Tr key={lora.name}>
               <Td mono className="whitespace-nowrap" title={`${lora.repo}/${lora.file}`}>
-                {lora.path}
+                {String(lora.use?.call?.body.lora_path ?? lora.path)}
               </Td>
               <Td muted={!lora.trigger}>{lora.trigger || t("loras.noTrigger")}</Td>
               <Td numeric>{lora.scale}</Td>
