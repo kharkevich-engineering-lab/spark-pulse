@@ -23,6 +23,7 @@ Every payload carries a ``source`` label so the UI can tell them apart.
 
 from __future__ import annotations
 
+import glob
 import os
 import logging
 from pathlib import Path
@@ -362,8 +363,11 @@ def to_payload(
                 # Every file, whichever engine the LoRA is for: `downloads`
                 # is the recipe's and names no engine.
                 for name in [lora.file] if lora.file else lora.files.values():
-                    if name not in extra["patterns"]:
-                        extra["patterns"].append(name)
+                    # A pattern is a glob, and a file may be named with
+                    # brackets: escaped, it matches that file and no other.
+                    pattern = glob.escape(name)
+                    if pattern not in extra["patterns"]:
+                        extra["patterns"].append(pattern)
         if downloads:
             payload["downloads"] = downloads
         if recipe.keep_after_start:
