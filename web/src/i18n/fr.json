@@ -2875,7 +2875,12 @@
       "newEachTime": "Nouvelle à chaque fois",
       "make": "Créer une image",
       "undecodable": "Le moteur a répondu, mais l'image est illisible.",
-      "took": "durée {value}, graine {seed}"
+      "took": "durée {value}, graine {seed}",
+      "lora": "LoRA à appliquer",
+      "noLora": "Aucun",
+      "loraScale": "À la force voulue par ses auteurs, {value}.",
+      "addTrigger": "Ajouter « {value} » au prompt",
+      "withLora": "avec le LoRA {value}"
     },
     "speech": {
       "text": "Texte à dire",

@@ -19,6 +19,14 @@ export interface PlaygroundRun {
   supported: boolean;
   /** A long job (video, music): it comes in a later release. */
   later: boolean;
+  /** The run's LoRAs: what a picture can be drawn with, and the words that call each. */
+  loras?: PlaygroundLora[];
+}
+
+export interface PlaygroundLora {
+  name: string;
+  trigger: string;
+  scale: number;
 }
 
 export type Verdict = "works" | "looks_wrong" | "failed";
@@ -96,6 +104,8 @@ export interface DecisionAnswer {
 export interface ImageAnswer {
   seconds: number;
   seed: number | null;
+  /** The LoRA it was drawn with, by name. */
+  lora?: string | null;
   bytes: number;
   decodable: boolean;
   mime: string | null;
@@ -222,7 +232,7 @@ export const embedTexts = (id: string, texts: string[], signal?: AbortSignal) =>
 export const askDecision = (id: string, state: string, questions: DecisionQuestion[], signal?: AbortSignal) =>
   post<DecisionAnswer>(`${base(id)}/decision`, { state, questions }, signal);
 
-export const makeImage = (id: string, body: { prompt: string; size?: string; steps?: number; seed?: number }, signal?: AbortSignal) =>
+export const makeImage = (id: string, body: { prompt: string; size?: string; steps?: number; seed?: number; lora?: string }, signal?: AbortSignal) =>
   post<ImageAnswer>(`${base(id)}/image`, body, signal);
 
 export const fetchVoices = async (id: string, signal?: AbortSignal): Promise<string[]> => {

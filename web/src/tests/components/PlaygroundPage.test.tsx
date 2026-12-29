@@ -490,6 +490,32 @@ describe("the other kinds", () => {
     await waitFor(() => expect(vi.mocked(api.makeImage).mock.calls[1][1]).toMatchObject({ seed: 7, steps: 4 }));
   });
 
+  it("image: a run's LoRA is picked by name, and its words go into the prompt once", async () => {
+    vi.mocked(api.makeImage).mockResolvedValue({ seconds: 2.5, seed: 1, lora: "ink", bytes: 5, decodable: true, mime: "image/png", width: 8, height: 8, image_base64: btoa("png") });
+    show([run({ kind: "image", loras: [{ name: "ink", trigger: "ink wash style", scale: 0.8 }, { name: "plain", trigger: "", scale: 1 }] })]);
+    await userEvent.type(await screen.findByLabelText("Prompt"), "a lighthouse");
+    await userEvent.selectOptions(screen.getByLabelText("LoRA"), "ink");
+    await userEvent.click(screen.getByRole("button", { name: 'Add "ink wash style" to the prompt' }));
+    expect(screen.getByLabelText("Prompt")).toHaveValue("ink wash style a lighthouse");
+    // Said once: the offer goes when the prompt has the words.
+    expect(screen.queryByRole("button", { name: /to the prompt/ })).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Make a picture" }));
+    expect(await screen.findByText("LoRA ink")).toBeInTheDocument();
+    expect(vi.mocked(api.makeImage).mock.calls[0][1]).toMatchObject({ lora: "ink", prompt: "ink wash style a lighthouse" });
+    // One that needs no words offers none, and none chosen sends none.
+    await userEvent.selectOptions(screen.getByLabelText("LoRA"), "plain");
+    expect(screen.queryByRole("button", { name: /to the prompt/ })).not.toBeInTheDocument();
+    await userEvent.selectOptions(screen.getByLabelText("LoRA"), "");
+    await userEvent.click(screen.getByRole("button", { name: "Make a picture" }));
+    await waitFor(() => expect(vi.mocked(api.makeImage).mock.calls[1][1].lora).toBeUndefined());
+  });
+
+  it("image: a run without LoRAs shows no picker", async () => {
+    show([run({ kind: "image" })]);
+    await screen.findByTestId("image-panel");
+    expect(screen.queryByLabelText("LoRA")).not.toBeInTheDocument();
+  });
+
   it("image: says when the picture cannot be read", async () => {
     vi.mocked(api.makeImage).mockResolvedValue({ seconds: 1, seed: 1, bytes: 5, decodable: false, mime: null, width: null, height: null, image_base64: "" });
     show([run({ kind: "image" })]);

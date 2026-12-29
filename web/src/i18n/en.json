@@ -2875,7 +2875,12 @@
       "newEachTime": "New each time",
       "make": "Make a picture",
       "undecodable": "The engine answered, but the picture cannot be read.",
-      "took": "took {value}, seed {seed}"
+      "took": "took {value}, seed {seed}",
+      "lora": "LoRA",
+      "noLora": "None",
+      "loraScale": "At its authors' strength, {value}.",
+      "addTrigger": "Add \"{value}\" to the prompt",
+      "withLora": "LoRA {value}"
     },
     "speech": {
       "text": "Text to speak",
