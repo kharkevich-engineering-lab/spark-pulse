@@ -78,6 +78,21 @@ class TestAClusterRun:
         body = _plan(client, params={"tensor_parallel": 2}).json()
         assert body.get("placement") is None
 
+    def test_a_recipe_that_says_it_needs_two_nodes_is_given_two(
+        self, client, monkeypatch
+    ):
+        # Its constraints are the ask: nobody has to name the nodes or a spread.
+        from spark_pulse.tools import recipe_fit
+
+        monkeypatch.setattr(recipe_fit, "nodes_needed", lambda recipe: 2)
+        placement = client.post(
+            "/api/deployments/placement",
+            json={"recipe_id": RECIPE, "params": {"tensor_parallel": 2}},
+        ).json()
+        assert placement["automatic"] is True
+        assert placement["labels"] == ["spark-01", "spark-02"]
+        assert placement["reason"].endswith("the recipe needs 2 nodes")
+
     def test_the_form_asks_for_several_nodes_explicitly(self, client):
         placement = client.post(
             "/api/deployments/placement",
@@ -86,6 +101,7 @@ class TestAClusterRun:
         assert placement["labels"] == ["spark-01", "spark-02"]
         assert placement["nodes"][0] == _address("spark-01")
         assert placement["spread"] is True
+        assert placement["reason"].endswith("the shape spans 2 nodes")
 
     def test_several_nodes_shown_by_the_form_are_used_as_sent(self, client):
         nodes = [_address("spark-01"), _address("spark-02")]
