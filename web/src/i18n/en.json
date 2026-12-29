@@ -115,6 +115,7 @@
     "title": "LoRAs",
     "about": "About LoRAs",
     "how": "A request can use one of these. Put its path, a name and a scale in the request's lora field, and the trigger in the prompt.",
+    "howCall": "This engine uses one at a time, for every request until the next call. POST its name and path to {path} on the run's port, and put the trigger in the prompt.",
     "path": "Path",
     "trigger": "Trigger",
     "scale": "Scale",

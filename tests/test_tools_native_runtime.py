@@ -807,6 +807,9 @@ class TestStart:
         )
 
         plan = native.plan("with-loras")
+        # How a client uses it is the plan's to say: it depends on the engine.
+        use = {"request": {"lora": {k: lora[k] for k in ("name", "path", "scale")}}}
+        lora = {**lora, "use": use}
         assert plan.loras == [lora]
         record = native.start(plan, docker=docker, wait=True)
         assert record["loras"] == [lora]

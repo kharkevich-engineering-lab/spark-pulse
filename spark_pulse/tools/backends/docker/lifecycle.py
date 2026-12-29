@@ -187,7 +187,9 @@ def _prepare_loras(
     The engine takes a LoRA as a directory with a config beside the weights,
     and a repository ships one file: :mod:`lora_adapters` makes the directory,
     ``LORA_DIR/<name>``, a link into the mounted Hugging Face cache and a
-    config read from the file. It runs with the container's own Python, as
+    config read from the file. An engine in ``LORA_BY_CALL`` reads the file
+    alone and in more layouts than a config can describe, so it gets the link
+    and nothing is asked of the file. It runs with the container's own Python, as
     root like a mod because it writes outside the operator's home, and is
     handed argv, never a shell line. A LoRA that cannot be made ready fails
     the start: a run that lists a style it cannot apply would lie. The caller
@@ -208,6 +210,11 @@ def _prepare_loras(
             _LORA_SCRIPT_IN_CONTAINER,
             f"{state.HF_CACHE_IN_CONTAINER}/hub",
             tools.recipe_schema.LORA_DIR,
+            *(
+                ["--link-only"]
+                if plan_obj.engine in tools.recipe_schema.LORA_BY_CALL
+                else []
+            ),
             *entries,
         ],
         user="root",

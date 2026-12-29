@@ -294,8 +294,8 @@ class _Docker:
         )
 
 
-def _plan(loras):
-    return SimpleNamespace(loras=loras)
+def _plan(loras, engine="vllm-omni"):
+    return SimpleNamespace(loras=loras, engine=engine)
 
 
 def test_each_rank_gets_the_loras_made_ready_by_argv_as_root():
@@ -378,3 +378,37 @@ def test_loras_that_are_nowhere_yet_are_one_finding(monkeypatch, count, says):
     (warning,) = warnings
     assert warning.startswith(says)
     assert all(lora["repo"] in warning for lora in LORAS[:count])
+
+
+def test_an_engine_that_reads_the_file_itself_gets_the_link_and_no_config(tmp_path):
+    payload = to_payload(parse_recipe(_recipe()), "turbo", "turbo")
+    docker = _Docker()
+    lifecycle._prepare_loras(docker, _plan(payload["loras"], "sglang-diffusion"), "r")
+    assert docker.execs[0][1][4] == "--link-only"
+
+    # A file in a layout no config describes: kohya's keys, and nothing read.
+    hub = tmp_path / "hub"
+    snapshot = hub / "models--org--style" / "snapshots" / "abc"
+    snapshot.mkdir(parents=True)
+    (snapshot / "x.safetensors").write_bytes(b"not opened")
+    out = tmp_path / "loras"
+    lora_adapters.build(["x=org/style:x.safetensors"], str(hub), str(out), config=False)
+    assert (out / "x" / "adapter_model.safetensors").read_bytes() == b"not opened"
+    assert not (out / "x" / "adapter_config.json").exists()
+
+
+def test_a_plan_says_how_each_lora_is_used_on_its_engine():
+    lora = {"name": "ink", "scale": 0.8}
+    assert recipe_schema.lora_use("vllm-omni", lora) == {
+        "request": {"lora": {"name": "ink", "path": "/loras/ink", "scale": 0.8}}
+    }
+    use = recipe_schema.lora_use("sglang-diffusion", lora)
+    assert use["call"] == {
+        "path": "/v1/set_lora",
+        "body": {
+            "lora_nickname": "ink",
+            "lora_path": "/loras/ink/adapter_model.safetensors",
+            "strength": 0.8,
+        },
+    }
+    assert use["off"]["path"] == "/v1/unmerge_lora_weights"

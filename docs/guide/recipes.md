@@ -80,7 +80,7 @@ A LoRA is a small file that changes how a model draws or writes, a picture style
 
 The recipe's page and the run's **Overview** list them. A request uses one at a time: put its **Path**, a name and a scale in the request's `lora` field, and the **Trigger**, if it has one, in the prompt. The [recipe format](../reference/recipe-format.md#loras) has the fields and an example request.
 
-LoRAs work on nodes that run the engine in a container, so not on a Mac. Whether an engine can apply a LoRA to the model depends on the engine. vLLM-Omni has been tried.
+LoRAs work on nodes that run the engine in a container, so not on a Mac. Whether an engine can apply a LoRA to the model depends on the engine. vLLM-Omni has been tried, and SGLang Diffusion, which uses one LoRA for every request until it is told another: the run's **Overview** says which call does that.
 
 ## Mods
 
