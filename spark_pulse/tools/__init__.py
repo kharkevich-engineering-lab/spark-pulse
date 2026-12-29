@@ -38,6 +38,10 @@ import os
 # every node's agent through the switch, for the same reason;
 # ``setting_trials``, a table and a thread that reach everything through the
 # switch, so the same code in both modes;
+# ``release_check``, whether a newer release is out, which asks PyPI and no
+# node, and asks nobody in simulation; ``self_update``, the control plane
+# upgrading its own package, which is this process and no node, and installs
+# nothing in simulation;
 # ``scheduled_deploys``, which is a database table and reaches everything it
 # acts on *through* the switch, so it is the same code in both modes; and
 # ``reconciler``, which is a thread over the records and reaches every node
@@ -78,11 +82,13 @@ from spark_pulse.tools import recipe_fit as recipe_fit
 from spark_pulse.tools import recipe_schema as recipe_schema
 from spark_pulse.tools import recipe_sources as recipe_sources
 from spark_pulse.tools import redaction as redaction
+from spark_pulse.tools import release_check as release_check
 from spark_pulse.tools import repo_locks as repo_locks
 from spark_pulse.tools import run_state as run_state
 from spark_pulse.tools import usage_history as usage_history
 from spark_pulse.tools import runtime_errors as runtime_errors
 from spark_pulse.tools import scheduled_deploys as scheduled_deploys
+from spark_pulse.tools import self_update as self_update
 from spark_pulse.tools import setting_trials as setting_trials
 from spark_pulse.tools import snapshot_ticket as snapshot_ticket
 

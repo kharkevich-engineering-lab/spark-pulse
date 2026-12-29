@@ -89,6 +89,28 @@
     "github": "GitHub",
     "pypi": "PyPI"
   },
+  "update": {
+    "available": "Spark Pulse {latest} is out",
+    "versions": "This control plane runs {current}. The newest release is {latest}.",
+    "notes": "Release notes",
+    "commands": "Upgrade commands",
+    "guide": "Upgrade guide",
+    "upgrade": "Upgrade to {latest}",
+    "upgradeAnyway": "Upgrade anyway",
+    "what": "The database and the settings are backed up, the release is checked against PyPI and installed, and the service restarts. Serving runs carry on. A version that does not start is put back with the backup.",
+    "busy": "A restart ends work that is under way: {downloads} download job(s), {benchmarks} benchmark(s), {runs} run(s) starting or stopping.",
+    "cannot": "It cannot be done from here:",
+    "byHand": "By hand, on the control node. Back up first, and add --user to both service commands for a user unit. Agents and helpers follow by themselves.",
+    "failed": "The upgrade failed: {error}",
+    "step": {
+      "backingUp": "Backing up the database and the settings…",
+      "downloading": "Downloading the release and checking it…",
+      "installing": "Installing…",
+      "checking": "Checking the new build…",
+      "rollingBack": "The new build failed its check. Putting the old one back…",
+      "restarting": "Restarting. This page reloads when the new version answers."
+    }
+  },
   "loras": {
     "title": "LoRAs",
     "about": "About LoRAs",
@@ -2478,6 +2500,14 @@
       "agent_auto_update": {
         "name": "Update agents automatically",
         "help": "Keeps each node's agent on the version this control plane ships, over its own connection."
+      },
+      "update_check": {
+        "name": "Check for new releases",
+        "help": "Asks PyPI whether a newer Spark Pulse is out and marks the version in the corner when one is. Asked only while the console is open, at most every six hours. Turn it off on a closed network."
+      },
+      "self_update": {
+        "name": "Upgrade from the console",
+        "help": "Lets the release dialog and spark-pulse upgrade install a new release from PyPI and restart this control plane, with a backup and a way back. Off, both refuse and the upgrade is done by hand."
       },
       "sweep": {
         "name": "Health check interval",

@@ -68,6 +68,8 @@ HELP = {
     "allowed_hosts": "Extra `Host` names accepted while sign-in is off. Also read from `SPARK_PULSE_ALLOWED_HOSTS`, comma separated.",
     "external_url": "The address browsers reach this control plane at; set it behind a proxy so the sign-in redirect does not come from the `Host` header.",
     "agent_auto_update": "Keeps every connected node's agent on the shipped binary.",
+    "update_check": "Asks PyPI whether a newer release is out, so the console can mark the version in its corner. Off, no request is made.",
+    "self_update": "Lets the control plane upgrade itself, from the console's release dialog and `spark-pulse upgrade`. Off, both refuse.",
     "benchmarking_enabled": "Shows the Benchmarks page and the Benchmark action on a live run.",
     "playground_enabled": "Shows the Playground page and the Try it action on a live run.",
     "assistant_enabled": "Shows the assistant: a running model that answers about this installation and works it through the MCP tools, asking before a change that matters.",

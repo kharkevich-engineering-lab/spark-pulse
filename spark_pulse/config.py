@@ -52,6 +52,8 @@ _ENV_MAP: dict[str, str] = {
 # `_ENV_MAP` this is every editable field the environment can decide.
 _ENV_FIELD_VARS: dict[str, str] = {
     "agent_auto_update": "SPARK_PULSE_AGENT_AUTO_UPDATE",
+    "update_check": "SPARK_PULSE_UPDATE_CHECK",
+    "self_update": "SPARK_PULSE_SELF_UPDATE",
     "benchmarking_enabled": "SPARK_PULSE_BENCHMARKING_ENABLED",
     "playground_enabled": "SPARK_PULSE_PLAYGROUND_ENABLED",
     "assistant_enabled": "SPARK_PULSE_ASSISTANT_ENABLED",
@@ -464,6 +466,37 @@ class _Config:
         if env is not None:
             return env.strip().lower() in ("1", "true", "yes", "on")
         return bool(self._data.get("agent_auto_update", True))
+
+    @property
+    def update_check(self) -> bool:
+        """Whether the control plane asks PyPI if a newer release is out.
+
+        On by default: the console marks the version in its corner when one
+        is. Off, no request is made at all, which is what a closed network
+        wants. Env ``SPARK_PULSE_UPDATE_CHECK`` overrides settings.json.
+        """
+        import os
+
+        env = os.environ.get("SPARK_PULSE_UPDATE_CHECK")
+        if env is not None:
+            return env.strip().lower() in ("1", "true", "yes", "on")
+        return bool(self._data.get("update_check", True))
+
+    @property
+    def self_update(self) -> bool:
+        """Whether the control plane may upgrade itself (#643).
+
+        On by default: the console's release dialog and ``spark-pulse upgrade``
+        install the newest release from PyPI and restart. Off, both refuse and
+        the upgrade guide's commands are the way. Env
+        ``SPARK_PULSE_SELF_UPDATE`` overrides settings.json.
+        """
+        import os
+
+        env = os.environ.get("SPARK_PULSE_SELF_UPDATE")
+        if env is not None:
+            return env.strip().lower() in ("1", "true", "yes", "on")
+        return bool(self._data.get("self_update", True))
 
     @property
     def control_agent(self) -> str:

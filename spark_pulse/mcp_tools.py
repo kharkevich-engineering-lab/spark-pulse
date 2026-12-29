@@ -268,6 +268,26 @@ TOOLS: list[Tool] = [
         read_only=True,
     ),
     Tool(
+        "get_update",
+        "Check for a newer release",
+        "The running version of the control plane and the newest release on "
+        "PyPI. `update_available` is null when that is not known: the check "
+        "is off, PyPI could not be asked, or this is a dev build",
+        "GET",
+        "/update",
+        read_only=True,
+    ),
+    Tool(
+        "get_upgrade",
+        "Read the upgrade plan",
+        "Whether the control plane can upgrade itself and to what, the reasons "
+        "when it cannot, the work a restart would end, and the last attempt "
+        "with its step and result",
+        "GET",
+        "/update/upgrade",
+        read_only=True,
+    ),
+    Tool(
         "update_settings",
         "Change settings",
         "Change editable settings. `changes` is a partial settings object with "
@@ -2136,6 +2156,11 @@ _OWN_ASSISTANT = (
 #: REST routes with no tool, and why. The coverage test fails on a route that
 #: is in neither place.
 EXCLUDED_ROUTES: dict[str, str] = {
+    "POST /api/update/upgrade": (
+        "installing a release and restarting the control plane is the "
+        "operator's decision, made in the console or with `spark-pulse "
+        "upgrade`; a tool call would end the session that made it"
+    ),
     "POST /api/deployments/placement": (
         "the picker's line for where a run with no node would go; "
         "plan_deployment carries the same `placement` to a tool"

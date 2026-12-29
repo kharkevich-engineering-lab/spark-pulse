@@ -198,6 +198,7 @@ _TAG_ORDER = [
     ("memory", "Memory and GPU"),
     ("oci", "OCI collections"),
     ("settings", "Settings and secrets"),
+    ("update", "Upgrades"),
     ("config", "Features"),
     ("oauth", "MCP sign-in grants"),
     ("auth", "Sign-in"),

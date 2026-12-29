@@ -69,6 +69,16 @@ def _excuse(module: str, reason: str, *functions: str) -> dict[str, str]:
 #: said it was gone.
 MAY_TOUCH_THE_FILESYSTEM: dict[str, str] = {
     **_excuse(
+        "self_update.py",
+        "the control plane's own state: its backup directory, its upgrade "
+        "record and, on the way back, its own database file (#643)",
+        "_backup",
+        "_check",
+        "_download",
+        "_roll_back",
+        "_write_state",
+    ),
+    **_excuse(
         "backends/docker/lora_adapters.py",
         "not this machine: the file is copied into a run's container and run "
         "there by the container's own Python, where it makes a directory "
@@ -172,7 +182,14 @@ MAY_TOUCH_THE_FILESYSTEM: dict[str, str] = {
 #: Sparks is two different processes and only one of them is on this machine.
 #: The last exception was the pre-native record teardown, and it went with the
 #: records it was for.
-MAY_SIGNAL_A_PROCESS: dict[str, str] = {}
+MAY_SIGNAL_A_PROCESS: dict[str, str] = {
+    **_excuse(
+        "self_update.py",
+        "SIGTERM to this very process and no other pid: the ordinary "
+        "shutdown before the unit starts the upgraded control plane (#643)",
+        "_leave",
+    ),
+}
 
 #: Functions that legitimately shell out, and what for.
 #:
@@ -180,6 +197,16 @@ MAY_SIGNAL_A_PROCESS: dict[str, str] = {}
 #: hardware, its network, its SSH client, its registry daemon. A node-scoped
 #: operation belongs on the agent instead.
 MAY_USE_SUBPROCESS: dict[str, str] = {
+    **_excuse(
+        "self_update.py",
+        "pip and a check of the new build in this process's own Python, and "
+        "systemctl show for its own unit: the control plane's package is "
+        "this machine's and no node's, and no agent outlives the service it "
+        "would have to replace (#643)",
+        "_check",
+        "_pip",
+        "_restart_policy",
+    ),
     **_excuse(
         "benchmarking.py",
         "the llama-benchy load generator: a client of a deployment's own "

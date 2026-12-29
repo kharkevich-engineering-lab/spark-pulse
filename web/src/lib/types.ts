@@ -708,11 +708,38 @@ export interface RecipeFormRef {
 /** The editable part of the settings, which is also the shape of their defaults. */
 export type SettingsDefaults = Partial<Omit<Settings, "env_managed" | "env_fixed" | "defaults" | "environment" | "cluster">>;
 
+/** `GET /api/update` (#643). `update_available` is `null` when it is not known:
+ *  the check is off, PyPI could not be asked, or this is a dev build. */
+export interface UpdateStatus {
+  version: string;
+  enabled: boolean;
+  latest: string | null;
+  update_available: boolean | null;
+  release_url: string | null;
+  checked_at: string | null;
+  detail: string;
+}
+
+/** `GET /api/update/upgrade` (#643): whether the control plane can upgrade
+ *  itself, why not, what a restart would end, and the last attempt. */
+export interface UpgradePlan {
+  from: string;
+  to: string | null;
+  can_upgrade: boolean;
+  reasons: string[];
+  busy: { downloads?: number; benchmarks?: number; runs_settling?: number };
+  state: { state?: string; error?: string; to?: string };
+}
+
 export interface Settings {
   default_port_range_start: number;
   default_port_range_end: number;
   webui_port: number;
   agent_auto_update?: boolean;
+  /** Ask PyPI whether a newer release is out (#643). */
+  update_check?: boolean;
+  /** Let the control plane upgrade itself from the console and the CLI. */
+  self_update?: boolean;
   job_retention_days: number;
   benchmarking_enabled: boolean;
   playground_enabled: boolean;

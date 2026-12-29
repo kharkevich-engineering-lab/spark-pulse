@@ -7,6 +7,10 @@ The order is the control plane, then the agents, then each node's helper. Agents
 
 Back up first ([Backups and restore](backups.md)). A database moved to a newer schema cannot be run by an older release: it refuses with `the database is at schema version N, but this spark-pulse only knows version M`. Rolling back means restoring the backup.
 
+## Knowing a release is out
+
+The console marks the version in its corner when a newer release is on PyPI. The mark opens both versions, the release notes and an **Upgrade** button where this control plane [can upgrade itself](#from-the-control-plane-itself); where it cannot, it gives the reasons and the commands below. PyPI is asked only while somebody has the console open, and the answer is kept for six hours (half an hour when the request failed). `GET /api/update` gives the same answer: `update_available` is `null` when it is not known, with the reason in `detail`. On a closed network turn `update_check` off (Settings → General, or `SPARK_PULSE_UPDATE_CHECK=0`): no request is made then.
+
 ## The control plane
 
 ```bash
@@ -29,6 +33,22 @@ It stops, and changes nothing, when:
 - **The service would not start.** An address other than loopback needs sign-in, or `SPARK_PULSE_ALLOW_INSECURE_BIND=1` in the environment file: `/etc/spark-pulse.env`, or `~/.config/spark-pulse/spark-pulse.env` with `--user`. Do one of the two and run it again.
 - **The unit was edited by hand**, or cannot be read. Pass both `--host` and `--port`.
 - **The environment file cannot be read.** Fix its permissions first.
+
+### From the control plane itself
+
+The **Upgrade** button in the release dialog, `spark-pulse upgrade` (add `--user` for a user unit) and `POST /api/update/upgrade` do the three commands above with a way back. The dialog names each step as it runs, waits while the service restarts, and reloads the page when the new version answers; it can be closed meanwhile. It is offered only where it can work, and `GET /api/update/upgrade` gives the reasons when it is not: an install made by pip from PyPI, a site-packages the service may write, a SQLite database, one control plane, and a systemd unit that restarts on failure (the one `spark-pulse install` writes). With several replicas keep to [the rolling upgrade](#ha-a-rolling-upgrade).
+
+What it does, in order, each step named in `~/.config/spark-pulse/upgrade.json` as it starts:
+
+1. Backs up the database and `settings.json` and `secrets.json` into `~/.config/spark-pulse/backups/pre-<version>-<time>/`.
+2. Downloads the wheel of the new release and of the running one, and refuses either unless its sha256 is the one PyPI publishes.
+3. Installs the new wheel.
+4. Checks it: a fresh Python imports the app and migrates a copy of the backed-up database. A build that fails is replaced by the old wheel at once, and nothing restarts.
+5. Ends the service with a failure status after its ordinary shutdown, so the unit starts the new version. Nothing needs sudo.
+
+A new version that fails to start three times is put back: the old wheel, the database and the two files from the backup. What was written between the backup and that moment is lost with it, which is seconds for a version that never came up. The old version then starts and the record says why.
+
+Serving runs carry on across the restart. Download jobs and benchmarks do not: the plan counts them under `busy`, the dialog says so and its button then reads **Upgrade anyway**, and a start over the API that finds any is refused unless it says `{"confirm_busy": true}`. `self_update` off (Settings, or `SPARK_PULSE_SELF_UPDATE=0`) refuses the upgrade from both places. The backups are not pruned.
 
 ## Agents
 

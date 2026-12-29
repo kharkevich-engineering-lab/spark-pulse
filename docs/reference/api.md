@@ -319,6 +319,14 @@ Generated from the app's OpenAPI schema by `scripts/generate-reference.py`. The 
 | `PUT` | `/api/settings/secrets` | Persist one or more secrets to the local secrets file (chmod 600). | `set_secret` |
 | `DELETE` | `/api/settings/secrets/{key}` | Remove one secret. | `delete_secret` |
 
+### Upgrades
+
+| Method | Path | What it does | MCP tool |
+|---|---|---|---|
+| `GET` | `/api/update` | The running version and the newest release on PyPI. | `get_update` |
+| `GET` | `/api/update/upgrade` | Whether the control plane can upgrade itself, and its last attempt. | `get_upgrade` |
+| `POST` | `/api/update/upgrade` | Back up, install the newest release, and restart on it. |  |
+
 ### Features
 
 | Method | Path | What it does | MCP tool |

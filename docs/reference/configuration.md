@@ -43,6 +43,8 @@ These keys are on the allowlist of `PUT /api/settings`, so the Settings page, th
 | `engine_indexes` | `["ghcr.io/kharkevich-engineering-lab/spark-pulse-engine/index:latest"]` | `SPARK_PULSE_ENGINE_INDEXES` | OCI artifacts that list the published engine images. Set in the environment, the list is read-only in the UI. |
 | `job_retention_days` | `7` |  | How long finished runs, downloads, image pulls and scheduled deploys are kept. |
 | `playground_enabled` | `true` | `SPARK_PULSE_PLAYGROUND_ENABLED` | Shows the Playground page and the Try it action on a live run. |
+| `self_update` | `true` | `SPARK_PULSE_SELF_UPDATE` | Lets the control plane upgrade itself, from the console's release dialog and `spark-pulse upgrade`. Off, both refuse. |
+| `update_check` | `true` | `SPARK_PULSE_UPDATE_CHECK` | Asks PyPI whether a newer release is out, so the console can mark the version in its corner. Off, no request is made. |
 | `webui_port` | `8100` | `WEBUI_PORT` | Port the UI and API listen on. |
 | `docker.cache_dirs` | `["~/.cache/vllm", "~/.cache/flashinfer", "~/.triton"]` |  | Directories under the operator's home that the engine caches live in, bound into every container. |
 | `docker.cap_add` | the engine's own profile |  | Linux capabilities added to the container, in place of the engine's own profile. |

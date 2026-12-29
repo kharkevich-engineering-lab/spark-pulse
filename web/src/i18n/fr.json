@@ -89,6 +89,28 @@
     "github": "GitHub",
     "pypi": "PyPI"
   },
+  "update": {
+    "available": "Spark Pulse {latest} est sorti",
+    "versions": "Ce plan de contrôle exécute {current}. La version la plus récente est {latest}.",
+    "notes": "Notes de version",
+    "commands": "Commandes de mise à niveau",
+    "guide": "Guide de mise à niveau",
+    "upgrade": "Mettre à niveau vers {latest}",
+    "upgradeAnyway": "Mettre à niveau quand même",
+    "what": "La base de données et les paramètres sont sauvegardés, la version est vérifiée auprès de PyPI puis installée, et le service redémarre. Les exécutions en service continuent. Une version qui ne démarre pas est remplacée par l'ancienne, avec la sauvegarde.",
+    "busy": "Un redémarrage interrompt le travail en cours : {downloads} téléchargement(s), {benchmarks} benchmark(s), {runs} exécution(s) en cours de démarrage ou d'arrêt.",
+    "cannot": "Ce n'est pas possible d'ici :",
+    "byHand": "À la main, sur le nœud de contrôle. Faites d'abord une sauvegarde, et ajoutez --user aux deux commandes de service pour une unité utilisateur. Les agents et les helpers suivent d'eux-mêmes.",
+    "failed": "La mise à niveau a échoué : {error}",
+    "step": {
+      "backingUp": "Sauvegarde de la base de données et des paramètres…",
+      "downloading": "Téléchargement de la version et vérification…",
+      "installing": "Installation…",
+      "checking": "Vérification de la nouvelle version…",
+      "rollingBack": "La nouvelle version a échoué à sa vérification. Retour à l'ancienne…",
+      "restarting": "Redémarrage. Cette page se recharge quand la nouvelle version répond."
+    }
+  },
   "loras": {
     "title": "LoRA",
     "about": "À propos des LoRA",
@@ -2478,6 +2500,14 @@
       "agent_auto_update": {
         "name": "Mettre à jour les agents automatiquement",
         "help": "Garde l'agent de chaque nœud à la version que ce plan de contrôle fournit, par sa propre connexion."
+      },
+      "update_check": {
+        "name": "Vérifier les nouvelles versions",
+        "help": "Demande à PyPI si une version plus récente de Spark Pulse est sortie et la signale à côté de la version dans le coin. Demandé seulement quand la console est ouverte, au plus toutes les six heures. À désactiver sur un réseau fermé."
+      },
+      "self_update": {
+        "name": "Mettre à niveau depuis la console",
+        "help": "Permet à la fenêtre de version et à spark-pulse upgrade d'installer une nouvelle version depuis PyPI et de redémarrer ce plan de contrôle, avec une sauvegarde et un retour possible. Désactivé, les deux refusent et la mise à niveau se fait à la main."
       },
       "sweep": {
         "name": "Intervalle des contrôles de santé",

@@ -52,6 +52,8 @@ class TestGetSettings:
             "default_port_range_end",
             "webui_port",
             "agent_auto_update",
+            "update_check",
+            "self_update",
             "job_retention_days",
             "deploy_ready_timeout_seconds",
             "benchmarking_enabled",
