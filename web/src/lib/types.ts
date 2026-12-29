@@ -1938,6 +1938,9 @@ export interface ClusterNode {
   health?: NodeHealthStatus;
   /** `current` | `pending` | `unavailable: <reason>`; absent until a look. */
   helper_update?: string | null;
+  /** Whether a `pending` helper is being brought along (false with automatic
+   * updates off, when nobody does). */
+  helper_updating?: boolean;
   /** With `pending`: the helper units still on an older build. */
   helper_units_behind?: string[];
   /** Present only on a node that enrolled with a join token and waits for an
@@ -2015,6 +2018,10 @@ export interface NodeAgentState {
   /** `needs a look: ...` when this node's agent rolled back from the release
    * this control plane ships and it is not pushed again; empty otherwise. */
   rolled_back?: string;
+  /** On its way to the shipped build: pushed and restarting, or behind with
+   * the sweep about to push. False for an outdated agent nobody is moving, or
+   * one whose push failed. */
+  updating?: boolean;
   /** The container runtime the agent reports. `null` without a connection;
    * an empty `name` is an agent too old to say, or no daemon answering. */
   runtime?: NodeContainerRuntime | null;

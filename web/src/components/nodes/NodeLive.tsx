@@ -279,7 +279,11 @@ export function NodeAgentLine({ node }: { node: ClusterNode }) {
         <>
           {t("nodesPage.agent")} <span className="font-mono">{version}</span>{" "}
           <span className={cn(node.agent?.current === false && "text-warn")}>
-            {node.agent?.current === false ? t("nodes.agentStale") : t("fleet.agentCurrent")}
+            {node.agent?.current === false
+              ? node.agent.updating
+                ? t("nodes.agentUpdating")
+                : t("nodes.agentStale")
+              : t("fleet.agentCurrent")}
           </span>
         </>
       ) : (

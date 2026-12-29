@@ -889,6 +889,22 @@ describe("InstallAgentDialog", () => {
     expect(update).toHaveAttribute("title", "Update agent");
   });
 
+  it("says an agent is updating when the control plane is moving it", async () => {
+    mockApi({
+      nodes: [
+        CONTROL,
+        {
+          ...PEER,
+          agent: { enrolled: true, connected: true, version: "1.2.3", current: false, updating: true },
+        },
+      ],
+    });
+    render(<NodeRegistry />);
+    const row = await screen.findByRole("row", { name: /spark-02/ });
+    expect(within(row).getByTestId("agent-version-peer")).toHaveTextContent("1.2.3 · updating");
+    expect(row).not.toHaveTextContent("update available");
+  });
+
   it("shows a current agent's version without a nag", async () => {
     mockApi({
       nodes: [CONTROL, { ...PEER, agent: { enrolled: true, connected: true, version: "1.23.0", current: true } }],

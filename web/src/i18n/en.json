@@ -641,6 +641,7 @@
     "runtime": "{name} {version}",
     "rootless": "rootless",
     "agentStale": "update available",
+    "agentUpdating": "updating",
     "updateAction": "Update",
     "doctor": {
       "running": "Asking the node…",
@@ -1876,6 +1877,8 @@
     "memoryRunningOut": "Memory is running out",
     "memoryUnknown": "Memory not reported",
     "agentOutdated": "Agent outdated",
+    "agentUpdating": "Updating agent",
+    "helperUpdating": "Updating helper",
     "gpu": "GPU",
     "cpu": "CPU",
     "temp": "Temp",

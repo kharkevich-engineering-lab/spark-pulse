@@ -523,6 +523,7 @@ class TestAgentCurrency:
             "current": True,
             "control_plane_version": agent["control_plane_version"],
             "rolled_back": "",
+            "updating": False,
             "runtime": {
                 "name": "",
                 "version": "",

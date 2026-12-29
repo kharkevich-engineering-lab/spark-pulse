@@ -841,7 +841,7 @@ export function AgentCell({ node }: { node: ClusterNode }) {
   return (
     <span data-testid={`agent-version-${node.id}`} className={stale ? "text-warn" : "text-muted"}>
       {node.agent.version}
-      {stale && ` · ${t("nodes.agentStale")}`}
+      {stale && ` · ${node.agent?.updating ? t("nodes.agentUpdating") : t("nodes.agentStale")}`}
     </span>
   );
 }
