@@ -327,9 +327,15 @@ class RecipeDownload(BaseModel):
 #: container, so nothing a path could be bent with.
 LORA_NAME_PATTERN = r"^[a-z0-9][a-z0-9_.-]*$"
 #: The file of its repository, as the repository names it: a relative path
-#: whose every part starts with a letter, a digit or ``_``, so it cannot be
-#: absolute and cannot climb.
-LORA_FILE_PATTERN = r"^[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"
+#: whose every part starts with a letter, a digit, ``_``, ``(`` or ``[``, so
+#: it cannot be absolute and cannot climb. Spaces and brackets are allowed
+#: inside a part because repositories do name files so
+#: (``[FLUX.2.Klein]FilmStill_Redmond.safetensors``); a ``*`` or a ``?`` is
+#: not, and where the name becomes a download pattern its brackets are
+#: escaped (:func:`recipe_sources.to_payload`).
+LORA_FILE_PATTERN = (
+    r"^[A-Za-z0-9_(\[][A-Za-z0-9_.() \[\]-]*(/[A-Za-z0-9_(\[][A-Za-z0-9_.() \[\]-]*)*$"
+)
 #: A part of a LoRA that is several files: the transformer it is for, as the
 #: engine names it (``transformer``, ``transformer_2``).
 LORA_PART_PATTERN = r"^[a-z][a-z0-9_]*$"

@@ -55,7 +55,8 @@ def locate(repo, filename):
             return current
     except OSError:
         pass
-    copies = glob.glob(os.path.join(repo, "snapshots", "*", filename))
+    # The name is the file's, brackets and all, and not a pattern.
+    copies = glob.glob(os.path.join(repo, "snapshots", "*", glob.escape(filename)))
     return max(filter(os.path.exists, copies), key=os.path.getmtime, default=None)
 
 

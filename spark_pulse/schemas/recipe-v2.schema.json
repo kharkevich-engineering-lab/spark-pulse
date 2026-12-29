@@ -202,7 +202,7 @@
           "file": {
             "type": "string",
             "description": "The file of the repository that is the LoRA, as a relative path.",
-            "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"
+            "pattern": "^[A-Za-z0-9_(\\[][A-Za-z0-9_.() \\[\\]-]*(/[A-Za-z0-9_(\\[][A-Za-z0-9_.() \\[\\]-]*)*$"
           },
           "files": {
             "type": "object",
@@ -211,7 +211,7 @@
             "propertyNames": { "pattern": "^[a-z][a-z0-9_]*$" },
             "additionalProperties": {
               "type": "string",
-              "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"
+              "pattern": "^[A-Za-z0-9_(\\[][A-Za-z0-9_.() \\[\\]-]*(/[A-Za-z0-9_(\\[][A-Za-z0-9_.() \\[\\]-]*)*$"
             }
           },
           "engines": {

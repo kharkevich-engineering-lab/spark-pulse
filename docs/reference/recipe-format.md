@@ -252,7 +252,7 @@ loras:
 
 What a LoRA costs an engine in memory is that engine's `memory_gib`: write the figure a run holds with a LoRA set.
 
-A name is unique in the list, since a request picks by it. `file` is a path inside the repository and cannot climb out of it. A run asked to serve another model than the recipe's gets none of them. Whether the engine can apply a LoRA to this model is the engine's: spark-pulse makes the files ready and does not check that.
+A name is unique in the list, since a request picks by it. `file` is a path inside the repository and cannot climb out of it. It is written as the repository names it, spaces and brackets included (`"[FLUX.2.Klein]FilmStill_Redmond.safetensors"`, quoted in YAML because of the bracket); a `*` or a `?` is refused. A run asked to serve another model than the recipe's gets none of them. Whether the engine can apply a LoRA to this model is the engine's: spark-pulse makes the files ready and does not check that.
 
 ### Environment
 

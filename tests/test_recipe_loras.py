@@ -493,3 +493,42 @@ def test_several_files_are_a_link_each_under_the_loras_name(tmp_path):
     lora_adapters.build(docker.execs[0][1][5:], str(hub), str(out), config=False)
     assert (out / "fast" / "transformer.safetensors").read_bytes() == b"h"
     assert (out / "fast" / "transformer_2.safetensors").read_bytes() == b"l"
+
+
+def test_a_file_named_with_spaces_and_brackets_is_found_and_downloaded_alone(tmp_path):
+    names = [
+        "[FLUX.2.Klein]FilmStill_Redmond.safetensors",
+        "styles/dever_arcane_f2k_9b (arcane_visual_style).safetensors",
+    ]
+    loras = [
+        {"name": f"l{i}", "repo": "org/style", "file": name}
+        for i, name in enumerate(names)
+    ]
+    payload = to_payload(parse_recipe(_recipe(loras=loras)), "t", "t")
+    patterns = payload["downloads"][0]["patterns"]
+    # Each pattern matches its own file and not a neighbour a bracket would.
+    from fnmatch import fnmatch
+
+    assert [fnmatch(name, p) for name, p in zip(names, patterns)] == [True, True]
+    assert not fnmatch("FFilmStill_Redmond.safetensors", patterns[0])
+
+    hub = tmp_path / "hub"
+    snapshot = hub / "models--org--style" / "snapshots" / "abc"
+    (snapshot / "styles").mkdir(parents=True)
+    for name in names:
+        (snapshot / name).write_bytes(name.encode())
+    out = tmp_path / "loras"
+    entries = [f"l{i}=org/style:{name}" for i, name in enumerate(names)]
+    lora_adapters.build(entries, str(hub), str(out), config=False)
+    for i, name in enumerate(names):
+        assert (
+            out / f"l{i}" / "adapter_model.safetensors"
+        ).read_bytes() == name.encode()
+
+
+@pytest.mark.parametrize(
+    "name", ["a*.safetensors", "a?.safetensors", " a", ".a", "a/../b"]
+)
+def test_a_file_name_that_is_a_pattern_or_climbs_is_still_refused(name):
+    with pytest.raises(RecipeValidationError):
+        parse_recipe(_recipe(loras=[{"name": "a", "repo": "org/x", "file": name}]))
