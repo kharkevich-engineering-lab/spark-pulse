@@ -186,7 +186,8 @@
       "description": "The LoRAs a run of this recipe can apply, one per request. The control plane downloads each `file` with the model and makes it ready in the run's container at `/loras/<name>`, the `path` a request then names; the recipe and the run list them with their `trigger`. A name is unique in the list.",
       "items": {
         "type": "object",
-        "required": ["name", "repo", "file"],
+        "required": ["name", "repo"],
+        "oneOf": [{ "required": ["file"] }, { "required": ["files"] }],
         "properties": {
           "name": {
             "type": "string",
@@ -202,6 +203,21 @@
             "type": "string",
             "description": "The file of the repository that is the LoRA, as a relative path.",
             "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"
+          },
+          "files": {
+            "type": "object",
+            "description": "In place of `file`, for a LoRA that is one file per transformer of the model, as Wan 2.2's high- and low-noise pair is: the file for each, keyed by the engine's name for that transformer (`transformer`, `transformer_2`). Only an engine that is told which LoRA to use by a call (SGLang Diffusion) takes one; a plan on any other leaves it out and says so.",
+            "minProperties": 1,
+            "propertyNames": { "pattern": "^[a-z][a-z0-9_]*$" },
+            "additionalProperties": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"
+            }
+          },
+          "engines": {
+            "type": "array",
+            "description": "The engines of this recipe the LoRA is offered on, which is where it was tried. Absent or empty: every engine. A plan on an engine not named leaves the LoRA out. The memory a LoRA costs an engine belongs in that engine's `memory_gib`.",
+            "items": { "type": "string", "minLength": 1 }
           },
           "trigger": {
             "type": "string",

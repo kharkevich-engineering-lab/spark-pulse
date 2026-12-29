@@ -15,6 +15,8 @@ export default function LoraList({ loras, "data-testid": testId }: { loras?: Rec
   if (!loras?.length) return null;
   // One engine for a whole run, so the first row speaks for the list.
   const call = loras[0].use?.call;
+  // Only where a recipe keeps one from some engine; a run's list is already its engine's.
+  const byEngine = loras.some((lora) => lora.engines?.length);
   return (
     <Section
       flush
@@ -32,15 +34,17 @@ export default function LoraList({ loras, "data-testid": testId }: { loras?: Rec
           <Th>{t("loras.path")}</Th>
           <Th>{t("loras.trigger")}</Th>
           <Th numeric>{t("loras.scale")}</Th>
+          {byEngine && <Th>{t("loras.engines")}</Th>}
         </THead>
         <tbody>
           {loras.map((lora) => (
             <Tr key={lora.name}>
-              <Td mono className="whitespace-nowrap" title={`${lora.repo}/${lora.file}`}>
-                {String(lora.use?.call?.body.lora_path ?? lora.path)}
+              <Td mono className="whitespace-nowrap" title={`${lora.repo}: ${lora.file ?? Object.values(lora.files ?? {}).join(", ")}`}>
+                {lora.files ? lora.path : String(lora.use?.call?.body.lora_path ?? lora.path)}
               </Td>
               <Td muted={!lora.trigger}>{lora.trigger || t("loras.noTrigger")}</Td>
               <Td numeric>{lora.scale}</Td>
+              {byEngine && <Td muted={!lora.engines?.length}>{lora.engines?.join(", ") || t("loras.everyEngine")}</Td>}
             </Tr>
           ))}
         </tbody>

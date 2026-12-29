@@ -728,14 +728,21 @@ def realise(
         footprint_key=intent.footprint_key(),
     )
     # Trained for the recipe's own model, like ``keep_after_start`` below.
-    loras = (
-        [
-            {**lora, "use": tools.recipe_schema.lora_use(intent.engine_name, lora)}
-            for lora in recipe.get("loras") or []
-        ]
-        if intent.model == str(recipe.get("model") or "")
-        else []
-    )
+    loras = []
+    if intent.model == str(recipe.get("model") or ""):
+        for lora in recipe.get("loras") or []:
+            # Offered on the engines it names, which is where it was tried.
+            if lora.get("engines") and intent.engine_name not in lora["engines"]:
+                continue
+            by_call = intent.engine_name in tools.recipe_schema.LORA_BY_CALL
+            if lora.get("files") and not by_call:
+                warnings.append(
+                    f"LoRA {lora['name']} is several files, which "
+                    f"{intent.engine_name} cannot be given; it is left out"
+                )
+                continue
+            use = tools.recipe_schema.lora_use(intent.engine_name, lora)
+            loras.append({**lora, "use": use})
     if loras and intent.artifact:
         # They are made ready inside a container, and a Mac's engine has none.
         loras = []

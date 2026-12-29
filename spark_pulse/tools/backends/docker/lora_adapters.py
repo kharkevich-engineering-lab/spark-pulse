@@ -13,7 +13,9 @@ It is copied into the container and run there by the container's own Python
 ``python3 lora_adapters.py <hub> <out> [--link-only] name=owner/repo:file ...``.
 
 ``--link-only`` is for an engine that reads the file itself, in whatever
-layout it is: the link is made and the file is not opened.
+layout it is: the link is made and the file is not opened. There a LoRA of
+several files is one entry each, ``name:part=owner/repo:file``, and the link
+is ``<out>/<name>/<part>.safetensors``.
 """
 
 import glob
@@ -61,6 +63,7 @@ def build(entries, hub, out, config=True):
     """Make ``out/<name>`` for every ``name=owner/repo:file`` in ``entries``."""
     for entry in entries:
         name, _, rest = entry.partition("=")
+        name, _, part = name.partition(":")
         repo, _, filename = rest.partition(":")
         if not (name and repo and filename):
             raise SystemExit(f"{entry!r} is not name=owner/repo:file")
@@ -74,7 +77,7 @@ def build(entries, hub, out, config=True):
         rank, modules = describe(found) if config else (None, [])
         target = os.path.join(out, name)
         os.makedirs(target, exist_ok=True)
-        link = os.path.join(target, "adapter_model.safetensors")
+        link = os.path.join(target, f"{part or 'adapter_model'}.safetensors")
         if os.path.lexists(link):
             os.remove(link)
         os.symlink(found, link)
