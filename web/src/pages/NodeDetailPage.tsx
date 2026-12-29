@@ -1,18 +1,17 @@
 /** One node, on a page of its own: `/cluster/:id`.
  *
- * It was a panel beside the node list, then five tabs — and every tab left
- * most of a wide screen empty, one half-width card beside nothing. A node is
- * one page now, read top to bottom: a strip of what it reports right now, what
- * is wrong with it, its GPU history and memory pressure across the page, then
- * two columns — processes, the doctor and its links beside its disks, GPU and
- * helper — and last what its host reported.
+ * A strip of what it reports now, what is wrong with it, and under them a tab
+ * per task: how it is doing (Overview), finding and repairing a fault
+ * (Health), what fills its disks (Storage), what it is made of and how it is
+ * set (Hardware), and what its host reported (Events). The strip stays over
+ * every tab, and the tab is in the address, so a link opens the right one.
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { Globe, RefreshCw, Server, Stethoscope, Wrench } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
-import { fetchFabric, fetchNodeDiagnostics, fetchNodeHelper, fetchNodeSignals, fetchNodes, probeNodeOutbound, updateNode } from "@/lib/api";
+import { fetchCache, fetchFabric, fetchNodeDiagnostics, fetchNodeHelper, fetchNodeSignals, fetchNodes, probeNodeOutbound, updateNode } from "@/lib/api";
 import { isSchedulable } from "@/lib/nodeRole";
 import { useQuery } from "@/hooks/useQuery";
 import { isGb10 } from "@/lib/gpuClock";
@@ -25,9 +24,9 @@ import { useSharedNodeHealth } from "@/hooks/useNodeHealth";
 import { isLiveRun, useDeployments } from "@/hooks/useDeployments";
 import { memoryLayout, runColors } from "@/lib/memoryLayout";
 import type { ClusterNode, FabricResponse, NodeHelper, NodeFinding, NodeOutbound, NodeSignalsWindow, NodeStats } from "@/lib/types";
-import { Button, DetailHeader, EmptyState, ErrorLine, InfoTip, NodeState as NodeStateBadge, Section, Spinner, Skeleton, Toggle } from "@/ui";
+import { Button, DetailHeader, EmptyState, ErrorLine, InfoTip, NodeState as NodeStateBadge, Section, Spinner, Skeleton, Tabs, Toggle } from "@/ui";
 import { FindingLine, NodeActions, STATE_CONDITION, interfaceSummary, useNodeActions } from "@/components/NodeRegistry";
-import { NodeHistory, NodeProcesses, NodeStatStrip, NodeStorage } from "@/components/nodes/NodeLive";
+import { NodeAgentLine, NodeHistory, NodeProcesses, NodeStatStrip, NodeStorage } from "@/components/nodes/NodeLive";
 import { NodeFabricPorts } from "@/components/FabricCard";
 import NodeEvents from "@/components/nodes/NodeEvents";
 import NodeDoctorHistory from "@/components/nodes/NodeDoctorHistory";
@@ -39,6 +38,7 @@ import HelperChip from "@/components/nodes/HelperChip";
 import HelperInstallDialog, { helperNeedsInstall } from "@/components/nodes/HelperInstallDialog";
 import GpuClockLimit from "@/components/nodes/GpuClockLimit";
 import GpuWiredLimit from "@/components/nodes/GpuWiredLimit";
+import CachesSection from "@/components/library/CachesSection";
 import NodeGpu, { gpuThrottleFindings } from "@/components/nodes/NodeGpu";
 
 /** The agent's stale window: twice its ten-minute interval. */
@@ -157,10 +157,27 @@ function NodeScheduling({ node, onChanged }: { node: ClusterNode; onChanged: () 
   );
 }
 
+const NODE_TABS = ["overview", "health", "storage", "hardware", "events"] as const;
+type NodeTab = (typeof NODE_TABS)[number];
+const isNodeTab = (v: string): v is NodeTab => (NODE_TABS as readonly string[]).includes(v);
+
+/** This node's engine caches, read when the tab is opened: its agent measures
+ *  the directories. */
+function NodeCaches({ nodeId }: { nodeId: string }) {
+  const cache = useQuery(fetchCache); // silent-read: CachesSection shows its error
+  return <CachesSection cache={cache} nodeId={nodeId} />;
+}
+
 export default function NodeDetailPage() {
   const { t } = useI18n();
   const { id = "" } = useParams();
   const navigate = useNavigate();
+  const [params, setParams] = useSearchParams();
+  const asked = params.get("tab") ?? "";
+  const tab: NodeTab = isNodeTab(asked) ? asked : "overview";
+  // Overview is the page's own address. A tab replaces the last one, so Back
+  // goes to the list and not through every tab that was opened.
+  const openTab = (next: string) => setParams(next === "overview" ? {} : { tab: next }, { replace: true });
 
   const { data: nodes, loading, error, refetch } = useQuery<ClusterNode[]>(fetchNodes);
   const stats = useNodeStats();
@@ -183,7 +200,6 @@ export default function NodeDetailPage() {
   const [checksRun, setChecksRun] = useState(0);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [installingHelper, setInstallingHelper] = useState(false);
-  const doctorRef = useRef<HTMLDivElement>(null);
 
   // The node's memory pressure, polled while the page is open. A missed poll
   // keeps the last window.
@@ -252,6 +268,7 @@ export default function NodeDetailPage() {
     [nodeUsage, usage.now, t],
   );
 
+  const runNames = useMemo(() => new Map((deployments ?? []).map((d) => [d.id, d.name])), [deployments]);
   const layout = useMemo(() => {
     if (!live) return null;
     const runs = (deployments ?? []).filter(isLiveRun);
@@ -316,11 +333,18 @@ export default function NodeDetailPage() {
     ...findings.filter((f) => f.node_ids.length === 1 && f.node_ids[0] === node.id),
   ];
   const reachable = live?.reachable ?? false;
-  const hasStorage = reachable && live !== undefined && ((live.cpu?.total ?? 0) > 0 || live.disk.length > 0);
+  const hasStorage = reachable && live !== undefined && live.disk.length > 0;
 
   const problems = nodeFindings.length + sweepProblems(health).length;
   const interfaces = interfaceSummary(node);
   const isMac = (node.platform ?? "").startsWith("darwin/");
+  const tabs = [
+    { id: "overview", label: t("nodesPage.tabs.overview") },
+    { id: "health", label: t("nodesPage.tabs.health"), count: problems > 0 ? problems : undefined },
+    { id: "storage", label: t("nodesPage.tabs.storage") },
+    { id: "hardware", label: t("nodesPage.tabs.hardware") },
+    { id: "events", label: t("nodesPage.tabs.events") },
+  ];
   const findingsSection = (
     <Section title={t("nodesPage.findings")} meta={problems > 0 ? String(problems) : undefined}>
       <NodeSweep
@@ -328,8 +352,7 @@ export default function NodeDetailPage() {
         health={health}
         onOpenDoctor={() => {
           setChecksRun((n) => n + 1);
-          // The doctor is further down the page than the button that opens it.
-          doctorRef.current?.scrollIntoView?.({ behavior: "smooth", block: "start" });
+          openTab("health");
         }}
       />
       {nodeFindings.length > 0 ? (
@@ -356,10 +379,10 @@ export default function NodeDetailPage() {
         title={node.name}
         badge={<NodeStateBadge state={STATE_CONDITION[node.state] ?? "unknown"} />}
         subtitle={
-          // The agent and its version are in the strip below.
-          <span>
-            <span className="mr-2 font-mono">{node.address || "—"}</span>
+          <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <span className="font-mono">{node.address || "—"}</span>
             <NodeRole node={node} />
+            <NodeAgentLine node={node} />
           </span>
         }
         actions={<NodeActions node={node} {...actions.actionsFor(node)} />}
@@ -371,123 +394,157 @@ export default function NodeDetailPage() {
       <div className="space-y-3">
         <NodeStatStrip node={node} stats={live} layout={layout} loading={stats.loading} />
 
-        {/* Something wrong is read first; nothing wrong is a line at the side. */}
-        {problems > 0 && findingsSection}
+        <Tabs
+          variant="sections"
+          label={t("nodesPage.tabs.label")}
+          tabs={tabs}
+          value={tab}
+          onChange={openTab}
+          className="!mt-5"
+        />
 
-        <NodeHistory stats={live} usage={nodeUsage} now={usage.now} />
-        <ErrorLine>{usage.error}</ErrorLine>
-
-        {/* PSI is Linux's; a Mac's pressure is in the strip above. */}
-        {!isMac && (
-          <Section
-            title={t("pressure.heading")}
-            className="overflow-visible"
-            actions={<InfoTip label={t("pressure.about")}>{t("pressure.volatileCaption")}</InfoTip>}
-          >
-            <ErrorLine>{signalsError}</ErrorLine>
-            <NodePressure window={signals} loading={signalsLoading} />
-          </Section>
+        {tab === "overview" && (
+          <>
+            {/* Something wrong is read first; nothing wrong is a line at the side. */}
+            {problems > 0 && findingsSection}
+            <NodeHistory stats={live} usage={nodeUsage} now={usage.now} />
+            <ErrorLine>{usage.error}</ErrorLine>
+            <div className="grid grid-cols-1 items-start gap-3 min-[1100px]:grid-cols-[minmax(0,5fr)_minmax(0,3fr)]">
+              <div className="min-w-0 space-y-3">
+                {live && reachable && <NodeProcesses stats={live} runNames={runNames} onChanged={stats.refresh} />}
+              </div>
+              <div className="min-w-0 space-y-3">
+                <NodeScheduling node={node} onChanged={reload} />
+                {/* Not before the sweep has answered: "nothing found" would be a guess. */}
+                {problems === 0 && !healthLoading && findingsSection}
+              </div>
+            </div>
+          </>
         )}
 
-        <div className="grid grid-cols-1 items-start gap-3 min-[1100px]:grid-cols-[minmax(0,5fr)_minmax(0,3fr)]">
-          <div className="min-w-0 space-y-3">
-            {live && reachable && <NodeProcesses stats={live} onChanged={stats.refresh} />}
-
-            <div ref={doctorRef} className="scroll-mt-16">
-              <Section
-                title={t("fleet.doctorSection")}
-                actions={
-                  <>
-                    <Button size="sm" variant="ghost" aria-expanded={historyOpen} onClick={() => setHistoryOpen((v) => !v)}>
-                      {historyOpen ? t("doctorHistory.hide") : t("doctorHistory.show")}
-                    </Button>
-                    <Button
-                      size="sm"
-                      icon={checksRun > 0 ? RefreshCw : Stethoscope}
-                      onClick={() => setChecksRun((n) => n + 1)}
-                    >
-                      {checksRun > 0 ? t("nodesPage.runChecksAgain") : t("nodesPage.runChecks")}
-                    </Button>
-                  </>
-                }
-              >
-                {checksRun > 0 ? (
-                  <NodeDoctor key={checksRun} node={node} onChanged={reload} onDiagnosed={refetchHelper} onInstallHelper={() => setInstallingHelper(true)} />
-                ) : (
-                  <p className="text-[12.5px] text-muted">{t("nodesPage.checksIdle")}</p>
-                )}
-                {historyOpen && (
-                  <div className="mt-4 border-t border-line pt-4">
-                    <h3 className="mb-2 text-[13px]">{t("doctorHistory.heading")}</h3>
-                    <NodeDoctorHistory nodeId={node.id} refreshKey={checksRun} />
-                  </div>
-                )}
-              </Section>
-            </div>
-
-            {/* A Mac has no ConnectX port. */}
-            {!isMac && (
-              <Section
-                title={t("fleet.fabricPorts")}
-                description={interfaces === "—" ? undefined : <span className="break-words font-mono">{interfaces}</span>}
-              >
-                <ErrorLine>{fabricError}</ErrorLine>
-                {fabric || fabricError ? (
-                  <NodeFabricPorts
-                    node={fabric?.nodes.find((n) => n.node_id === node.id)}
-                    plan={fabric?.plan?.nodes.find((n) => n.node_id === node.id)}
-                    usage={nodeUsage}
-                    now={usage.now}
-                  />
-                ) : (
-                  <Spinner size="sm" label={t("common.loading")} />
-                )}
-                {traffic.length > 0 && <HealthHistoryChart series={traffic} className="mt-4" />}
-              </Section>
-            )}
-
-            {/* The limit rests on a GB10's own measurements: no other GPU is offered it. */}
-            {live && !isMac && isGb10(live.gpu) && (
-              <GpuClockLimit
-                nodeId={node.id}
-                nodeName={node.name}
-                peers={(nodes ?? [])
-                  .filter((n) => n.id !== node.id && isGb10(stats.nodes.find((s) => s.id === n.id)?.gpu ?? []))
-                  .map((n) => ({ id: n.id, name: n.name }))}
-                stats={live}
-                onChanged={stats.refresh}
-              />
-            )}
-            <NodeReach key={node.id} node={node} />
-          </div>
-
-          <div className="min-w-0 space-y-3">
-            <NodeScheduling node={node} onChanged={reload} />
-            {/* Not before the sweep has answered: "nothing found" would be a guess. */}
-            {problems === 0 && !healthLoading && findingsSection}
-            {live && hasStorage && <NodeStorage stats={live} />}
-            {live && (
-              <NodeGpu
-                stats={live}
-                limit={(mb) => (
-                  <GpuWiredLimit nodeId={node.id} limitMb={mb} canSet={canSetWiredLimit} onChanged={stats.refresh} />
-                )}
-              />
-            )}
+        {tab === "health" && (
+          <>
+            {problems > 0 && findingsSection}
             <Section
-              title={t("helper.title")}
+              title={t("fleet.doctorSection")}
               actions={
-                helper && (
-                  <Button size="sm" icon={Wrench} onClick={() => setInstallingHelper(true)}>
-                    {t(helperNeedsInstall(helper) ? "helper.install.install" : "helper.install.reinstall")}
+                <>
+                  <Button size="sm" variant="ghost" aria-expanded={historyOpen} onClick={() => setHistoryOpen((v) => !v)}>
+                    {historyOpen ? t("doctorHistory.hide") : t("doctorHistory.show")}
                   </Button>
-                )
+                  <Button
+                    size="sm"
+                    icon={checksRun > 0 ? RefreshCw : Stethoscope}
+                    onClick={() => setChecksRun((n) => n + 1)}
+                  >
+                    {checksRun > 0 ? t("nodesPage.runChecksAgain") : t("nodesPage.runChecks")}
+                  </Button>
+                </>
               }
             >
-              <HelperChip node={node} helper={helper} error={helperError} />
+              {checksRun > 0 ? (
+                <NodeDoctor key={checksRun} node={node} onChanged={reload} onDiagnosed={refetchHelper} onInstallHelper={() => setInstallingHelper(true)} />
+              ) : (
+                <p className="text-[12.5px] text-muted">{t("nodesPage.checksIdle")}</p>
+              )}
+              {historyOpen && (
+                <div className="mt-4 border-t border-line pt-4">
+                  <h3 className="mb-2 text-[13px]">{t("doctorHistory.heading")}</h3>
+                  <NodeDoctorHistory nodeId={node.id} refreshKey={checksRun} />
+                </div>
+              )}
             </Section>
+            <div className="grid grid-cols-1 items-start gap-3 min-[1100px]:grid-cols-2">
+              <NodeReach key={node.id} node={node} />
+              <Section
+                title={t("helper.title")}
+                actions={
+                  helper && (
+                    <Button size="sm" icon={Wrench} onClick={() => setInstallingHelper(true)}>
+                      {t(helperNeedsInstall(helper) ? "helper.install.install" : "helper.install.reinstall")}
+                    </Button>
+                  )
+                }
+              >
+                <HelperChip node={node} helper={helper} error={helperError} />
+              </Section>
+            </div>
+            {/* PSI is Linux's; a Mac's pressure is in the strip above. */}
+            {!isMac && (
+              <Section
+                title={t("pressure.heading")}
+                className="overflow-visible"
+                actions={<InfoTip label={t("pressure.about")}>{t("pressure.volatileCaption")}</InfoTip>}
+              >
+                <ErrorLine>{signalsError}</ErrorLine>
+                <NodePressure window={signals} loading={signalsLoading} />
+              </Section>
+            )}
+          </>
+        )}
+
+        {tab === "storage" && (
+          <>
+            {live && hasStorage && <NodeStorage stats={live} />}
+            <NodeCaches nodeId={node.id} />
+          </>
+        )}
+
+        {tab === "hardware" && (
+          <div className="grid grid-cols-1 items-start gap-3 min-[1100px]:grid-cols-[minmax(0,5fr)_minmax(0,3fr)]">
+            <div className="min-w-0 space-y-3">
+              {/* The limit rests on a GB10's own measurements: no other GPU is offered it. */}
+              {live && !isMac && isGb10(live.gpu) && (
+                <GpuClockLimit
+                  nodeId={node.id}
+                  nodeName={node.name}
+                  peers={(nodes ?? [])
+                    .filter((n) => n.id !== node.id && isGb10(stats.nodes.find((s) => s.id === n.id)?.gpu ?? []))
+                    .map((n) => ({ id: n.id, name: n.name }))}
+                  stats={live}
+                  onChanged={stats.refresh}
+                />
+              )}
+              {/* A Mac has no ConnectX port. */}
+              {!isMac && (
+                <Section
+                  title={t("fleet.fabricPorts")}
+                  description={interfaces === "—" ? undefined : <span className="break-words font-mono">{interfaces}</span>}
+                >
+                  <ErrorLine>{fabricError}</ErrorLine>
+                  {fabric || fabricError ? (
+                    <NodeFabricPorts
+                      node={fabric?.nodes.find((n) => n.node_id === node.id)}
+                      plan={fabric?.plan?.nodes.find((n) => n.node_id === node.id)}
+                      usage={nodeUsage}
+                      now={usage.now}
+                    />
+                  ) : (
+                    <Spinner size="sm" label={t("common.loading")} />
+                  )}
+                  {traffic.length > 0 && <HealthHistoryChart series={traffic} className="mt-4" />}
+                </Section>
+              )}
+            </div>
+            <div className="min-w-0 space-y-3">
+              {live && (
+                <NodeGpu
+                  stats={live}
+                  limit={(mb) => (
+                    <GpuWiredLimit nodeId={node.id} limitMb={mb} canSet={canSetWiredLimit} onChanged={stats.refresh} />
+                  )}
+                />
+              )}
+            </div>
           </div>
-        </div>
+        )}
+
+        {/* A table with a sentence in every row: it needs the page's width. */}
+        {tab === "events" && (
+          <Section title={t("nodeEvents.heading")}>
+            <NodeEvents nodeId={node.id} />
+          </Section>
+        )}
 
         {installingHelper && (
           <HelperInstallDialog
@@ -498,10 +555,6 @@ export default function NodeDetailPage() {
           />
         )}
 
-        {/* A table with a sentence in every row: it needs the page's width. */}
-        <Section title={t("nodeEvents.heading")}>
-          <NodeEvents nodeId={node.id} />
-        </Section>
       </div>
 
       {actions.dialogs}

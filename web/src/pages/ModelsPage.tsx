@@ -1,25 +1,23 @@
-/** Models: what is cached on the nodes, and where models come from.
+/** Models: what the nodes hold, the caches engines fill, and where models come from.
  *
- * `/cache` is still a bookmark: it opens the catalogue scrolled to the caches.
  * One primary action follows the section: *Download model* on the catalogue,
- * *Add source* on the sources.
+ * *Add source* on the sources, none on the caches.
  */
 
 import { useMemo, useState } from "react";
 import { Download, Plus } from "lucide-react";
-import { useLocation } from "react-router-dom";
 import { useI18n } from "@/lib/i18n";
 import { fetchCache, fetchImages, fetchModelSources, fetchModels } from "@/lib/api";
 import { useQuery } from "@/hooks/useQuery";
 import { formatSize } from "@/lib/utils";
 import LibraryKindPage from "@/components/library/LibraryKindPage";
+import CachesSection from "@/components/library/CachesSection";
 import ModelsTab from "@/components/library/ModelsTab";
 import ModelSources from "@/components/library/ModelSources";
 import ReadError from "@/components/ReadError";
 
 export default function ModelsPage() {
   const { t } = useI18n();
-  const location = useLocation();
   const models = useQuery(fetchModels);
   const cache = useQuery(fetchCache);
   const images = useQuery(fetchImages);
@@ -66,13 +64,12 @@ export default function ModelsPage() {
         <ReadError what={t("readErrors.images")} error={images.error} onRetry={images.refetch} />
         <ModelsTab
           models={models}
-          cache={cache}
-          scrollToCaches={location.pathname === "/cache"}
           downloadOpen={downloadOpen}
           onDownloadOpenChange={setDownloadOpen}
         />
         </>
       }
+      extra={{ id: "caches", label: t("library.caches"), content: <CachesSection cache={cache} /> }}
       sources={<ModelSources addTick={addTick} />}
     />
   );

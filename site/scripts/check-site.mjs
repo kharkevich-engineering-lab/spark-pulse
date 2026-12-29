@@ -11,6 +11,8 @@
 //   * an absolute link that ignores the base path;
 //   * a published page the sidebar does not list;
 //   * a schema whose `$id` is under this site and is not published there;
+//   * a page with no Markdown twin, a dead link in llms.txt, JSON-LD that does
+//     not parse;
 //   * a built site without its search index, sitemap or 404 page.
 //
 // External links are not fetched: a check that needs the network fails on
@@ -22,6 +24,7 @@ import { parse } from "parse5";
 import { SITE, BASE_PREFIX } from "../site.config.mjs";
 import { publishedPages, DOCS_ROOT } from "../lib/published.mjs";
 import { listedIds } from "../sidebar.mjs";
+import { markdownPath } from "../lib/agents.mjs";
 import { SCHEMAS_DIR } from "../lib/schemas-integration.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -51,6 +54,7 @@ if (!fs.existsSync(dist)) {
 }
 
 // 1. Read every page once: its ids and what it links to.
+const described = new Set(); // the pages with JSON-LD
 const pages = new Map(); // file -> { ids:Set, refs:[{kind, url}] }
 for (const file of walk(dist).filter((f) => f.endsWith(".html"))) {
   const tree = parse(fs.readFileSync(file, "utf8"));
@@ -60,6 +64,14 @@ for (const file of walk(dist).filter((f) => f.endsWith(".html"))) {
     const id = attr(el, "id") ?? (el.tagName === "a" ? attr(el, "name") : undefined);
     if (id) ids.add(id);
     const tag = el.tagName;
+    if (tag === "script" && attr(el, "type") === "application/ld+json") {
+      try {
+        JSON.parse(el.childNodes.map((n) => n.value ?? "").join(""));
+        described.add(file);
+      } catch (error) {
+        fail(path.relative(dist, file), `its JSON-LD does not parse: ${error.message}`);
+      }
+    }
     if (tag === "style") {
       const css = (el.childNodes ?? []).map((n) => n.value ?? "").join("");
       for (const m of css.matchAll(/(?:url\(\s*|@import\s+(?:url\(\s*)?)["']?(?:https?:)?\/\/[^"')\s]+/g)) {
@@ -79,7 +91,7 @@ for (const file of walk(dist).filter((f) => f.endsWith(".html"))) {
         ["stylesheet", "preload", "modulepreload", "icon", "prefetch", "preconnect", "dns-prefetch", "manifest"].includes(r),
       );
       if (loads) refs.push({ kind: "resource", url: attr(el, "href") });
-      if (rel.includes("sitemap")) refs.push({ kind: "link", url: attr(el, "href") });
+      if (rel.includes("sitemap") || rel.includes("alternate")) refs.push({ kind: "link", url: attr(el, "href") });
     }
   }
   pages.set(file, { ids, refs });
@@ -180,8 +192,26 @@ if (fs.existsSync(shotsDir)) {
   }
 }
 
-// 7. The pieces that make it a site.
-for (const needed of ["index.html", "404.html", "sitemap-index.xml", "pagefind/pagefind.js", "favicon.svg", "og.png"]) {
+// 7. What programs read: each page as Markdown and described, and an index
+// whose links, and those in the Markdown, lead somewhere.
+for (const page of publishedPages()) {
+  const html = path.join(dist, page.id, "index.html");
+  if (!described.has(html)) fail(page.id, "has no JSON-LD");
+  if (!fs.existsSync(path.join(dist, markdownPath(page.id).slice(BASE_PREFIX.length)))) fail(page.id, "has no Markdown twin");
+}
+if (!described.has(path.join(dist, "index.html"))) fail("index.html", "has no JSON-LD");
+for (const file of walk(dist).filter((f) => f.endsWith(".md") || f.endsWith("llms.txt"))) {
+  const text = fs.readFileSync(file, "utf8").replace(/^\s*(```|~~~)[\s\S]*?^\s*\1/gm, "");
+  for (const [, url] of text.matchAll(/\]\((https?:[^)\s]+)\)/g)) {
+    if (!url.startsWith(`${SITE}${BASE_PREFIX}/`)) continue;
+    checked += 1;
+    const target = toFile(url, path.join(dist, "index.html"));
+    if (target.error) fail(path.relative(dist, file), `link ${url}: ${target.error}`);
+  }
+}
+
+// 8. The pieces that make it a site.
+for (const needed of ["index.html", "404.html", "sitemap-index.xml", "pagefind/pagefind.js", "favicon.svg", "og.png", "robots.txt", "llms.txt", "llms-full.txt"]) {
   if (!fs.existsSync(path.join(dist, needed))) fail(needed, "missing from the build");
 }
 

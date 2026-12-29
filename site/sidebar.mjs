@@ -20,6 +20,7 @@ export const GROUPS = [
     pages: [
       ["guide/deploying"],
       ["guide/playground"],
+      ["guide/assistant"],
       ["guide/models"],
       ["guide/engines"],
       ["guide/recipes"],

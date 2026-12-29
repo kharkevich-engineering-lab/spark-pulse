@@ -38,7 +38,7 @@ Neither era gets a session: no `Mcp-Session-Id` is ever minted. A request that a
 flowchart LR
   C["MCP client"] -->|"Streamable HTTP"| M["/mcp"]
   S["spark-pulse mcp (stdio)"] -->|"HTTP + OAuth"| M
-  M -->|"in-process ASGI"| R["the app's own REST API"]
+  M -->|"in-process"| R["REST API"]
   R --> T["tools/*"]
 ```
 
@@ -133,6 +133,8 @@ Generated from `spark_pulse/mcp_tools.py` by `scripts/generate-reference.py`. *K
 | `get_config` | read | `GET /api/config` | Which features this control plane has on (benchmarking, MCP, auth) and its version |
 | `get_control_plane_health` | read | `GET /api/health` | Whether this control plane is working: the database, each background loop (when it last passed, its last error), the control node's own agent and the scheduler. |
 | `get_settings` | read | `GET /api/settings` | Every setting: the editable ones, the environment block (reported, not editable) and the derived cluster block |
+| `get_update` | read | `GET /api/update` | The running version of the control plane and the newest release on PyPI. `update_available` is null when that is not known: the check is off, PyPI could not be asked, or this is a dev build |
+| `get_upgrade` | read | `GET /api/update/upgrade` | Whether the control plane can upgrade itself and to what, the reasons when it cannot, the work a restart would end, and the last attempt with its step and result |
 | `update_settings` | write | `PUT /api/settings` | Change editable settings. `changes` is a partial settings object with the keys get_settings reports as editable, e.g. {"benchmarking_enabled": true} or {"memory": {"compact_before_launch": true}}. A nested block (docker, memory, mod, doctor, models, image_registry) is merged onto what is stored: only the keys you give are written, the rest stay. |
 | `get_secrets` | read | `GET /api/settings/secrets` | Which secrets are set. Values come back masked, never in clear. |
 | `set_secret` | write | `PUT /api/settings/secrets` | Store a secret (today: hf_token, the Hugging Face token). |
@@ -272,12 +274,21 @@ Generated from `spark_pulse/mcp_tools.py` by `scripts/generate-reference.py`. *K
 <!-- generated:mcp-excluded -->
 | Route | Why it is not a tool |
 |---|---|
+| `DELETE /api/assistant/conversations` | a person's conversations with the app's own assistant and what it keeps in mind for them; an MCP client keeps its own |
+| `DELETE /api/assistant/conversations/{conversation_id}` | a person's conversations with the app's own assistant and what it keeps in mind for them; an MCP client keeps its own |
+| `DELETE /api/assistant/memory` | a person's conversations with the app's own assistant and what it keeps in mind for them; an MCP client keeps its own |
+| `DELETE /api/assistant/memory/{memory_id}` | a person's conversations with the app's own assistant and what it keeps in mind for them; an MCP client keeps its own |
 | `DELETE /api/nodes/join-tokens/{token_id}` | revoking a join token is the operator's half of minting one; the credential is never in a tool's reach, so neither is ending it |
 | `DELETE /api/oauth/grants/{client_id:path}` | disconnecting an MCP client is the operator's decision, made in the browser; a tool for it would let one client cut off another |
+| `GET /api/assistant` | which running model answers in the app's own assistant; an MCP client brings its own model |
+| `GET /api/assistant/conversations` | a person's conversations with the app's own assistant and what it keeps in mind for them; an MCP client keeps its own |
+| `GET /api/assistant/conversations/{conversation_id}` | a person's conversations with the app's own assistant and what it keeps in mind for them; an MCP client keeps its own |
+| `GET /api/assistant/memory` | a person's conversations with the app's own assistant and what it keeps in mind for them; an MCP client keeps its own |
 | `GET /api/mcp/tools` | the Settings page's copy of this catalogue; a client reads it with tools/list |
 | `GET /api/oauth/grants` | the credentials MCP clients hold are the operator's to manage, from Settings → Access, not something a client lists about the others |
 | `GET /api/playground/runs` | the picker's list of ready runs for the page; list_deployments says the same to a tool, with every run |
 | `GET /api/playground/{run_id}/voices` | the speech panel's voice list; it has no use apart from the page |
+| `POST /api/assistant/turn` | the app's assistant calls these same tools; a tool for it would be a model asking a model |
 | `POST /api/custom-files/mods/upload` | a multipart upload; save_custom_mod takes the files themselves |
 | `POST /api/custom-files/recipes/upload` | a multipart file upload; save_custom_recipe takes the YAML itself |
 | `POST /api/deployments/placement` | the picker's line for where a run with no node would go; plan_deployment carries the same `placement` to a tool |
@@ -293,6 +304,7 @@ Generated from `spark_pulse/mcp_tools.py` by `scripts/generate-reference.py`. *K
 | `POST /api/playground/{run_id}/image` | an interactive panel of the page that returns a picture; check_model covers whether the run works |
 | `POST /api/playground/{run_id}/speech` | an interactive panel of the page that returns audio; check_model covers whether the run works |
 | `POST /api/playground/{run_id}/transcription` | an interactive panel of the page that takes an uploaded recording; check_model covers whether the run works |
+| `POST /api/update/upgrade` | installing a release and restarting the control plane is the operator's decision, made in the console or with `spark-pulse upgrade`; a tool call would end the session that made it |
 <!-- /generated:mcp-excluded -->
 
 `create_deployment` takes everything a deploy does: `recipe_id`, `name`, `engine`, `variant`, `model`, `params`, `extra_args`, `nodes` (node addresses, head first) and `allow_missing_model`, plus `skip_preflight`. `plan_deployment`, `run_preflight` and `schedule_deployment` take the same knobs. `tools/list` gives each tool's full schema, and `server/discover`'s `instructions` give the model the usual sequence: plan, pre-flight, create, then poll `get_deployment`.

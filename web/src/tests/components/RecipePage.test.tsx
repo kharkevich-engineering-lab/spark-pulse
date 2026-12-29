@@ -252,6 +252,33 @@ describe("RecipePage", () => {
       expect(screen.getByTestId("serves-chip")).toHaveTextContent("Chat");
     });
 
+    it("has no list of LoRAs for a recipe that names none", async () => {
+      await opened();
+      expect(screen.queryByTestId("recipe-loras")).not.toBeInTheDocument();
+    });
+
+    it("shows each LoRA with the path and the trigger a request needs", async () => {
+      vi.mocked(fetchRecipe).mockResolvedValue(
+        detail({
+          loras: [
+            {
+              name: "retroanime",
+              repo: "krea/Krea-2-LoRA-retroanime",
+              file: "retroanime.safetensors",
+              trigger: "Purple retro anime style",
+              scale: 1,
+              path: "/loras/retroanime",
+            },
+          ],
+        }),
+      );
+      await opened();
+
+      const list = within(screen.getByTestId("recipe-loras"));
+      expect(list.getByText("/loras/retroanime")).toBeInTheDocument();
+      expect(list.getByText("Purple retro anime style")).toBeInTheDocument();
+    });
+
     it("says in the header when a recipe serves something other than chat", async () => {
       vi.mocked(fetchRecipe).mockResolvedValue(detail({ serves: "embedding" }));
       await opened();

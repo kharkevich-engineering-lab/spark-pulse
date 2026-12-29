@@ -54,7 +54,8 @@ test("asks every node, and says which one runs the control plane", async ({ page
   for (const name of ["spark-01", "spark-02"]) {
     const detail = await openNode(page, name);
     await expect(detail.getByText("NVIDIA GB10")).toBeVisible();
-    await expect(detail.getByRole("heading", { name: "Host memory and disk" })).toBeVisible();
+    await page.getByRole("tab", { name: "Storage" }).click();
+    await expect(detail.getByRole("heading", { name: "Disks" })).toBeVisible();
     await page.goBack();
   }
   await expectNoCrash(page);
@@ -91,7 +92,7 @@ test("renders a GPU whose memory usage is not reported", async ({ page, request 
   await expectNoCrash(page);
 });
 
-test("renders host memory and disk without a GPU at all", async ({ page, request }) => {
+test("renders memory and disks without a GPU at all", async ({ page, request }) => {
   const { control } = await nodeIds(request);
   // What a CI runner or a laptop reports: no GPU, no processes.
   await stubMemoryEndpoints(page, {
@@ -100,9 +101,10 @@ test("renders host memory and disk without a GPU at all", async ({ page, request
   await gotoPage(page, "/monitoring");
   const panel = await openNode(page, "spark-01");
 
-  await expect(panel.getByRole("heading", { name: "Host memory and disk" })).toBeVisible();
-  await expect(panel.getByText(/64\.9% used/)).toBeVisible();
   await expect(panel.getByText("No GPU reported.")).toBeVisible();
+  await page.getByRole("tab", { name: "Storage" }).click();
+  await expect(panel.getByRole("heading", { name: "Disks" })).toBeVisible();
+  await expect(panel.getByText(/64\.9% used/)).toBeVisible();
   await expectNoCrash(page);
 });
 
@@ -132,6 +134,8 @@ test("keeps a node that could not be asked, and says why", async ({ page, reques
   await expect(page.getByRole("row", { name: "spark-02" }).getByText("Could not be asked")).toBeVisible();
   const panel = await openNode(page, "spark-02");
   await expect(panel.getByText("10.0.0.11 has no enrolled agent")).toBeVisible();
-  await expect(panel.getByRole("heading", { name: "Host memory and disk" })).toHaveCount(0);
+  await page.getByRole("tab", { name: "Storage" }).click();
+  await expect(panel.getByRole("heading", { name: "Caches" })).toBeVisible();
+  await expect(panel.getByRole("heading", { name: "Disks" })).toHaveCount(0);
   await expectNoCrash(page);
 });

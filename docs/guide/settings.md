@@ -27,10 +27,16 @@ The rest are for the control plane:
 |---|---|
 | **Hugging Face token** | Lets runs download gated or private models. It is written to a file only you can read, and only its last four characters are ever shown. |
 | **Keep history for** | Stopped and failed runs, finished downloads and past scheduled deploys are removed after this. 7 days by default. 0 keeps them forever. |
+| **Check for new releases** | Asks PyPI whether a newer Spark Pulse is out, and marks the version in the corner when one is. Asked only while the console is open, at most every six hours. On by default. |
+| **Upgrade from the console** | Lets the release dialog and `spark-pulse upgrade` install a new release and restart the control plane ([Upgrades](upgrades.md#from-the-control-plane-itself)). On by default. |
 | **Benchmarks** | Turns the [Benchmarks](benchmarks.md) page and its API on or off. |
 | **Playground** | Turns the [Playground](playground.md) page and its API on or off. |
+| **Assistant** | Turns the [assistant](assistant.md) and its API on or off. On by default. |
+| **Assistant's model** | The run that answers. Automatic uses the only one that can, or asks you which. |
+| **Ask before a change** | *Risky changes* (the default) lets it tidy and check without asking. *Every change* asks each time. |
+| **Assistant's memory** | Lets it keep facts you tell it for later conversations. On by default. |
 
-The two pages change as soon as they are saved. An environment variable that fixes one locks its switch.
+These apply as soon as they are saved. An environment variable that fixes one locks its switch.
 
 ## Runs
 

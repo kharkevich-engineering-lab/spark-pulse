@@ -29,6 +29,7 @@ from fastapi import APIRouter, HTTPException
 from spark_pulse import cluster, tools
 from spark_pulse.agent.node_tuning import TUNING_IDS
 from spark_pulse.config import (
+    ASSISTANT_APPROVALS,
     MEMORY_GUARD_MODES,
     STALL_EVENT_MS_MAX,
     STALL_EVENT_MS_MIN,
@@ -58,11 +59,17 @@ _ALLOWED_SETTING_KEYS = frozenset(
         "default_port_range_end",
         "webui_port",
         "agent_auto_update",
+        "update_check",
+        "self_update",
         "job_retention_days",
         "deploy_ready_timeout_seconds",
         "docker_pull_stall_timeout_seconds",
         "benchmarking_enabled",
         "playground_enabled",
+        "assistant_enabled",
+        "assistant_model",
+        "assistant_approval",
+        "assistant_memory",
         "default_engine",
         "engine_indexes",
         "engine_index_cache_ttl_seconds",
@@ -451,11 +458,17 @@ def _editable(src: Any) -> dict:
         "default_port_range_end": src.default_port_range_end,
         "webui_port": src.webui_port,
         "agent_auto_update": src.agent_auto_update,
+        "update_check": src.update_check,
+        "self_update": src.self_update,
         "job_retention_days": src.job_retention_days,
         "deploy_ready_timeout_seconds": src.deploy_ready_timeout_seconds,
         "docker_pull_stall_timeout_seconds": src.docker_pull_stall_timeout_seconds,
         "benchmarking_enabled": src.benchmarking_enabled,
         "playground_enabled": src.playground_enabled,
+        "assistant_enabled": src.assistant_enabled,
+        "assistant_model": src.assistant_model,
+        "assistant_approval": src.assistant_approval,
+        "assistant_memory": src.assistant_memory,
         "default_engine": src.default_engine,
         "engine_indexes": src.engine_indexes,
         "engine_index_cache_ttl_seconds": src.engine_index_cache_ttl_seconds,
@@ -493,8 +506,11 @@ def _defaults() -> dict:
     fresh = type(config).packaged()
     out = _editable(fresh)
     out["agent_auto_update"] = bool(fresh._data.get("agent_auto_update", True))
+    out["update_check"] = bool(fresh._data.get("update_check", True))
+    out["self_update"] = bool(fresh._data.get("self_update", True))
     out["benchmarking_enabled"] = bool(fresh._data.get("benchmarking_enabled", False))
     out["playground_enabled"] = bool(fresh._data.get("playground_enabled", True))
+    out["assistant_enabled"] = bool(fresh._data.get("assistant_enabled", True))
     for key in (
         "default_engine",
         "engine_indexes",
@@ -584,6 +600,16 @@ def update_settings(req: dict):
     if "engine_indexes" in incoming:
         incoming["engine_indexes"] = _checked_engine_indexes(incoming["engine_indexes"])
 
+    if incoming.get("assistant_approval", "risky") not in ASSISTANT_APPROVALS:
+        raise HTTPException(
+            status_code=400,
+            detail="assistant_approval must be one of "
+            f"{', '.join(ASSISTANT_APPROVALS)}",
+        )
+    if not isinstance(incoming.get("assistant_memory", True), bool):
+        raise HTTPException(
+            status_code=400, detail="assistant_memory must be true or false"
+        )
     if "docker" in incoming:
         incoming["docker"] = _checked_block(
             "docker", incoming["docker"], _ALLOWED_DOCKER_KEYS

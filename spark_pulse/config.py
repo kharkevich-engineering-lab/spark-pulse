@@ -32,6 +32,9 @@ STALL_EVENT_MS_MAX = 60_000
 MEMORY_GUARD_MODES = ("off", "warn", "stop")
 MEMORY_GUARD_DEFAULT = "warn"
 
+#: ``assistant_approval``: when the assistant asks before a change.
+ASSISTANT_APPROVALS = ("risky", "every")
+
 #: The health sweep's interval (#271): seconds, 0 is off. A sweep is one probe
 #: per node, so under a minute is never useful and over a day is not a sweep.
 SWEEP_INTERVAL_DEFAULT = 600
@@ -49,8 +52,11 @@ _ENV_MAP: dict[str, str] = {
 # `_ENV_MAP` this is every editable field the environment can decide.
 _ENV_FIELD_VARS: dict[str, str] = {
     "agent_auto_update": "SPARK_PULSE_AGENT_AUTO_UPDATE",
+    "update_check": "SPARK_PULSE_UPDATE_CHECK",
+    "self_update": "SPARK_PULSE_SELF_UPDATE",
     "benchmarking_enabled": "SPARK_PULSE_BENCHMARKING_ENABLED",
     "playground_enabled": "SPARK_PULSE_PLAYGROUND_ENABLED",
+    "assistant_enabled": "SPARK_PULSE_ASSISTANT_ENABLED",
 }
 
 
@@ -462,6 +468,37 @@ class _Config:
         return bool(self._data.get("agent_auto_update", True))
 
     @property
+    def update_check(self) -> bool:
+        """Whether the control plane asks PyPI if a newer release is out.
+
+        On by default: the console marks the version in its corner when one
+        is. Off, no request is made at all, which is what a closed network
+        wants. Env ``SPARK_PULSE_UPDATE_CHECK`` overrides settings.json.
+        """
+        import os
+
+        env = os.environ.get("SPARK_PULSE_UPDATE_CHECK")
+        if env is not None:
+            return env.strip().lower() in ("1", "true", "yes", "on")
+        return bool(self._data.get("update_check", True))
+
+    @property
+    def self_update(self) -> bool:
+        """Whether the control plane may upgrade itself (#643).
+
+        On by default: the console's release dialog and ``spark-pulse upgrade``
+        install the newest release from PyPI and restart. Off, both refuse and
+        the upgrade guide's commands are the way. Env
+        ``SPARK_PULSE_SELF_UPDATE`` overrides settings.json.
+        """
+        import os
+
+        env = os.environ.get("SPARK_PULSE_SELF_UPDATE")
+        if env is not None:
+            return env.strip().lower() in ("1", "true", "yes", "on")
+        return bool(self._data.get("self_update", True))
+
+    @property
     def control_agent(self) -> str:
         """``auto`` or ``off``: whether this process runs an agent for its own machine.
 
@@ -609,6 +646,32 @@ class _Config:
             ).lower()
             == "true"
         )
+
+    @property
+    def assistant_enabled(self) -> bool:
+        return (
+            os.environ.get(
+                "SPARK_PULSE_ASSISTANT_ENABLED",
+                str(self._data.get("assistant_enabled", True)),
+            ).lower()
+            == "true"
+        )
+
+    @property
+    def assistant_model(self) -> str:
+        """The model that answers in the assistant; empty chooses by itself."""
+        return str(self._data.get("assistant_model") or "").strip()
+
+    @property
+    def assistant_approval(self) -> str:
+        """``risky`` asks before what can lose, add or set something; ``every``
+        asks before each change. Anything else reads as the stricter one."""
+        value = str(self._data.get("assistant_approval") or "risky").strip().lower()
+        return "risky" if value == "risky" else "every"
+
+    @property
+    def assistant_memory(self) -> bool:
+        return bool(self._data.get("assistant_memory", True))
 
     @property
     def oidc_provider_url(self) -> str:

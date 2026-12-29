@@ -93,6 +93,7 @@ test("lists the nodes the backend holds, with interfaces, role and state", async
     // The interfaces are on the node's own page rather than crowding the row.
     await row.getByRole("link", { name: node.name, exact: true }).click();
     const detail = page.getByTestId(`node-detail-${node.id}`);
+    await detail.getByRole("tab", { name: "Hardware" }).click();
     for (const iface of [node.ethernet_interface, ...node.infiniband_interfaces]) {
       if (iface) await expect(detail).toContainText(iface);
     }
@@ -357,9 +358,12 @@ test("diagnoses a node, and shows its ports, on its own page", async ({ page }) 
   const detail = page.locator('[data-testid^="node-detail-"]');
   await expect(detail.getByRole("heading", { level: 1, name: "spark-02" })).toBeVisible();
 
-  // The ports are on the page; the machine is diagnosed only when somebody
-  // runs the checks, because the doctor logs into it.
+  await page.getByRole("tab", { name: "Hardware" }).click();
   await expect(detail.getByRole("heading", { name: "Fabric ports" })).toBeVisible();
+
+  // The machine is diagnosed only when somebody
+  // runs the checks, because the doctor logs into it.
+  await page.getByRole("tab", { name: "Health" }).click();
   await expect(page.getByTestId("doctor-findings")).toHaveCount(0);
 
   await detail.getByRole("button", { name: "Run checks" }).click();
@@ -383,6 +387,25 @@ test("a node's page opens from a pasted link, not only from the list", async ({ 
   await expectNoCrash(page);
 });
 
+test("a node's caches are cleaned from its own page, with its disks", async ({ page, request }) => {
+  const nodes = (await (await request.get("/api/nodes")).json()) as { id: string; name: string }[];
+  const node = nodes.find((n) => n.name === "spark-02") ?? nodes[0];
+  await gotoPage(page, `/cluster/${node.id}`);
+  await page.getByRole("tab", { name: "Storage" }).click();
+  await expect(page).toHaveURL(/tab=storage$/);
+  await expect(page.getByTestId(`disk-${node.id}-/`)).toBeVisible();
+  // This node's caches and no other's.
+  await expect(page.getByRole("button", { name: "Clean all on this node" })).toHaveCount(1);
+  await page.getByRole("button", { name: "Clean all on this node" }).click();
+  await expect(page.getByRole("dialog")).toContainText(node.name);
+  await page.keyboard.press("Escape");
+  // Back leads to the list, not through the tabs that were opened.
+  await page.getByRole("main").getByRole("link", { name: "Nodes", exact: true }).click();
+  await expect(page).toHaveURL(/\/cluster$/);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  await expectNoCrash(page);
+});
+
 test("a node's page charts its memory pressure, from the simulated node's PSI", async ({ page, request }) => {
   const nodes = (await (await request.get("/api/nodes")).json()) as { id: string; name: string }[];
   const node = nodes[0];
@@ -399,7 +422,7 @@ test("a node's page charts its memory pressure, from the simulated node's PSI", 
       { timeout: 30_000 },
     )
     .toBeGreaterThan(0);
-  await gotoPage(page, `/cluster/${node.id}`);
+  await gotoPage(page, `/cluster/${node.id}?tab=health`);
   const detail = page.locator(`[data-testid="node-detail-${node.id}"]`);
   await expect(detail.getByRole("heading", { name: "Pressure" })).toBeVisible();
   await expect(detail.getByTestId("node-pressure")).toBeVisible();
@@ -494,7 +517,7 @@ test("a node's page lists what its host reported, and says so when it reported n
       { timeout: 30_000 },
     )
     .toBe(true);
-  await gotoPage(page, `/cluster/${node.id}`);
+  await gotoPage(page, `/cluster/${node.id}?tab=events`);
   const detail = page.locator(`[data-testid="node-detail-${node.id}"]`);
   await expect(detail.getByRole("heading", { name: "Events" })).toBeVisible();
   await expect(detail.getByTestId("node-events")).toBeVisible();
@@ -523,7 +546,7 @@ test("a node's events are paged and searched", async ({ page, request }) => {
       },
     });
   });
-  await gotoPage(page, `/cluster/${node.id}`);
+  await gotoPage(page, `/cluster/${node.id}?tab=events`);
   const list = page.getByTestId("node-events");
   await expect(list.getByText("1–25 of 60")).toBeVisible();
   await list.getByRole("button", { name: "Older" }).click();

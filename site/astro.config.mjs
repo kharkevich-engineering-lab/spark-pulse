@@ -5,6 +5,7 @@ import mdx from "@astrojs/mdx";
 import { unified } from "@astrojs/markdown-remark";
 import { SITE, BASE, REPO_URL, REPO_BRANCH } from "./site.config.mjs";
 import { sidebar } from "./sidebar.mjs";
+import { agents, DESCRIPTION } from "./lib/agents.mjs";
 import { schemas } from "./lib/schemas-integration.mjs";
 import { remarkDropTitle, remarkDocLinks, remarkMermaid } from "./lib/remark-docs.mjs";
 
@@ -27,8 +28,7 @@ export default defineConfig({
   integrations: [
     starlight({
       title: "Spark Pulse",
-      description:
-        "Run AI models on NVIDIA DGX Spark, NVIDIA GPU PCs and Apple silicon Macs, from your browser.",
+      description: DESCRIPTION,
       logo: {
         dark: "./src/assets/logo-dark.svg",
         light: "./src/assets/logo-light.svg",
@@ -71,5 +71,6 @@ export default defineConfig({
     }),
     mdx(),
     schemas(),
+    agents(),
   ],
 });

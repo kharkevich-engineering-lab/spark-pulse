@@ -17,11 +17,24 @@ import type { ClusterNode, NodeStats, NodeUsage } from "@/lib/types";
 
 const CONDITION: Record<string, NodeCondition> = { healthy: "ok", unknown: "unknown", dead: "bad" };
 
-/** The condition the card leads with: unreachable beats the registry's word,
- *  and an outdated agent is a warning on an otherwise healthy node. */
+/** What the node is in the middle of, if anything: its agent on its way to
+ *  the shipped build, its helper following, or an agent that is behind with
+ *  nobody moving it. An agent that is restarting is not on the wire, so
+ *  `updating` is read before `connected`. */
+export function nodeUpgrade(node?: ClusterNode): "agent" | "helper" | "outdated" | null {
+  if (node?.agent?.updating) return "agent";
+  if (node?.agent?.connected && node.agent.current === false) return "outdated";
+  if (node?.agent?.connected && node.helper_updating) return "helper";
+  return null;
+}
+
+/** The condition the card leads with: unreachable beats the registry's word
+ *  unless the node is restarting its agent, which is why it does not answer,
+ *  and an agent or helper that is behind or on its way is a warning on an
+ *  otherwise healthy node. */
 export function nodeCondition(stats: NodeStats, node?: ClusterNode): NodeCondition {
-  if (!stats.reachable) return "bad";
-  if (node?.agent?.connected && node.agent.current === false) return "warn";
+  if (!stats.reachable) return node?.agent?.updating ? "warn" : "bad";
+  if (nodeUpgrade(node)) return "warn";
   return node ? CONDITION[node.state] ?? "unknown" : "ok";
 }
 
@@ -75,7 +88,8 @@ export default function NodeCard({ stats, node, layout, usage, now = 0 }: NodeCa
   const line = usage && gpuUseSeries(usage, now, t);
   const gpu = stats.gpu?.[0];
   const condition = nodeCondition(stats, node);
-  const outdated = condition === "warn";
+  const upgrade = condition === "warn" ? nodeUpgrade(node) : null;
+  const upgradeLabel = { agent: t("overview.agentUpdating"), helper: t("overview.helperUpdating"), outdated: t("overview.agentOutdated") };
   const dash = "—";
 
   return (
@@ -94,7 +108,7 @@ export default function NodeCard({ stats, node, layout, usage, now = 0 }: NodeCa
         </div>
         <NodeState
           state={condition}
-          label={outdated ? t("overview.agentOutdated") : undefined}
+          label={upgrade ? upgradeLabel[upgrade] : undefined}
           title={stats.error || undefined}
         />
       </header>

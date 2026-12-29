@@ -4,6 +4,17 @@ export interface RecipeDownloadPart {
   bytes: number | null;
 }
 
+/** One LoRA a recipe names (#691): `path` is what a request's `lora` field
+ *  says, `trigger` what its prompt has to carry. */
+export interface RecipeLora {
+  name: string;
+  repo: string;
+  file: string;
+  trigger: string;
+  scale: number;
+  path: string;
+}
+
 export interface RecipeSummary {
   id: string;
   name: string;
@@ -85,6 +96,8 @@ export interface RecipeEngineSpec {
 }
 
 export interface RecipeDetail extends RecipeSummary {
+  /** The LoRAs a run of it can apply; absent for a recipe that names none. */
+  loras?: RecipeLora[];
   command: string;
   env: Record<string, string>;
   build_args: string[];
@@ -146,6 +159,8 @@ export interface Deployment {
   id: string;
   recipe_id: string;
   name: string;
+  /** The recipe's LoRAs, made ready in the run's containers; absent for none. */
+  loras?: RecipeLora[];
   /** The model name the API answers to, where the engine checks it (vLLM's
    *  `--served-model-name`); empty for one that ignores it (llama.cpp). */
   served_model?: string;
@@ -693,14 +708,47 @@ export interface RecipeFormRef {
 /** The editable part of the settings, which is also the shape of their defaults. */
 export type SettingsDefaults = Partial<Omit<Settings, "env_managed" | "env_fixed" | "defaults" | "environment" | "cluster">>;
 
+/** `GET /api/update` (#643). `update_available` is `null` when it is not known:
+ *  the check is off, PyPI could not be asked, or this is a dev build. */
+export interface UpdateStatus {
+  version: string;
+  enabled: boolean;
+  latest: string | null;
+  update_available: boolean | null;
+  release_url: string | null;
+  checked_at: string | null;
+  detail: string;
+}
+
+/** `GET /api/update/upgrade` (#643): whether the control plane can upgrade
+ *  itself, why not, what a restart would end, and the last attempt. */
+export interface UpgradePlan {
+  from: string;
+  to: string | null;
+  can_upgrade: boolean;
+  reasons: string[];
+  /** The same upgrade by hand, for the way this install was made. */
+  commands: string[];
+  busy: { downloads?: number; benchmarks?: number; runs_settling?: number };
+  state: { state?: string; error?: string; to?: string };
+}
+
 export interface Settings {
   default_port_range_start: number;
   default_port_range_end: number;
   webui_port: number;
   agent_auto_update?: boolean;
+  /** Ask PyPI whether a newer release is out (#643). */
+  update_check?: boolean;
+  /** Let the control plane upgrade itself from the console and the CLI. */
+  self_update?: boolean;
   job_retention_days: number;
   benchmarking_enabled: boolean;
   playground_enabled: boolean;
+  assistant_enabled: boolean;
+  assistant_model: string;
+  assistant_approval: string;
+  assistant_memory: boolean;
   deploy_ready_timeout_seconds?: number;
   default_engine?: string;
   engine_indexes?: string[];
@@ -1486,6 +1534,8 @@ export interface DeployPlan {
   readiness_url: string;
   metrics_path: string | null;
   mods: string[];
+  /** The recipe's LoRAs the run will have ready; empty for none. */
+  loras: RecipeLora[];
   params: Record<string, unknown>;
   extra_args: string[];
   launch_command: string;
@@ -1917,6 +1967,9 @@ export interface ClusterNode {
   health?: NodeHealthStatus;
   /** `current` | `pending` | `unavailable: <reason>`; absent until a look. */
   helper_update?: string | null;
+  /** Whether a `pending` helper is being brought along (false with automatic
+   * updates off, when nobody does). */
+  helper_updating?: boolean;
   /** With `pending`: the helper units still on an older build. */
   helper_units_behind?: string[];
   /** Present only on a node that enrolled with a join token and waits for an
@@ -1994,6 +2047,10 @@ export interface NodeAgentState {
   /** `needs a look: ...` when this node's agent rolled back from the release
    * this control plane ships and it is not pushed again; empty otherwise. */
   rolled_back?: string;
+  /** On its way to the shipped build: pushed and restarting, or behind with
+   * the sweep about to push. False for an outdated agent nobody is moving, or
+   * one whose push failed. */
+  updating?: boolean;
   /** The container runtime the agent reports. `null` without a connection;
    * an empty `name` is an agent too old to say, or no daemon answering. */
   runtime?: NodeContainerRuntime | null;

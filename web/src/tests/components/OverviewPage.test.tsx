@@ -10,7 +10,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import OverviewPage from "@/pages/OverviewPage";
-import NodeCard, { nodeCondition } from "@/components/overview/NodeCard";
+import NodeCard, { nodeCondition, nodeUpgrade } from "@/components/overview/NodeCard";
 import type { ClusterNode, Deployment, MemoryResponse, NodeStats } from "@/lib/types";
 
 vi.mock("@/lib/api", () => ({
@@ -425,6 +425,40 @@ describe("NodeCard", () => {
     expect(
       nodeCondition(stats(), { ...NODE, agent: { enrolled: true, connected: true, current: false } }),
     ).toBe("warn");
+  });
+
+  it("tells an agent on its way from one nobody is moving, and a helper that follows", () => {
+    const agent = { enrolled: true, connected: true, current: false };
+    // Behind and being moved: said as updating, not as outdated.
+    expect(nodeUpgrade({ ...NODE, agent: { ...agent, updating: true } })).toBe("agent");
+    // Restarting onto the pushed build: off the wire, and still updating.
+    expect(nodeUpgrade({ ...NODE, agent: { enrolled: true, connected: false, current: null, updating: true } })).toBe("agent");
+    expect(nodeUpgrade({ ...NODE, agent })).toBe("outdated");
+    const current = { enrolled: true, connected: true, current: true };
+    expect(nodeUpgrade({ ...NODE, agent: current, helper_update: "pending", helper_updating: true })).toBe("helper");
+    // Behind with automatic updates off: nobody is moving it.
+    expect(nodeUpgrade({ ...NODE, agent: current, helper_update: "pending", helper_updating: false })).toBeNull();
+    expect(nodeUpgrade({ ...NODE, agent: current, helper_update: "current" })).toBeNull();
+    expect(nodeUpgrade({ ...NODE, agent: current, helper_update: "unavailable: unsigned release" })).toBeNull();
+    expect(nodeUpgrade(undefined)).toBeNull();
+    expect(nodeCondition(stats(), { ...NODE, agent: current, helper_update: "pending", helper_updating: true })).toBe("warn");
+    // Not answering because its agent restarts, and not answering at all.
+    const restarting = { enrolled: true, connected: false, current: null };
+    expect(nodeCondition(stats({ reachable: false }), { ...NODE, agent: { ...restarting, updating: true } })).toBe("warn");
+    expect(nodeCondition(stats({ reachable: false }), { ...NODE, agent: { ...restarting, updating: false } })).toBe("bad");
+  });
+
+  it.each([
+    [{ enrolled: true, connected: true, current: false, updating: true }, undefined, "Updating agent"],
+    [{ enrolled: true, connected: true, current: true }, true, "Updating helper"],
+  ])("says on the card what is being updated", (agent, helper_updating, label) => {
+    render(
+      <MemoryRouter>
+        <NodeCard stats={stats()} node={{ ...NODE, agent, helper_updating }} layout={null} />
+      </MemoryRouter>,
+    );
+    expect(screen.getByText(label)).toBeInTheDocument();
+    expect(screen.queryByText("Agent outdated")).not.toBeInTheDocument();
   });
 
   it("names an outdated agent on the card", () => {

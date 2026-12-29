@@ -3,7 +3,7 @@ title: The doctor
 description: Find out why a node is not working, who can fix it, and how a repair reaches the node.
 ---
 
-The doctor answers one question about a node: why is it not working, and who can fix it. It is a button in the **Doctor** section of the node's page (**Run checks**), a background sweep that keeps a light version of the same reads, and a history of what it found and did. This page is the one place that lists what it checks, which privilege each repair takes and how a repair picks its way in.
+The doctor answers one question about a node: why is it not working, and who can fix it. It is a button on the **Health** tab of the node's page (**Run checks**), a background sweep that keeps a light version of the same reads, and a history of what it found and did. This page is the one place that lists what it checks, which privilege each repair takes and how a repair picks its way in.
 
 ## Reading the findings
 

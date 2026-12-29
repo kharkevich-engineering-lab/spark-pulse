@@ -39,6 +39,8 @@ logger = logging.getLogger(__name__)
 __all__ = [
     "helper_after_update",
     "helper_update_state",
+    "agent_updating",
+    "helper_updating",
     "start_updater",
     "note_bundle_pushed",
     "stale_peers",
@@ -50,6 +52,17 @@ __all__ = [
 
 #: How often the background updater looks for stale agents.
 CHECK_INTERVAL_SECONDS = 300.0
+#: And how often while the control plane is fresh from a start. An upgrade is
+#: a start: the peers are behind from that moment, and the chain (agent, then
+#: its helper) should follow at once, not a sweep and then another later. The
+#: first pass comes this soon, when the peers have dialled back in.
+SETTLE_INTERVAL_SECONDS = 15.0
+#: How long after a start the sweep keeps that pace: enough for every agent to
+#: restart on the new build and every helper to follow, with room.
+SETTLE_WINDOW_SECONDS = 600.0
+#: How long after a push a node reads as updating while it has not yet
+#: reported the new build: its restart and its dial back.
+UPDATING_SECONDS = 120.0
 
 _thread: threading.Thread | None = None
 _stop = threading.Event()
@@ -229,6 +242,9 @@ def update_node(node: Any, retry_failed: bool = False) -> dict[str, Any]:
             _helper_state[node.id] = f"unavailable: {base['helper_error']}"
             if not isinstance(plan, str):
                 _helper_final[plan[2]] = base["helper_error"]
+    with _lock:
+        _pushed_at[node.id] = _now()
+        _push_failed.discard(node.id)
     return {
         **base,
         "updated": True,
@@ -313,6 +329,55 @@ _backoff: dict[Key, float] = {}
 
 def _now() -> float:
     return time.monotonic()
+
+
+#: When the agent bundle was last pushed to each node, by this process.
+_pushed_at: dict[str, float] = {}
+#: Nodes the sweep's last push did not reach or was refused by.
+_push_failed: set[str] = set()
+#: When the sweeper started, which is when the control plane did.
+_started_at = 0.0
+
+
+def agent_updating(node_id: str, current: bool | None, rolled_back: str = "") -> bool:
+    """Whether ``node_id``'s agent is on its way to the shipped build.
+
+    Either the bundle was just pushed and the agent has not come back on it
+    yet (it restarts, so for a moment there is nobody to ask), or it is
+    behind and the sweep is about to push for the first time: connected,
+    auto-update on, and not held by a release it already rolled back from. A
+    push that failed, or that the agent did not come back from in time, is an
+    outdated agent and not an updating one: somebody has to look. ``current``
+    is the listing's own verdict, ``None`` with no connection.
+    """
+    if current is True:
+        return False
+    with _lock:
+        pushed = _pushed_at.get(node_id)
+        failed = node_id in _push_failed
+    if pushed is not None:
+        return _now() - pushed < UPDATING_SECONDS
+    return current is False and not (rolled_back or failed) and _auto_update_on()
+
+
+def helper_updating(node_id: str, state: str | None) -> bool:
+    """Whether a helper that reads ``pending`` is being brought along: its pass
+    is running, or the sweep will come to it. With auto-update off nobody does."""
+    if state != "pending":
+        return False
+    with _lock:
+        running = node_id in _passes_running
+    return running or _auto_update_on()
+
+
+def _just_pushed(node_id: str) -> bool:
+    """Whether the bundle went to ``node_id`` less than a normal interval ago.
+
+    An agent that took it and still reports the old build (it could not restart
+    itself, say) is not sent it again at the pace of a fresh start."""
+    with _lock:
+        pushed = _pushed_at.get(node_id)
+    return pushed is not None and _now() - pushed < CHECK_INTERVAL_SECONDS
 
 
 _PROTOCOL = re.compile(r"protocol (\d+), this one (\d+)")
@@ -1009,9 +1074,10 @@ def helper_after_update(
 def reset() -> None:
     """Forget all remembered helper state (tests, between cases)."""
     with _lock:
-        for table in (_helper_state, _helper_final, _backoff):
+        for table in (_helper_state, _helper_final, _backoff, _pushed_at):
             table.clear()
         _passes_running.clear()
+        _push_failed.clear()
         _node_locks.clear()
         _reinstalling.clear()
         for keyed in (_restaged, _current_for, _repushed, _reported_unavailable):
@@ -1142,30 +1208,43 @@ def sweep_once() -> None:
     """One pass of the background updater: the agent first, then each helper.
 
     A node whose agent bundle this pass pushed is not asked about its helper
-    in the same pass (the bundle carries the helper, and the agent is
-    restarting); the helper pass is told, so it never pushes a second time.
+    here (the bundle carries the helper, and the agent is restarting): its
+    helper pass starts in the background and brings the helper along as soon
+    as the agent is back, and it is told of the push, so it never pushes a
+    second time.
     """
     pushed: set[str] = set()
     for node in stale_peers():
         leadership.loop_progress("agent-update")  # one node done, the next begins
+        if _just_pushed(node.id):
+            continue
         try:
             report = update_node(node)
         except Exception as exc:  # one node never stops the sweep
             logger.warning("agent update of %s failed: %s", node.id, exc)
+            with _lock:
+                _push_failed.add(node.id)
             continue
         if report.get("updated"):
             pushed.add(node.id)
             logger.info("auto-updated agent on %s", report["name"])
+            # Its helper follows as soon as the agent is back on the new
+            # build, in the background, as it does after an operator's Update:
+            # not a whole sweep later.
+            helper_after_update(node, report)
         else:
+            with _lock:
+                _push_failed.add(node.id)
             logger.debug(
                 "auto-update skipped %s: %s", report["name"], report.get("detail")
             )
+    with _lock:
+        in_hand = pushed | _passes_running
     for node in _connected_nodes():
         leadership.loop_progress("agent-update")
         try:
-            if node.id in pushed:
-                note_bundle_pushed(node)
-            else:
+            # A node whose pass is running is that pass's, not this sweep's.
+            if node.id not in in_hand:
                 update_helper(node)
         except Exception as exc:
             logger.warning("helper update of %s failed: %s", node.id, exc)
@@ -1173,8 +1252,15 @@ def sweep_once() -> None:
                 _helper_state[node.id] = f"unavailable: {type(exc).__name__}: {exc}"
 
 
+def _interval() -> float:
+    """The wait before the next pass: short while fresh from a start."""
+    if _now() - _started_at < SETTLE_WINDOW_SECONDS:
+        return SETTLE_INTERVAL_SECONDS
+    return CHECK_INTERVAL_SECONDS
+
+
 def _run() -> None:
-    while not _stop.wait(timeout=CHECK_INTERVAL_SECONDS):
+    while not _stop.wait(timeout=_interval()):
         try:
             if _auto_update_on():
                 sweep_once()
@@ -1190,14 +1276,18 @@ def _run() -> None:
 
 
 def start_updater() -> None:
-    global _thread
+    global _thread, _started_at
     if _thread is not None and _thread.is_alive():
         return
     _stop.clear()
+    _started_at = _now()
     _thread = threading.Thread(target=_run, name="agent-auto-update", daemon=True)
     _thread.start()
     logger.info(
-        "agent auto-update sweeper started (every %.0fs)", CHECK_INTERVAL_SECONDS
+        "agent auto-update sweeper started (every %.0fs for %.0fs, then every %.0fs)",
+        SETTLE_INTERVAL_SECONDS,
+        SETTLE_WINDOW_SECONDS,
+        CHECK_INTERVAL_SECONDS,
     )
 
 

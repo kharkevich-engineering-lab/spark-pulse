@@ -648,7 +648,9 @@ def detail(record: dict, all_records: Iterable[dict]) -> dict:
 
     The list view's fields, and the settings, the charts and the test table.
     Looks the record up among ``all_records`` so its change is the one the
-    list shows.
+    list shows. Everything is read from that one copy: a benchmark can finish
+    after ``record`` was read, and a view made of both would say measured and
+    have no tests, for good, since a page stops asking once it is measured.
     """
     shown = present([*all_records])
     me = next(
@@ -657,10 +659,10 @@ def detail(record: dict, all_records: Iterable[dict]) -> dict:
     )
     if me is None:
         me = present([record])[0]
-    results = record.get("results") or {}
+    results = me.get("results") or {}
     me["view"] = {
         **me["view"],
-        "settings": settings_of(record),
+        "settings": settings_of(me),
         "series": series(results) if me["view"]["state"] == "measured" else {},
         "tests": table_rows(results) if kind_of(results) == "chat" else [],
     }

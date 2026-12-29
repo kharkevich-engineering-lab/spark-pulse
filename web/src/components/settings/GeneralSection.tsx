@@ -15,6 +15,7 @@ import SettingsSection, { SettingRow } from "@/components/SettingsSection";
 import { LANGUAGES, useI18n } from "@/lib/i18n";
 import { type ThemeMode, getTheme, setTheme } from "@/lib/theme";
 import { ErrorLine, IconButton, Input, Segmented, Select } from "@/ui";
+import AssistantModelRow from "./AssistantModelRow";
 import ModelRow from "./ModelRow";
 import { rowMatches, useSettingsForm } from "./form";
 import { rowById } from "@/lib/settingsModel";
@@ -146,8 +147,10 @@ export default function GeneralSection() {
   const { query, settings } = useSettingsForm();
   const show = (id: string) => rowMatches(rowById(id), query, t, settings);
   const browserRows = ["theme", "language"].filter(show);
-  const serverRows = ["hf_token", "retention"].filter(show);
-  const pageRows = ["benchmarking", "playground"].filter(show);
+  const serverRows = ["hf_token", "retention", "update_check", "self_update"].filter(show);
+  const pageRows = ["benchmarking", "playground", "assistant"].filter(show);
+
+  const askRows = settings?.assistant_enabled ? ["assistant_model", "assistant_approval", "assistant_memory"].filter(show) : [];
 
   return (
     <>
@@ -169,9 +172,11 @@ export default function GeneralSection() {
         <SettingsSection first={browserRows.length === 0} title={t("settingsForm.controlPlane")}>
           {serverRows.includes("hf_token") && <HfTokenRow />}
           {serverRows.includes("retention") && <ModelRow id="retention" />}
+          {serverRows.includes("update_check") && <ModelRow id="update_check" />}
+          {serverRows.includes("self_update") && <ModelRow id="self_update" />}
         </SettingsSection>
       )}
-      {pageRows.length > 0 && (
+      {(pageRows.length > 0 || askRows.length > 0) && (
         <SettingsSection
           first={browserRows.length + serverRows.length === 0}
           title={t("settingsForm.cards.pages")}
@@ -180,6 +185,7 @@ export default function GeneralSection() {
           {pageRows.map((id) => (
             <ModelRow key={id} id={id} />
           ))}
+          {askRows.map((id) => (id === "assistant_model" ? <AssistantModelRow key={id} /> : <ModelRow key={id} id={id} />))}
         </SettingsSection>
       )}
     </>

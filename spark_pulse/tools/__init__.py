@@ -22,6 +22,7 @@ import os
 # switch must not see them); ``event_log``, which is a database table written
 # on the way to the broadcaster and read back by the run's own history — the
 # same code and the same table in both modes, only a different database file;
+# ``assistant_store``, the assistant's conversations and memory, likewise;
 # ``footprints``, the peak each run was seen holding, a table and a sampler
 # that reaches every node through the switch, for the same reason;
 # ``host_signals``, the pressure sampler, and ``usage_history``, the GPU and
@@ -37,6 +38,10 @@ import os
 # every node's agent through the switch, for the same reason;
 # ``setting_trials``, a table and a thread that reach everything through the
 # switch, so the same code in both modes;
+# ``release_check``, whether a newer release is out, which asks PyPI and no
+# node, and asks nobody in simulation; ``self_update``, the control plane
+# upgrading its own package, which is this process and no node, and installs
+# nothing in simulation;
 # ``scheduled_deploys``, which is a database table and reaches everything it
 # acts on *through* the switch, so it is the same code in both modes; and
 # ``reconciler``, which is a thread over the records and reaches every node
@@ -50,6 +55,7 @@ import os
 # block; ``backends``, which simulation does not mock either — it swaps at
 # the agent transport underneath, so the backend that runs is the real one.  Everything else must exist in both packages.
 from spark_pulse.tools import agent_update as agent_update
+from spark_pulse.tools import assistant_store as assistant_store
 from spark_pulse.tools import atomic_json as atomic_json
 from spark_pulse.tools import backends as backends
 from spark_pulse.tools import custom_files as custom_files
@@ -76,11 +82,13 @@ from spark_pulse.tools import recipe_fit as recipe_fit
 from spark_pulse.tools import recipe_schema as recipe_schema
 from spark_pulse.tools import recipe_sources as recipe_sources
 from spark_pulse.tools import redaction as redaction
+from spark_pulse.tools import release_check as release_check
 from spark_pulse.tools import repo_locks as repo_locks
 from spark_pulse.tools import run_state as run_state
 from spark_pulse.tools import usage_history as usage_history
 from spark_pulse.tools import runtime_errors as runtime_errors
 from spark_pulse.tools import scheduled_deploys as scheduled_deploys
+from spark_pulse.tools import self_update as self_update
 from spark_pulse.tools import setting_trials as setting_trials
 from spark_pulse.tools import snapshot_ticket as snapshot_ticket
 

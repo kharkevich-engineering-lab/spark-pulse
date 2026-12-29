@@ -1,6 +1,113 @@
 {
   "schema_version": 1,
   "tables": {
+    "assistant_conversations": {
+      "columns": {
+        "allowed": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "JSON"
+        },
+        "created_at": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "FLOAT"
+        },
+        "entries": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "JSON"
+        },
+        "held_until": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "FLOAT"
+        },
+        "id": {
+          "default": null,
+          "nullable": false,
+          "primary_key": true,
+          "type": "VARCHAR(64)"
+        },
+        "owner": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "VARCHAR(255)"
+        },
+        "title": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "VARCHAR(200)"
+        },
+        "updated_at": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "FLOAT"
+        },
+        "wire": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "JSON"
+        }
+      },
+      "constraints": [],
+      "indexes": [
+        {
+          "columns": [
+            "owner",
+            "updated_at"
+          ],
+          "name": "ix_assistant_conversations_owner_updated",
+          "unique": false
+        }
+      ]
+    },
+    "assistant_memories": {
+      "columns": {
+        "created_at": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "FLOAT"
+        },
+        "id": {
+          "default": null,
+          "nullable": false,
+          "primary_key": true,
+          "type": "VARCHAR(64)"
+        },
+        "owner": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "VARCHAR(255)"
+        },
+        "text": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "TEXT"
+        }
+      },
+      "constraints": [],
+      "indexes": [
+        {
+          "columns": [
+            "owner"
+          ],
+          "name": "ix_assistant_memories_owner",
+          "unique": false
+        }
+      ]
+    },
     "auth_pending": {
       "columns": {
         "expires_at": {

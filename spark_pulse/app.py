@@ -34,6 +34,7 @@ from spark_pulse.routers import (
     settings,
     mods,
     benchmarking,
+    assistant,
     playground,
     config as config_router,
     custom_recipes as custom_recipes_router,
@@ -45,6 +46,7 @@ from spark_pulse.routers import (
     fabric as fabric_router,
     engines as engines_router,
     preflight as preflight_router,
+    update as update_router,
     health as health_router,
 )
 from spark_pulse.auth import AuthMiddleware, CsrfMiddleware, router as auth_router
@@ -555,6 +557,10 @@ async def lifespan(app: FastAPI):
 
     configure_logging()
 
+    # Before anything opens the database: a new version that keeps failing to
+    # start is put back here, and the backup with it (#643).
+    tools.self_update.on_startup()
+
     refuse_simulation_on_a_shared_database()
 
     for tightened in harden_config_dir():
@@ -852,6 +858,7 @@ async def lifespan(app: FastAPI):
         f"Control plane role: {lease.role()} "
         f"({'HA, term ' + str(lease.term) if lease.ha else 'single process'})"
     )
+    tools.self_update.confirm_started()
 
     yield
 
@@ -901,6 +908,10 @@ async def lifespan(app: FastAPI):
         tools.discovery.stop_announcement()
     except Exception as e:  # pragma: no cover — shutdown is best effort
         print(f"Warning: could not withdraw the mDNS record: {e}")
+
+    # An upgrade ends the process with a failure status, so the unit starts
+    # the new version; a clean exit would stay down.
+    tools.self_update.leave_if_asked()
 
 
 def create_app() -> FastAPI:
@@ -975,6 +986,7 @@ def create_app() -> FastAPI:
     app.include_router(health_router.router)
     app.include_router(benchmarking.router)
     app.include_router(playground.router)
+    app.include_router(assistant.router)
     app.include_router(oci_router.router)
     app.include_router(discovery_router.router)
     app.include_router(nodes_router.router)
@@ -984,6 +996,7 @@ def create_app() -> FastAPI:
     app.include_router(preflight_router.router)
     app.include_router(scheduled_deploys_router.router)
     app.include_router(setting_trials_router.router)
+    app.include_router(update_router.router)
     app.include_router(auth_router)
     app.include_router(sse_router)
 

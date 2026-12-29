@@ -79,13 +79,46 @@
     "sectionLibrary": "Library",
     "sectionSystem": "System",
     "mods": "Mods",
-    "playground": "Playground"
+    "playground": "Playground",
+    "fold": "Fold the sidebar",
+    "unfold": "Unfold the sidebar"
   },
   "brand": {
     "product": "Spark Pulse",
     "company": "Kharkevich Engineering Lab",
     "github": "GitHub",
     "pypi": "PyPI"
+  },
+  "update": {
+    "available": "Spark Pulse {latest} is out",
+    "versions": "This control plane runs {current}. The newest release is {latest}.",
+    "notes": "Release notes",
+    "commands": "Upgrade commands",
+    "guide": "Upgrade guide",
+    "upgrade": "Upgrade to {latest}",
+    "upgradeAnyway": "Upgrade anyway",
+    "what": "The database and the settings are backed up, the release is checked against PyPI and installed, and the service restarts. Serving runs carry on. A version that does not start is put back with the backup.",
+    "busy": "A restart ends work that is under way: {downloads} download job(s), {benchmarks} benchmark(s), {runs} run(s) starting or stopping.",
+    "cannot": "It cannot be done from here:",
+    "byHand": "By hand, on the control node. Back up first. Agents and helpers follow by themselves.",
+    "failed": "The upgrade failed: {error}",
+    "step": {
+      "backingUp": "Backing up the database and the settings…",
+      "downloading": "Downloading the release and checking it…",
+      "installing": "Installing…",
+      "checking": "Checking the new build…",
+      "rollingBack": "The new build failed. Putting the old one back…",
+      "restarting": "Restarting. This page reloads when the new version answers."
+    }
+  },
+  "loras": {
+    "title": "LoRAs",
+    "about": "About LoRAs",
+    "how": "A request can use one of these. Put its path, a name and a scale in the request's lora field, and the trigger in the prompt.",
+    "path": "Path",
+    "trigger": "Trigger",
+    "scale": "Scale",
+    "noTrigger": "none"
   },
   "agentLayer": {
     "down": "The agent layer is down: {error}",
@@ -263,7 +296,6 @@
     "killHeld": "{mb} MB of GPU memory",
     "killUntracked": "Nothing on this page started it, so it belongs to something else on this node.",
     "killTracked": "It belongs to a run this page is tracking, which will stop.",
-    "ram": "RAM",
     "controlPlane": "Control plane",
     "unreachable": "Could not be asked",
     "couldNotRead": "Could not read: {what}",
@@ -631,6 +663,7 @@
     "runtime": "{name} {version}",
     "rootless": "rootless",
     "agentStale": "update available",
+    "agentUpdating": "updating",
     "updateAction": "Update",
     "doctor": {
       "running": "Asking the node…",
@@ -1866,6 +1899,8 @@
     "memoryRunningOut": "Memory is running out",
     "memoryUnknown": "Memory not reported",
     "agentOutdated": "Agent outdated",
+    "agentUpdating": "Updating agent",
+    "helperUpdating": "Updating helper",
     "gpu": "GPU",
     "cpu": "CPU",
     "temp": "Temp",
@@ -1961,7 +1996,6 @@
     "thermalCritical": "Very hot",
     "gpuPower": "GPU power",
     "killFor": "Kill {name} (PID {pid})",
-    "hostAndDisk": "Host memory and disk",
     "diskFree": "{free} free · {percent}% used",
     "howToFix": "How to fix",
     "agent": "Agent",
@@ -1973,7 +2007,7 @@
     "backToNodes": "Back to nodes",
     "notFound": "No node with id {id}.",
     "noProcesses": "Nothing is holding the GPU.",
-    "noStorage": "This node reports no memory or disks.",
+    "noStorage": "This node reports no disks.",
     "usedOf": "used of {total}",
     "power": "Power",
     "findings": "Findings",
@@ -2022,7 +2056,17 @@
     "historyEmpty": "Nothing was read in this window.",
     "gpuMemory": "GPU memory",
     "historyAbout": "About the history",
-    "historyCaption": "Read from the node every ten seconds and held in the control plane's memory only. Restarting Spark Pulse empties it."
+    "historyCaption": "Read from the node every ten seconds and held in the control plane's memory only. Restarting Spark Pulse empties it.",
+    "tabs": {
+      "label": "Parts of this node",
+      "overview": "Overview",
+      "health": "Health",
+      "storage": "Storage",
+      "hardware": "Hardware",
+      "events": "Events"
+    },
+    "memoryShapeAbout": "About contiguous memory",
+    "disks": "Disks"
   },
   "memorySettings": {
     "enableAll": "Enable all",
@@ -2346,7 +2390,10 @@
     "controlPlane": "the control plane's health",
     "nodesHeld": "Deploy is off until they load.",
     "retry": "Retry",
-    "recipe": "the recipe"
+    "recipe": "the recipe",
+    "assistant": "the assistant",
+    "assistantMemory": "the assistant's memory",
+    "assistantConversations": "the conversations"
   },
   "helperUpdate": {
     "pending": "A helper update is waiting.",
@@ -2381,6 +2428,14 @@
       "playground": {
         "name": "Playground",
         "help": "The Playground page and its API, for trying a run from the app."
+      },
+      "assistant": {
+        "name": "Assistant",
+        "help": "A running model that answers about this installation and works it for you."
+      },
+      "assistant_model": {
+        "name": "Assistant's model",
+        "help": "The running model that answers. Automatic uses the only one that can, or asks you which."
       },
       "port_range": {
         "name": "Port range",
@@ -2446,6 +2501,14 @@
         "name": "Update agents automatically",
         "help": "Keeps each node's agent on the version this control plane ships, over its own connection."
       },
+      "update_check": {
+        "name": "Check for new releases",
+        "help": "Asks PyPI whether a newer Spark Pulse is out and marks the version in the corner when one is. Asked only while the console is open, at most every six hours. Turn it off on a closed network."
+      },
+      "self_update": {
+        "name": "Upgrade from the console",
+        "help": "Lets the release dialog and spark-pulse upgrade install a new release from PyPI and restart this control plane, with a backup and a way back. Off, both refuse and the upgrade is done by hand."
+      },
       "sweep": {
         "name": "Health check interval",
         "help": "How often each node's light checks are read. 0 turns it off; otherwise a minute to a day. It repairs nothing."
@@ -2501,6 +2564,14 @@
       "environment": {
         "name": "Fixed by the environment",
         "help": "Variables set for this process. A setting they fix cannot be changed here."
+      },
+      "assistant_approval": {
+        "name": "Ask before a change",
+        "help": "Risky changes stop, delete, start, download or set something. A check or a memory tidy runs without asking."
+      },
+      "assistant_memory": {
+        "name": "Assistant's memory",
+        "help": "Keeps what you tell it to remember for later conversations. See and delete it in the assistant."
       }
     },
     "options": {
@@ -2513,6 +2584,10 @@
         "allow": "Allow",
         "warn": "Warn",
         "deny": "Refuse"
+      },
+      "assistant_approval": {
+        "risky": "Risky changes",
+        "every": "Every change"
       }
     },
     "units": {
@@ -2586,7 +2661,7 @@
       "starting": "Starting",
       "memory": "Memory",
       "containers": "Containers",
-      "pages": "Optional pages",
+      "pages": "Optional features",
       "perMachine": "Set on each machine"
     },
     "cardHints": {
@@ -2594,7 +2669,7 @@
       "memory": "What happens to memory before a run starts.",
       "containers": "Limits for every container a run starts."
     },
-    "pagesHint": "Off removes the page from the menu.",
+    "pagesHint": "Off removes it from the app.",
     "reachHint": "Shown here, changed elsewhere: in {path} or the environment, then restart.",
     "machines": {
       "linux": "Linux",
@@ -2606,6 +2681,73 @@
       "gpuMemory": "GPU memory limit"
     },
     "reset": "Reset"
+  },
+  "assistant": {
+    "title": "Assistant",
+    "ask": "Ask",
+    "open": "Ask the assistant",
+    "close": "Close the assistant",
+    "fresh": "New conversation",
+    "wider": "Wider",
+    "narrower": "Narrower",
+    "conversation": "Conversation with the assistant",
+    "message": "Message to the assistant",
+    "placeholder": "Ask, or say what to do",
+    "placeholderApproval": "Approve above, or say something else",
+    "model": "Model that answers",
+    "hello": "I can read this installation and work it for you. I ask before a change that matters.",
+    "thinking": "Thinking",
+    "working": "Working",
+    "stepFailed": "Failed",
+    "finding": "Looked for a tool: {query}",
+    "run": "Run",
+    "node": "Node",
+    "approve": "Approve",
+    "decline": "Don't",
+    "approved": "Approved. {what}",
+    "declined": "Not done. {what}",
+    "ownRun": "This run is the one answering you. Stopping it ends this conversation.",
+    "rounds": "It stopped after many steps without an answer.",
+    "choose": "Several models can answer. Which one?",
+    "chooseDefault": "Set one for good in Settings → General.",
+    "noModel": "No model is running. To continue, run a chat model.",
+    "noTools": "To continue, run a chat model that can use tools. The ones running now cannot.",
+    "noToolsHelp": "The recipe must turn tool calling on. For vLLM: --enable-auto-tool-choice and --tool-call-parser.",
+    "suggest": {
+      "running": "What is running?",
+      "failed": "Why did the last run fail?",
+      "memory": "How much memory is free?",
+      "deploy": "Start a model that fits",
+      "runWhy": "Why did this run fail?",
+      "runStop": "Stop this run",
+      "nodeTidy": "Tidy the memory of this node"
+    },
+    "automatic": "Automatic",
+    "notRunning": "{model} (not running)",
+    "cannotUse": "{model} (cannot use tools)",
+    "kept": "History and memory",
+    "conversations": "Conversations",
+    "memory": "Memory",
+    "noConversations": "No conversations yet.",
+    "noMemory": "Nothing yet. Say “remember that…” in a conversation.",
+    "keptFor": "Kept for {days} days.",
+    "memoryUse": "Used in every conversation.",
+    "memoryOff": "Memory is off in Settings → General, so this is not used.",
+    "remove": "Delete: {what}",
+    "removeAll": "Delete all",
+    "removeAllAsk": "Delete all {count} conversations? This cannot be undone.",
+    "forget": "Forget: {what}",
+    "forgetAll": "Forget all",
+    "forgetAllAsk": "Forget all {count}? This cannot be undone.",
+    "remembering": "Remembered: {text}",
+    "forgetting": "Forgot something it was told",
+    "always": "Don't ask again for this in this conversation",
+    "answers": "{model} answers from here",
+    "again": "Try again",
+    "goOn": "Go on"
+  },
+  "chat": {
+    "toEnd": "Back to the latest"
   },
   "playground": {
     "title": "Playground",
@@ -2674,7 +2816,6 @@
       "stop": "Stop",
       "clear": "Clear",
       "attach": "Attach a picture",
-      "keys": "Enter sends. Shift+Enter starts a new line.",
       "firstToken": "first token {value}",
       "rate": "{value} tokens a second",
       "tokensIn": "{value} tokens in",

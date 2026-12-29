@@ -1037,6 +1037,40 @@ def start_service(use_user):
 
 @main.command()
 @click.option(
+    "--user", "use_user", is_flag=True, help="Restart the user-scoped systemd service"
+)
+@click.option("--yes", is_flag=True, help="Do not ask before upgrading")
+def upgrade(use_user, yes):
+    """Upgrade this control plane to the newest release, with a way back.
+
+    Backs up the database and the settings, installs the release from PyPI
+    after checking its sha256, checks the new build, and restarts the service.
+    A build that fails its check is replaced by the old one before any
+    restart; one that keeps failing to start is put back with the backup.
+    """
+    from spark_pulse.tools import self_update
+
+    scope = "user" if use_user else "system"
+    plan = self_update.plan(service=False)
+    if not plan["can_upgrade"]:
+        raise click.ClickException("; ".join(plan["reasons"]))
+    click.echo(f"spark-pulse {plan['from']} -> {plan['to']}")
+    click.echo("Download jobs and benchmarks do not survive the restart; runs do.")
+    if not yes:
+        click.confirm("Upgrade and restart the service?", abort=True)
+
+    def restart():
+        stop_server(scope=scope)
+        start_server(scope=scope)
+
+    state = self_update.run_now(restart)
+    if state.get("state") == "failed":
+        raise click.ClickException(state.get("error") or "the upgrade failed")
+    click.echo(f"Installed {plan['to']} and restarted. Backup: {state.get('backup')}")
+
+
+@main.command()
+@click.option(
     "--url",
     envvar="SPARK_PULSE_URL",
     default=None,

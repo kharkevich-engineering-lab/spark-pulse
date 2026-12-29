@@ -3,7 +3,7 @@ title: The ConnectX fabric
 description: Cable two to four DGX Sparks, let Spark Pulse plan and apply the addresses, and see what each port carries.
 ---
 
-A DGX Spark has two QSFP ports on its ConnectX-7 card. Runs that span nodes send their GPU traffic over them. Spark Pulse reads the ports from each node's agent on every heartbeat, so the **ConnectX fabric** section of Nodes, each node's **Fabric ports** and the deploy pre-flight all see the same thing, with no login.
+A DGX Spark has two QSFP ports on its ConnectX-7 card. Runs that span nodes send their GPU traffic over them. Spark Pulse reads the ports from each node's agent on every heartbeat, so the **ConnectX fabric** section of Nodes, each node's **Fabric ports** (its **Hardware** tab) and the deploy pre-flight all see the same thing, with no login.
 
 ## The shapes
 

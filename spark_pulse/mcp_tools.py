@@ -268,6 +268,26 @@ TOOLS: list[Tool] = [
         read_only=True,
     ),
     Tool(
+        "get_update",
+        "Check for a newer release",
+        "The running version of the control plane and the newest release on "
+        "PyPI. `update_available` is null when that is not known: the check "
+        "is off, PyPI could not be asked, or this is a dev build",
+        "GET",
+        "/update",
+        read_only=True,
+    ),
+    Tool(
+        "get_upgrade",
+        "Read the upgrade plan",
+        "Whether the control plane can upgrade itself and to what, the reasons "
+        "when it cannot, the work a restart would end, and the last attempt "
+        "with its step and result",
+        "GET",
+        "/update/upgrade",
+        read_only=True,
+    ),
+    Tool(
         "update_settings",
         "Change settings",
         "Change editable settings. `changes` is a partial settings object with "
@@ -2128,13 +2148,38 @@ TOOLS: list[Tool] = [
 
 TOOLS_BY_NAME: dict[str, Tool] = {tool.name: tool for tool in TOOLS}
 
+_OWN_ASSISTANT = (
+    "a person's conversations with the app's own assistant and what it keeps in "
+    "mind for them; an MCP client keeps its own"
+)
+
 #: REST routes with no tool, and why. The coverage test fails on a route that
 #: is in neither place.
 EXCLUDED_ROUTES: dict[str, str] = {
+    "POST /api/update/upgrade": (
+        "installing a release and restarting the control plane is the "
+        "operator's decision, made in the console or with `spark-pulse "
+        "upgrade`; a tool call would end the session that made it"
+    ),
     "POST /api/deployments/placement": (
         "the picker's line for where a run with no node would go; "
         "plan_deployment carries the same `placement` to a tool"
     ),
+    "GET /api/assistant": (
+        "which running model answers in the app's own assistant; an MCP client "
+        "brings its own model"
+    ),
+    "POST /api/assistant/turn": (
+        "the app's assistant calls these same tools; a tool for it would be a "
+        "model asking a model"
+    ),
+    "GET /api/assistant/conversations": _OWN_ASSISTANT,
+    "DELETE /api/assistant/conversations": _OWN_ASSISTANT,
+    "GET /api/assistant/conversations/{conversation_id}": _OWN_ASSISTANT,
+    "DELETE /api/assistant/conversations/{conversation_id}": _OWN_ASSISTANT,
+    "GET /api/assistant/memory": _OWN_ASSISTANT,
+    "DELETE /api/assistant/memory": _OWN_ASSISTANT,
+    "DELETE /api/assistant/memory/{memory_id}": _OWN_ASSISTANT,
     "GET /api/playground/runs": (
         "the picker's list of ready runs for the page; list_deployments says "
         "the same to a tool, with every run"

@@ -3,7 +3,7 @@ title: Models
 description: Download models, see which node holds a verified copy, copy them to other nodes, delete them and clear engine caches.
 ---
 
-**Models**, under Library, is where the model files are. It lists every model on your nodes, downloads new ones, copies them between nodes and deletes them. Under the list are the caches engines fill. **Sources**, a tab on the same page, says where models come from.
+**Models**, under Library, is where the model files are. It lists every model on your nodes, downloads new ones, copies them between nodes and deletes them. The page has two more tabs: **Caches** has the caches engines fill, and **Sources** says where models come from.
 
 ## The catalogue
 
@@ -70,9 +70,15 @@ It is **off by default**. **Delete files a run no longer reads**, under **Source
 
 ## Caches
 
-Under the catalogue is a section for each node with the directories an engine fills while it serves: the Hugging Face hub cache, vLLM's, FlashInfer's and Triton's, each with its path, size and file count. Each node is asked through its own agent, the control node included. A node that cannot be asked keeps its heading and says why.
+The **Caches** tab lists, for each node, the directories an engine fills while it serves: the Hugging Face hub cache, vLLM's, FlashInfer's and Triton's, each with its path, size and file count. Each node is asked through its own agent, the control node included. A node that cannot be asked keeps its heading and says why.
 
-**Clean** on a cache empties it on that node and leaves the directory. **Clean all on this node** empties every cache on that node except the models. Deleting downloaded weights is a different request and belongs to the catalogue above.
+**Clean** on a cache empties it on that node and leaves the directory. **Clean all on this node** empties every cache on that node except the models. Deleting downloaded weights is a different request and belongs to the **Catalogue** tab.
+
+![The Caches tab of Models](../assets/screenshots/library-caches.png)
+
+The **Storage** tab of a node's page has the same for that node alone, beside its disks.
+
+![The Storage tab of a node](../assets/screenshots/node-storage.png)
 
 ## Sources
 

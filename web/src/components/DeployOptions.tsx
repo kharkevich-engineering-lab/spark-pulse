@@ -1407,6 +1407,14 @@ export default function DeployOptions({
                       <dd className="font-mono break-all">{plan.mods.join(", ")}</dd>
                     </>
                   )}
+                  {plan.loras?.length > 0 && (
+                    <>
+                      <dt className="text-muted">{t("loras.title")}</dt>
+                      <dd className="font-mono break-words" data-testid="deploy-plan-loras">
+                        {plan.loras.map((lora) => lora.name).join(", ")}
+                      </dd>
+                    </>
+                  )}
                 </dl>
                 {plan.compact_before_launch && (
                   <p className="mt-2 text-[12.5px] text-muted" data-testid="deploy-plan-compaction">

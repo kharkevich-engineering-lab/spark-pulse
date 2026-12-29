@@ -56,6 +56,8 @@ curl -s -X DELETE "$B/api/deployments/$ID?remove=true" | jq -c '{intent, sync}'
 
 **Playground.** `/api/playground/{run_id}/...` talks to a running model through the control plane: `check` is one small request for the run's kind and a verdict, `chat` streams, and `embeddings`, `decision`, `image`, `speech` and `transcription` serve the other kinds. The routes answer `409` while `playground_enabled` is off, only for a run that is ready and of the kind the route is for, and `429` past eight requests in flight. Nothing sent or received is stored. See [Playground](../guide/playground.md).
 
+**Assistant.** `POST /api/assistant/turn` takes `{run_id, conversation_id?, page?}` with `text`, or with `decision` (`{id, approve, always}`) to answer what was asked, or with neither to go on after a break. It streams server-sent events: `conversation` with the id, then `text`, `step`, `result`, `approval`, `error` and `done`. The conversation is kept on the server, so a turn never carries it. One turn runs in a conversation at a time. Every route answers `409` while `assistant_enabled` is off. See [The assistant](../guide/assistant.md).
+
 **Benchmarks.** `POST /api/benchmarks` answers `409` while `benchmarking_enabled` is off, or while another benchmark measures the same run. Every read carries a `view` derived from the record: its kind, its state (`measuring`, `failed`, `nothing`, `measured`), the headline at a stated condition, the figures with their unit and which way is better, and the change against the previous benchmark of the same setup. `GET /api/benchmarks/{id}` adds the settings, the series for charts and every test. `POST /api/benchmarks/compare` takes `run_ids` and an optional `base_id`. See [Benchmarks](../guide/benchmarks.md).
 
 **Models.** `POST /api/models/download` takes `{model, source?, revision?, allow_patterns?, node?}`; the same request again returns the running job, a different one is `409` naming it. `POST /api/models/{id}/sync` copies to nodes, verified before it is published. `DELETE /api/models/{id}?nodes=&revision=` removes here and on the nodes named, each answering for itself.
@@ -316,6 +318,14 @@ Generated from the app's OpenAPI schema by `scripts/generate-reference.py`. The 
 | `GET` | `/api/settings/secrets` | Return masked secret values — never exposes the raw token. | `get_secrets` |
 | `PUT` | `/api/settings/secrets` | Persist one or more secrets to the local secrets file (chmod 600). | `set_secret` |
 | `DELETE` | `/api/settings/secrets/{key}` | Remove one secret. | `delete_secret` |
+
+### Upgrades
+
+| Method | Path | What it does | MCP tool |
+|---|---|---|---|
+| `GET` | `/api/update` | The running version and the newest release on PyPI. | `get_update` |
+| `GET` | `/api/update/upgrade` | Whether the control plane can upgrade itself, and its last attempt. | `get_upgrade` |
+| `POST` | `/api/update/upgrade` | Back up, install the newest release, and restart on it. |  |
 
 ### Features
 

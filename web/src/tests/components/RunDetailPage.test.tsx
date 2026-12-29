@@ -193,6 +193,36 @@ describe("RunDetailPage overview and logs", () => {
     expect(within(panel).getByText("No logs yet…")).toBeInTheDocument();
   });
 
+  it("has no list of LoRAs for a run without any", async () => {
+    show();
+    await expand("native job");
+    expect(screen.queryByTestId("run-loras")).not.toBeInTheDocument();
+  });
+
+  it("shows each LoRA of the run with the path and the trigger a request needs", async () => {
+    vi.mocked(fetchDeployments).mockResolvedValue([
+      {
+        ...NATIVE,
+        loras: [
+          {
+            name: "retroanime",
+            repo: "krea/Krea-2-LoRA-retroanime",
+            file: "retroanime.safetensors",
+            trigger: "Purple retro anime style",
+            scale: 1,
+            path: "/loras/retroanime",
+          },
+        ],
+      },
+    ]);
+    show();
+    await expand("native job");
+
+    const list = within(await screen.findByTestId("run-loras"));
+    expect(list.getByText("/loras/retroanime")).toBeInTheDocument();
+    expect(list.getByText("Purple retro anime style")).toBeInTheDocument();
+  });
+
   it("names the recipe, image and container a run is actually using", async () => {
     show();
     await expand("native job");

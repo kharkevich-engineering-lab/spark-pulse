@@ -79,7 +79,7 @@ describe("App routing", () => {
       auth_enabled: false,
       mcp_enabled: true,
       benchmarking_enabled: false,
-      playground_enabled: false,
+      playground_enabled: false, assistant_enabled: false,
       simulation_mode: true,
     };
   });
@@ -142,7 +142,7 @@ describe("App routing", () => {
   });
 
   it("routes /playground once the backend enables it", async () => {
-    config = { ...config!, playground_enabled: true };
+    config = { ...config!, playground_enabled: true, assistant_enabled: false };
     renderAt("/playground");
     expect(await screen.findByText("playground page")).toBeInTheDocument();
   });

@@ -339,6 +339,11 @@ class DeployPlan:
     #: deleted from the run's nodes and the control node after the run has
     #: become ready (:mod:`narrowing`). Empty keeps everything.
     keep_after_start: list[str] = field(default_factory=list)
+    #: The recipe's ``loras``: ``{name, repo, file, trigger, scale, path}``
+    #: each. Their files come with :attr:`downloads`; every rank's container
+    #: gets ``path`` made ready before the engine starts
+    #: (:func:`lifecycle._prepare_loras`). Empty for a recipe that names none.
+    loras: list[dict[str, Any]] = field(default_factory=list)
     #: The model the readiness answer has to name, where the readiness path
     #: *is* the engine's model listing (vLLM's ``/v1/models``). A 200 there
     #: says only that *a* server holds the port; this is what makes it ours.
@@ -773,6 +778,8 @@ def _record_from_plan(plan_obj: DeployPlan, status: str) -> dict[str, Any]:
         "image_present": plan_obj.image_present,
         "node_count": plan_obj.node_count,
         "mods": plan_obj.mods,
+        # What a request can name, for the run page and for a client.
+        **({"loras": plan_obj.loras} if plan_obj.loras else {}),
         "readiness_url": plan_obj.readiness_url,
         "served_model": plan_obj.served_model,
         # What the run claims of each node's memory, so the next plan on the

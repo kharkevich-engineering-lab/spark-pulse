@@ -7,6 +7,10 @@ The order is the control plane, then the agents, then each node's helper. Agents
 
 Back up first ([Backups and restore](backups.md)). A database moved to a newer schema cannot be run by an older release: it refuses with `the database is at schema version N, but this spark-pulse only knows version M`. Rolling back means restoring the backup.
 
+## Knowing a release is out
+
+The console marks the version in its corner when a newer release is on PyPI. The mark opens both versions, the release notes and an **Upgrade** button where this control plane [can upgrade itself](#from-the-control-plane-itself); where it cannot, it gives the reasons and the commands below. PyPI is asked only while somebody has the console open, and the answer is kept for six hours (half an hour when the request failed). `GET /api/update` gives the same answer: `update_available` is `null` when it is not known, with the reason in `detail`. On a closed network turn `update_check` off (Settings → General, or `SPARK_PULSE_UPDATE_CHECK=0`): no request is made then.
+
 ## The control plane
 
 ```bash
@@ -30,6 +34,22 @@ It stops, and changes nothing, when:
 - **The unit was edited by hand**, or cannot be read. Pass both `--host` and `--port`.
 - **The environment file cannot be read.** Fix its permissions first.
 
+### From the control plane itself
+
+The **Upgrade** button in the release dialog, `spark-pulse upgrade` (add `--user` for a user unit) and `POST /api/update/upgrade` do the three commands above with a way back. The dialog names each step as it runs, waits while the service restarts, and reloads the page when the new version answers; it can be closed meanwhile. It is offered only where it can work, and `GET /api/update/upgrade` gives the reasons when it is not: an install made by pip from PyPI (one made with uv keeps to the commands above, which the dialog shows), a site-packages the service may write, a SQLite database, one control plane, and a systemd unit that restarts on failure (the one `spark-pulse install` writes). With several replicas keep to [the rolling upgrade](#ha-a-rolling-upgrade).
+
+What it does, in order, each step named in `~/.config/spark-pulse/upgrade.json` as it starts:
+
+1. Backs up the database and `settings.json` and `secrets.json` into `~/.config/spark-pulse/backups/pre-<version>-<time>/`.
+2. Downloads the wheel of the new release and of the running one, and refuses either unless its sha256 is the one PyPI publishes.
+3. Installs the new wheel. An install that fails is put back, as below.
+4. Checks it: a fresh Python imports the app and migrates a copy of the backed-up database. A build that fails is replaced by the old wheel at once, and nothing restarts.
+5. Ends the service with a failure status after its ordinary shutdown, so the unit starts the new version. Nothing needs sudo.
+
+A new version that fails to start three times is put back: the old wheel, the database and the two files from the backup. What was written between the backup and that moment is lost with it, which is seconds for a version that never came up. The old version then starts and the record says why.
+
+Serving runs carry on across the restart. Download jobs and benchmarks do not: the plan counts them under `busy`, the dialog says so and its button then reads **Upgrade anyway**, and a start over the API that finds any is refused unless it says `{"confirm_busy": true}`. `self_update` off (Settings, or `SPARK_PULSE_SELF_UPDATE=0`) refuses the upgrade from both places. The backups are not pruned.
+
 ## Agents
 
 Peers update themselves. With `agent_auto_update` on (the default; Settings → Nodes, or `SPARK_PULSE_AGENT_AUTO_UPDATE`) the control plane pushes the bundle it ships to every connected peer whose binary differs, over the agent's own stream. **Update** on a node (its tooltip reads *Update agent*), or `POST /api/nodes/{id}/update`, does it by hand (and runs the helper's update after it); turn the setting off to pin versions. A node is judged by its binary's SHA-256, not its version string, and the node list says **update available** until it matches. SSH is not involved. See [the agent's version](nodes.md#the-agents-version).
@@ -42,7 +62,7 @@ An agent too old to update itself over the stream answers that it predates the o
 
 ## The helper
 
-The helper updates itself from what its agent stages: on a peer the helper in the agent's bundle, on the control node the one in the package. It follows within about five minutes of the agent, while `agent_auto_update` is on. With it off, use **Reinstall** on the control node's page or `spark-pulse install-helper --apply` there. An update replaces the binary only: when a release changes the helper's unit files, reinstall it. Until release signing lands the update is unsigned and allowed by `allow_unsigned_updates` in `/etc/spark-pulse/helper.toml`; [Releases](../reference/releases.md#updating-the-helper) has the trade-off and how to turn it off. A node reports `helper_update` on `/api/nodes` as `current` (every unit runs the shipped build), `pending` or `unavailable: <reason>`. When a release changes the helper protocol the node reads `unavailable: needs a reinstall (protocol N→M)`: on the control node run `spark-pulse install-helper --apply --force`, and on a peer reinstall the agent with `force_helper` in the install request.
+The helper updates itself from what its agent stages: on a peer the helper in the agent's bundle, on the control node the one in the package. It follows as soon as the agent is back on the new build, while `agent_auto_update` is on: an upgrade moves the whole chain at once. For ten minutes after a control plane starts the sweep comes every fifteen seconds, so a peer's agent is pushed within seconds of dialling back in and its helper right after it; then every five minutes. While that happens the overview and the node list say **Updating agent** or **Updating helper** where they would say an agent is outdated; **Agent outdated** is left for one that needs you: auto-update is off, the node rolled back from the release, or the update did not reach it. With it off, use **Reinstall** on the control node's page or `spark-pulse install-helper --apply` there. An update replaces the binary only: when a release changes the helper's unit files, reinstall it. Until release signing lands the update is unsigned and allowed by `allow_unsigned_updates` in `/etc/spark-pulse/helper.toml`; [Releases](../reference/releases.md#updating-the-helper) has the trade-off and how to turn it off. A node reports `helper_update` on `/api/nodes` as `current` (every unit runs the shipped build), `pending` or `unavailable: <reason>`. When a release changes the helper protocol the node reads `unavailable: needs a reinstall (protocol N→M)`: on the control node run `spark-pulse install-helper --apply --force`, and on a peer reinstall the agent with `force_helper` in the install request.
 
 ## HA: a rolling upgrade
 

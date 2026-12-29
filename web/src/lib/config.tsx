@@ -11,6 +11,7 @@ export interface AppConfig {
   mcp_enabled: boolean;
   benchmarking_enabled: boolean;
   playground_enabled: boolean;
+  assistant_enabled: boolean;
   /** Whether llama-benchy is installed, and the command when it is not. */
   benchmarking_tool?: { available: boolean; reason: string; install: string };
   simulation_mode: boolean;
@@ -25,6 +26,7 @@ const DEFAULT_CONFIG: AppConfig = {
   mcp_enabled: true,
   benchmarking_enabled: false,
   playground_enabled: false,
+  assistant_enabled: false,
   simulation_mode: true,
 };
 

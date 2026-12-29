@@ -15,16 +15,30 @@ import json
 import math
 import re
 import struct
+import uuid
 import zlib
 from typing import AsyncIterator
 
 import httpx
+
+from spark_pulse.mock import assistant_model
 
 THINKING = "The person greets me. A short, friendly answer is enough."
 ANSWER = (
     "Hello! I am running on a simulated engine, so this answer is made up, "
     "but it streams the way a real one does: a few words at a time, with the "
     "thinking apart from the reply and the counts at the end."
+)
+#: Said when the message asks for Markdown, to see how each piece is drawn.
+MARKDOWN = (
+    "## Markdown\n\n"
+    "An answer can hold **bold**, *italic*, `code` and a "
+    "[link](https://github.com/kharkevich-engineering-lab/spark-pulse).\n\n"
+    "1. A numbered list\n2. With a second line\n   - and one inside it\n\n"
+    "| Kind | Drawn as |\n| --- | --- |\n| Table | A table |\n"
+    "| Code | A block with a copy button |\n\n"
+    '```python\ndef greet(name: str) -> str:\n    return f"Hello, {name}"\n```\n\n'
+    "> This answer is made up: it comes from a simulated engine."
 )
 
 
@@ -46,6 +60,42 @@ def _event(payload: dict) -> bytes:
     return b"data: " + json.dumps(payload).encode() + b"\n\n"
 
 
+async def _tool_parts(body: dict) -> AsyncIterator[bytes]:
+    """A turn of the assistant: the reply in pieces, a tool call's arguments in
+    two, the way a tool-calling engine streams them."""
+    reply = assistant_model.reply(body.get("messages") or [])
+    for word in re.findall(r"\S+\s*", reply.think):
+        await asyncio.sleep(0.02)
+        yield _event({"choices": [{"delta": {"reasoning_content": word}}]})
+    for piece in re.findall(r"\s*\S+\s*", reply.text):
+        await asyncio.sleep(0.02)
+        yield _event({"choices": [{"delta": {"content": piece}}]})
+    for index, (name, args) in enumerate(reply.calls):
+        await asyncio.sleep(0.15)
+        text = json.dumps(args)
+        half = len(text) // 2
+        first = {
+            "index": index,
+            "id": f"call_{uuid.uuid4().hex[:12]}",
+            "type": "function",
+            "function": {"name": name, "arguments": text[:half]},
+        }
+        rest = {"index": index, "function": {"arguments": text[half:]}}
+        yield _event({"choices": [{"delta": {"tool_calls": [first]}}]})
+        yield _event({"choices": [{"delta": {"tool_calls": [rest]}}]})
+    finish = "tool_calls" if reply.calls else "stop"
+    yield _event({"choices": [{"delta": {}, "finish_reason": finish}]})
+    prompt = sum(len(str(m.get("content"))) for m in body.get("messages") or []) // 4
+    words = len(reply.text.split()) + len(reply.think.split())
+    yield _event(
+        {
+            "choices": [],
+            "usage": {"prompt_tokens": max(prompt, 1), "completion_tokens": words},
+        }
+    )
+    yield b"data: [DONE]\n\n"
+
+
 async def _chat_parts(body: dict) -> AsyncIterator[bytes]:
     last = ""
     for message in reversed(body.get("messages") or []):
@@ -61,6 +111,8 @@ async def _chat_parts(body: dict) -> AsyncIterator[bytes]:
         "enable_thinking"
     ) is not False
     reply = ANSWER if not last else f"You said: {last[:200]}. {ANSWER}"
+    if "markdown" in last.lower():
+        reply = MARKDOWN
     words = reply.split(" ")[: max(1, int(body.get("max_tokens") or 1024))]
     if thinking:
         for word in THINKING.split(" "):
@@ -159,7 +211,9 @@ async def _handle(request: httpx.Request) -> httpx.Response:
         return httpx.Response(
             200,
             headers={"content-type": "text/event-stream"},
-            stream=_Stream(_chat_parts(body)),
+            stream=_Stream(
+                _tool_parts(body) if body.get("tools") else _chat_parts(body)
+            ),
         )
     if path.endswith("/embeddings"):
         body = json.loads(request.content or b"{}")
