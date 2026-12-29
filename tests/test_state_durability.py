@@ -90,13 +90,18 @@ def crashing_replace():
 
 class TestWriteJsonAtomic:
     def test_write_leaves_no_temp_file_behind(self, tmp_path):
-        target = tmp_path / "state.json"
+        # A directory of its own: `tmp_path` is also where the autouse fixture
+        # keeps the test's SQLite file, which appears the moment anything
+        # touches the database, a leftover thread of another test included.
+        home = tmp_path / "state"
+        home.mkdir()
+        target = home / "state.json"
         write_json_atomic(target, SAMPLE)
         write_json_atomic(target, SAMPLE + [{"id": "dep-2"}])
 
         assert json.loads(target.read_text()) == SAMPLE + [{"id": "dep-2"}]
-        assert _temp_leftovers(tmp_path) == []
-        assert list(tmp_path.iterdir()) == [target]
+        assert _temp_leftovers(home) == []
+        assert list(home.iterdir()) == [target]
 
     def test_durability_sequence_is_fsync_replace_fsync_dir(
         self, tmp_path, monkeypatch
