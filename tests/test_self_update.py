@@ -575,6 +575,49 @@ def test_an_attempt_whose_process_is_gone_is_settled_and_can_be_made_again(
     assert state["error"] == "spark-pulse stopped while it was installing"
 
 
+def test_a_stop_after_the_install_went_through_is_the_new_versions_first_start(
+    monkeypatch,
+):
+    """Killed between the install and the restart: the record says installing,
+    and what starts is the new version. That is an upgrade, with its way back,
+    not a failure."""
+    self_update._begin("2.16.2", "2.17.0")
+    self_update._write_state(state="checking", backup="/b", old_wheel="/b/old.whl")
+    monkeypatch.setattr(self_update, "get_version", lambda: "2.17.0")
+    self_update.on_startup()
+    state = self_update.read_state()
+    assert (state["state"], state["starts"]) == ("restarting", 1)
+    self_update.confirm_started()
+    assert self_update.read_state()["state"] == "done"
+
+    # Stopped before the old wheel was there to go back to: nothing was
+    # installed by this attempt, whatever version runs.
+    self_update._begin("2.16.2", "2.17.0")
+    self_update._write_state(state="downloading")
+    self_update.on_startup()
+    assert self_update.read_state()["state"] == "failed"
+
+
+def test_the_record_is_refreshed_between_the_two_downloads(real, monkeypatch):
+    """Each download is one pip call of its own length, and the record's age is
+    what tells a step that is running from one that died."""
+    written = []
+    write = self_update._write_state
+
+    def spy(**fields):
+        written.append(
+            (fields.get("state"), len([c for c in real if c[0] == "download"]))
+        )
+        return write(**fields)
+
+    monkeypatch.setattr(self_update, "_write_state", spy)
+    self_update._run("2.16.2", "2.17.0", lambda: None)
+    assert [w for w in written if w[0] == "downloading"] == [
+        ("downloading", 0),
+        ("downloading", 1),
+    ]
+
+
 def test_an_attempt_of_the_command_line_is_left_alone_while_it_runs(monkeypatch):
     self_update._begin("2.16.2", "2.17.0")
     self_update._write_state(state="installing", pid=4242)

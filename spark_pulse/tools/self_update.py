@@ -482,6 +482,9 @@ def _run(frm: str, to: str, restart: Callable[[], None]) -> None:
         backup = _backup(to)
         _write_state(state="downloading", backup=str(backup))
         old = _download(frm, backup / "wheels")
+        # Said again between the two: each download is one pip call, and the
+        # record's age is what tells a step that runs from one that died.
+        _write_state(state="downloading")
         new = _download(to, backup / "wheels")
         _write_state(state="installing", old_wheel=str(old))
         try:
@@ -592,12 +595,18 @@ def on_startup() -> None:
         return
     if state.get("state") in ACTIVE_STATES and not _under_way(state):
         # Killed in the middle: the record would say "installing" for good.
-        _write_state(
-            state="failed",
-            error=f"spark-pulse stopped while it was {state['state'].replace('_', ' ')}",
-            finished_at=_now(),
-        )
-        return
+        if get_version() == state.get("to") and state.get("old_wheel"):
+            # The install had gone through before the stop, so this is the new
+            # version's first start whatever the record says: counted and
+            # settled like any other, with the way back it was given.
+            state = _write_state(state="restarting", starts=0)
+        else:
+            _write_state(
+                state="failed",
+                error=f"spark-pulse stopped while it was {state['state'].replace('_', ' ')}",
+                finished_at=_now(),
+            )
+            return
     if state.get("state") != "restarting":
         return
     if get_version() != state.get("to"):
