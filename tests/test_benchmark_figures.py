@@ -481,6 +481,13 @@ class TestDetail:
         assert len(view["tests"]) == 4
         assert view["engine"] == "vllm" and view["nodes"] == 1
 
+    def test_one_that_finished_between_the_two_reads_is_shown_whole(self):
+        done = _record("a", GRID)
+        running = {**done, "status": "running", "completed_at": None, "results": None}
+
+        assert figures.detail(running, [done]) == figures.detail(done, [done])
+        assert len(figures.detail(running, [done])["view"]["tests"]) == 4
+
     def test_one_that_measured_nothing_has_no_curves(self):
         record = _record("a", {"tests": [_test(tps=None)]})
 
