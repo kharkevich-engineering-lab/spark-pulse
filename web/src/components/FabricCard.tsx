@@ -16,19 +16,7 @@ import { useI18n } from "@/lib/i18n";
 import { fabricLinks, formatGbps, liveTraffic } from "@/lib/fabricLinks";
 import { useUsageHistory } from "@/hooks/useUsageHistory";
 import { FabricLinks } from "@/components/FabricLinks";
-import {
-  Button,
-  ErrorLine,
-  Field,
-  IconButton,
-  Input,
-  Modal,
-  NodeState,
-  Spinner,
-  type NodeCondition,
-  InfoTip,
-  Section,
-} from "@/ui";
+import { Button, ErrorLine, IconButton, Modal, NodeState, Spinner, type NodeCondition, InfoTip, Section, Tip } from "@/ui";
 import type {
   FabricApplyReport,
   FabricNode,
@@ -59,7 +47,6 @@ interface ApplyDialogProps {
 
 function ApplyDialog({ plan, onClose, onApplied }: ApplyDialogProps) {
   const { t } = useI18n();
-  const [sudoPassword, setSudoPassword] = useState("");
   const [override, setOverride] = useState(false);
   const [running, setRunning] = useState(false);
   const [reports, setReports] = useState<FabricApplyReport[] | null>(null);
@@ -73,10 +60,7 @@ function ApplyDialog({ plan, onClose, onApplied }: ApplyDialogProps) {
     setRunning(true);
     setError(null);
     try {
-      const result = await applyFabric({
-        override,
-        ...(sudoPassword ? { sudo_password: sudoPassword } : {}),
-      });
+      const result = await applyFabric({ override });
       setReports(result.reports);
       onApplied();
     } catch (e) {
@@ -95,15 +79,15 @@ function ApplyDialog({ plan, onClose, onApplied }: ApplyDialogProps) {
       icon={<Cable size={20} className="text-blue2" />}
       actions={
         reports ? (
-          <Button variant="primary" size="sm" onClick={onClose}>
+          <Button tip={null} variant="primary" size="sm" onClick={onClose}>
             {t("fabric.close")}
           </Button>
         ) : (
           <>
-            <Button size="sm" onClick={onClose} disabled={running}>
+            <Button tip={null} size="sm" onClick={onClose} disabled={running}>
               {t("fabric.cancel")}
             </Button>
-            <Button
+            <Button tip={t("tips.fabricCard.applyFabricPlan")}
               size="sm"
               variant="primary"
               icon={Cable}
@@ -200,29 +184,16 @@ function ApplyDialog({ plan, onClose, onApplied }: ApplyDialogProps) {
 
             {configured.length > 0 && (
               <label className="flex items-center gap-2 text-[14px]">
-                <input
+                <Tip text={t("tips.fabricCard.readdressConfigured")}><input
                   type="checkbox"
                   className="accent-[var(--blue)]"
                   checked={override}
                   onChange={(e) => setOverride(e.target.checked)}
                   disabled={running}
-                />
+                /></Tip>
                 {t("fabric.override")}
               </label>
             )}
-
-            <Field label={t("fabric.sudoPassword")} hint={t("fabric.sudoNote")}>
-              {(control) => (
-                <Input
-                  {...control}
-                  type="password"
-                  autoComplete="off"
-                  value={sudoPassword}
-                  onChange={(e) => setSudoPassword(e.target.value)}
-                  disabled={running}
-                />
-              )}
-            </Field>
 
             {running && (
               <p className="flex items-center gap-2 text-[13px] text-muted" role="status">
@@ -364,7 +335,7 @@ export default function FabricCard() {
       actions={
         <>
           <IconButton size="sm" icon={RefreshCw} label={t("fabric.refresh")} loading={loading} onClick={() => void load()} />
-          <Button
+          <Button tip={t("tips.fabricCard.openFabricPlan")}
             size="sm"
             icon={Cable}
             onClick={() => setConfiguring(true)}

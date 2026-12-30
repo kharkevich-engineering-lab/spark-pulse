@@ -170,6 +170,8 @@ else
   # Benchmarking is forced on because it is a tab of Runs now rather than a
   # page behind a nav entry: with the flag at its default the tab is absent,
   # and `benchmarks.spec.ts` would skip itself rather than check anything.
+  # Playwright reuses its connections, and a test may wait longer between two
+  # requests than uvicorn's five seconds: the next one is then reset.
   env -u XDG_CONFIG_HOME -u XDG_CACHE_HOME -u XDG_DATA_HOME -u XDG_STATE_HOME \
     -u HF_HOME -u HF_HUB_CACHE -u HUGGINGFACE_HUB_CACHE -u HF_TOKEN \
     HOME=$e2e_home SIMULATION_MODE=1 SPARK_PULSE_AUTH_ENABLED=false \
@@ -178,7 +180,7 @@ else
     SPARK_PULSE_DATABASE_URL=sqlite:///$e2e_home/spark-pulse.db \
     SPARK_PULSE_SIM_PROFILE=$sim_profile SPARK_PULSE_SIM_FLEET=$sim_fleet \
     SPARK_PULSE_SIM_TIME_SCALE=0.05 \
-    $python -m uvicorn spark_pulse.app:app --host 127.0.0.1 --port $port --workers 1 \
+    $python -m uvicorn spark_pulse.app:app --host 127.0.0.1 --port $port --workers 1 --timeout-keep-alive 120 \
     >/tmp/spark-pulse-e2e-backend.log 2>&1 &
   set backend_pid $last_pid
   set started_backend true

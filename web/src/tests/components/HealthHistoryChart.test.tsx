@@ -4,12 +4,14 @@ import {
   HealthHistoryChart,
   Sparkline,
   axisTop,
+  formatSpan,
   medianInterval,
   nearestSample,
   sparklineArea,
   sparklineBreaks,
   sparklineGapBands,
   sparklinePath,
+  sparklineRange,
   type HealthSample,
 } from "@/components/HealthHistoryChart";
 
@@ -379,5 +381,29 @@ describe("the chart shows a gap rather than hiding it", () => {
     plot.getBoundingClientRect = () => ({ left: 0, width: 300 }) as DOMRect;
     fireEvent.pointerMove(plot, { clientX: 0 });
     expect(screen.getByTestId("sparkline-value")).toHaveTextContent(/^10% · /);
+  });
+});
+
+describe("points that stand for several readings", () => {
+  const HOUR = 3_600_000;
+  const day = [20, 30, 25, 20].map((value, i) => ({ t: 1_700_000_000_000 + i * 8 * HOUR, value, low: value - 10, high: i === 1 ? 95 : value + 5 }));
+
+  it("shades from the low to the peak, and says both", () => {
+    render(<Sparkline series={{ label: "GPU", unit: "%", max: 100, samples: day }} />);
+    expect(screen.getByTestId("sparkline-range")).toBeInTheDocument();
+    expect(screen.getByText("low 10% · peak 95%")).toBeInTheDocument();
+    expect(screen.getByTestId("sparkline-value")).toHaveTextContent("avg 23.8%");
+  });
+
+  it("is a wash to zero for single readings, and is cut where the line is", () => {
+    expect(sparklineRange(samples([1, 2, 3]))).toBe("");
+    const cut = sparklineRange(day, [day[2].t], 100);
+    expect(cut.match(/Z/g)).toHaveLength(2);
+  });
+
+  it("names a span in days once it is one", () => {
+    const t = (key: string, params?: Record<string, unknown>) => `${key}:${params?.count}`;
+    expect(formatSpan(24 * HOUR, t as never)).toBe("24 h");
+    expect(formatSpan(7 * 24 * HOUR, t as never)).toBe("health.days:7");
   });
 });

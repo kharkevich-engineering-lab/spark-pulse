@@ -89,7 +89,7 @@ export default function NodeSweep({
         </p>
       ))}
       {listed.length > 0 && (
-        <Button size="sm" onClick={onOpenDoctor}>
+        <Button tip={t("tips.nodeSweep.openDoctor")} size="sm" onClick={onOpenDoctor}>
           {t("nodesPage.sweepOpenDoctor")}
         </Button>
       )}

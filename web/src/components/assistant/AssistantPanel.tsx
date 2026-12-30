@@ -19,7 +19,7 @@ import AnswerText from "@/components/chat/AnswerText";
 import Composer from "@/components/chat/Composer";
 import ToEnd from "@/components/chat/ToEnd";
 import ReadError from "@/components/ReadError";
-import { Button, ErrorLine, IconButton, Select, Spinner } from "@/ui";
+import { Button, ErrorLine, IconButton, Select, Spinner, Tip } from "@/ui";
 import AssistantKept from "./AssistantKept";
 import { Approval, Step } from "./AssistantParts";
 
@@ -140,13 +140,13 @@ export default function AssistantPanel() {
               <ul className="space-y-2">
                 {suggestionsFor(pathname).map((id) => (
                   <li key={id}>
-                    <button
+                    <Tip text={t("tips.assistantPanel.suggestion")}><button
                       type="button"
                       onClick={() => ask(t(`assistant.suggest.${id}`))}
                       className="w-full rounded-md border border-line bg-surface px-3 py-2 text-left text-[13.5px] transition-colors hover:border-line-strong"
                     >
                       {t(`assistant.suggest.${id}`)}
-                    </button>
+                    </button></Tip>
                   </li>
                 ))}
               </ul>
@@ -262,7 +262,7 @@ function Said({ entry, answers, last, busy, onDecide, onResume }: SaidProps) {
       {entry.rounds && <p className="text-[12.5px] text-warn">{t("assistant.rounds")}</p>}
       {entry.error && <ErrorLine>{entry.error}</ErrorLine>}
       {last && !busy && (entry.error || entry.rounds) && (
-        <Button size="sm" onClick={onResume}>{t(entry.error ? "assistant.again" : "assistant.goOn")}</Button>
+        <Button tip={t("tips.assistantPanel.resumeTurn")} size="sm" onClick={onResume}>{t(entry.error ? "assistant.again" : "assistant.goOn")}</Button>
       )}
     </li>
   );
@@ -279,14 +279,14 @@ function NoModel({ able, models, onChoose }: { able: AssistantModel[]; models: A
         <ul className="space-y-2">
           {able.map((m) => (
             <li key={m.run_id}>
-              <button
+              <Tip text={t("tips.assistantPanel.chooseRun")}><button
                 type="button"
                 onClick={() => onChoose(m.run_id)}
                 className="w-full rounded-md border border-line bg-surface px-3 py-2 text-left transition-colors hover:border-line-strong"
               >
                 <span className="block truncate text-[13.5px] font-medium">{m.name}</span>
                 <span className="block truncate text-[12px] text-muted">{m.model}</span>
-              </button>
+              </button></Tip>
             </li>
           ))}
         </ul>
@@ -298,7 +298,7 @@ function NoModel({ able, models, onChoose }: { able: AssistantModel[]; models: A
     <div className="space-y-3">
       <p className="text-[14px]">{t(models.length > 0 ? "assistant.noTools" : "assistant.noModel")}</p>
       {models.length > 0 && <p className="text-[12.5px] text-muted">{t("assistant.noToolsHelp")}</p>}
-      <Button size="sm" variant="primary" onClick={() => navigate("/recipes")}>{t("playground.empty.action")}</Button>
+      <Button tip={t("tips.assistantPanel.openRecipes")} size="sm" variant="primary" onClick={() => navigate("/recipes")}>{t("playground.empty.action")}</Button>
     </div>
   );
 }

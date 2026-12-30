@@ -158,20 +158,20 @@ function Recipe({ id }: { id: string }) {
         actions={
           editing ? (
             <>
-              {customized && <Button onClick={() => setConfirm("reset")}>{t("common.reset")}</Button>}
-              <Button onClick={() => setEditing(false)}>{t("common.cancel")}</Button>
-              <Button variant="primary" onClick={() => formRef.current?.save()}>
+              {customized && <Button tip={t("tips.recipePage.resetCustomization")} onClick={() => setConfirm("reset")}>{t("common.reset")}</Button>}
+              <Button tip={null} onClick={() => setEditing(false)}>{t("common.cancel")}</Button>
+              <Button tip={t("tips.recipePage.saveCustomization")} variant="primary" onClick={() => formRef.current?.save()}>
                 {t("common.save")}
               </Button>
             </>
           ) : (
             <>
               {recipe.source === "oci" && (
-                <Button variant="danger" icon={Trash2} onClick={() => setConfirm("uninstall")}>
+                <Button tip={t("tips.recipePage.uninstallRecipe")} variant="danger" icon={Trash2} onClick={() => setConfirm("uninstall")}>
                   {t("recipes.uninstall")}
                 </Button>
               )}
-              <Button icon={Pencil} onClick={() => setEditing(true)}>
+              <Button tip={t("tips.recipePage.customize")} icon={Pencil} onClick={() => setEditing(true)}>
                 {t(customized ? "recipeCard.editCustom" : "common.customize")}
               </Button>
             </>

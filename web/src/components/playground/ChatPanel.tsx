@@ -10,10 +10,12 @@ import AnswerText from "@/components/chat/AnswerText";
 import Composer from "@/components/chat/Composer";
 import ToEnd from "@/components/chat/ToEnd";
 import { useStickToEnd } from "@/hooks/useStickToEnd";
+import { useKept } from "@/hooks/useKept";
+import { CLEARED } from "@/lib/playgroundStore";
 import { usePlaygroundCalls, wasAborted } from "@/hooks/usePlaygroundCalls";
 import { ImagePlus, Trash2 } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
-import { ErrorLine, Field, IconButton, Input, Select, Spinner } from "@/ui";
+import { ErrorLine, Field, IconButton, Input, Select, Spinner, Tip } from "@/ui";
 import { formatNumber } from "@/lib/benchmarks";
 import {
   answerFigures,
@@ -24,7 +26,7 @@ import {
   type ChatUsage,
   type PlaygroundRun,
 } from "@/lib/playground";
-import { duration } from "@/lib/playground";
+import { DEFAULT_MAX_TOKENS, MAX_TOKENS, duration } from "@/lib/playground";
 import { cn } from "@/lib/utils";
 import Fold from "@/ui/Fold";
 
@@ -42,24 +44,23 @@ interface Message {
 
 export default function ChatPanel({ run }: { run: PlaygroundRun }) {
   const { t } = useI18n();
-  const [messages, setMessages] = useState<Message[]>([]);
-  const [input, setInput] = useState("");
-  const [system, setSystem] = useState("");
-  const [maxTokens, setMaxTokens] = useState("1024");
-  const [temperature, setTemperature] = useState("");
-  const [thinking, setThinking] = useState("default");
-  const [picture, setPicture] = useState<File | null>(null);
-  const [busy, setBusy] = useState(false);
-  const abort = useRef<AbortController | null>(null);
+  const [messages, setMessages] = useKept<Message[]>(run.id, "messages", []);
+  const [input, setInput] = useKept(run.id, "input", "");
+  const [system, setSystem] = useKept(run.id, "system", "");
+  const [maxTokens, setMaxTokens] = useKept(run.id, "maxTokens", String(DEFAULT_MAX_TOKENS));
+  const [temperature, setTemperature] = useKept(run.id, "temperature", "");
+  const [thinking, setThinking] = useKept(run.id, "thinking", "default");
+  const [picture, setPicture] = useKept<File | null>(run.id, "picture", null);
+  const [busy, setBusy] = useKept(run.id, "busy", false);
   const sending = useRef(false);
-  const begin = usePlaygroundCalls();
+  const { begin, done, stop } = usePlaygroundCalls(run.id);
   const [pictureError, setPictureError] = useState(false);
   const pictureInput = useRef<HTMLInputElement>(null);
 
   const patchLast = (change: (m: Message) => Message) =>
     setMessages((all) => all.map((m, i) => (i === all.length - 1 ? change(m) : m)));
 
-  const changed = [system.trim() !== "", maxTokens !== "1024", temperature !== "", thinking !== "default"].filter(Boolean).length;
+  const changed = [system.trim() !== "", maxTokens !== String(DEFAULT_MAX_TOKENS), temperature !== "", thinking !== "default"].filter(Boolean).length;
 
   const send = async () => {
     const text = input.trim();
@@ -90,7 +91,6 @@ export default function ChatPanel({ run }: { run: PlaygroundRun }) {
     if (pictureInput.current) pictureInput.current.value = "";
     setBusy(true);
     const controller = begin();
-    abort.current = controller;
     const thinkingOff = thinking === "off";
     const started = performance.now();
     let first: number | null = null;
@@ -102,7 +102,7 @@ export default function ChatPanel({ run }: { run: PlaygroundRun }) {
         run.id,
         turns,
         {
-          max_tokens: Math.max(1, Math.min(Number(maxTokens) || 1024, 8192)),
+          max_tokens: Math.max(1, Math.min(Number(maxTokens) || DEFAULT_MAX_TOKENS, MAX_TOKENS)),
           temperature: temperature === "" ? null : Number(temperature),
           thinking: thinking === "off" ? false : null,
         },
@@ -118,11 +118,13 @@ export default function ChatPanel({ run }: { run: PlaygroundRun }) {
         controller.signal,
       ));
     } catch (e) {
-      if (wasAborted(e)) stopped = true;
+      // A call ended with a reason rejects with the reason, not an AbortError.
+      if (wasAborted(e) || controller.signal.aborted) stopped = true;
       else patchLast((m) => ({ ...m, error: e instanceof Error ? e.message : String(e) }));
     }
-    // The page is gone, or the conversation was cleared: nothing to finish.
-    if (abort.current !== controller) return;
+    done(controller);
+    // The conversation was cleared: there is no answer left to finish.
+    if (controller.signal.reason === CLEARED) return;
     patchLast((m) => ({
       ...m,
       stopped,
@@ -132,12 +134,10 @@ export default function ChatPanel({ run }: { run: PlaygroundRun }) {
     }));
     setBusy(false);
     sending.current = false;
-    abort.current = null;
   };
 
   const clear = () => {
-    abort.current?.abort();
-    abort.current = null;
+    stop(CLEARED);
     sending.current = false;
     setBusy(false);
     setMessages([]);
@@ -192,7 +192,7 @@ export default function ChatPanel({ run }: { run: PlaygroundRun }) {
               log.toEnd();
               void send();
             }}
-            onStop={() => abort.current?.abort()}
+            onStop={() => stop()}
             busy={busy}
             ready={picture !== null}
             label={t("playground.chat.message")}
@@ -201,14 +201,14 @@ export default function ChatPanel({ run }: { run: PlaygroundRun }) {
             <IconButton size="sm" icon={ImagePlus} label={t("playground.chat.attach")} className="border-transparent" onClick={() => pictureInput.current?.click()} />
             <IconButton size="sm" icon={Trash2} label={t("playground.chat.clear")} className="border-transparent" onClick={clear} disabled={messages.length === 0 && !busy} />
             {picture && <span className="min-w-0 truncate text-[12.5px] text-muted">{picture.name}</span>}
-            <input
+            <Tip text={null}><input
               ref={pictureInput}
               type="file"
               accept="image/*"
               hidden
               data-testid="chat-picture"
               onChange={(e) => setPicture(e.target.files?.[0] ?? null)}
-            />
+            /></Tip>
           </Composer>
           {pictureError && <ErrorLine>{t("playground.fileUnreadable")}</ErrorLine>}
         </div>
@@ -224,13 +224,13 @@ export default function ChatPanel({ run }: { run: PlaygroundRun }) {
           }
         >
       <div className="grid gap-3 pb-1 min-[600px]:grid-cols-2 min-[1000px]:grid-cols-[2fr_1fr_1fr_1fr]">
-          <Field label={t("playground.chat.system")}>
+          <Field tip={t("tips.chatPanel.systemPrompt")} label={t("playground.chat.system")}>
             {(p) => <Input {...p} value={system} onChange={(e) => setSystem(e.target.value)} />}
           </Field>
-          <Field label={t("playground.chat.maxTokens")}>
-            {(p) => <Input {...p} type="number" min={1} max={8192} value={maxTokens} onChange={(e) => setMaxTokens(e.target.value)} />}
+          <Field tip={t("tips.chatPanel.maxTokens")} label={t("playground.chat.maxTokens")}>
+            {(p) => <Input {...p} type="number" min={1} max={MAX_TOKENS} value={maxTokens} onChange={(e) => setMaxTokens(e.target.value)} />}
           </Field>
-          <Field label={t("playground.chat.temperature")}>
+          <Field tip={t("tips.chatPanel.temperature")} label={t("playground.chat.temperature")}>
             {(p) => (
               <Input {...p} type="number" min={0} max={2} step={0.1} placeholder={t("playground.chat.modelDefault")} value={temperature} onChange={(e) => setTemperature(e.target.value)} />
             )}

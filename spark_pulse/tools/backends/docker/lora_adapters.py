@@ -10,7 +10,12 @@ Nothing is written into the cache.
 
 It is copied into the container and run there by the container's own Python
 (:func:`lifecycle._prepare_loras`), so it imports the standard library only.
-``python3 lora_adapters.py <hub> <out> name=owner/repo:file ...``.
+``python3 lora_adapters.py <hub> <out> [--link-only] name=owner/repo:file ...``.
+
+``--link-only`` is for an engine that reads the file itself, in whatever
+layout it is: the link is made and the file is not opened. There a LoRA of
+several files is one entry each, ``name:part=owner/repo:file``, and the link
+is ``<out>/<name>/<part>.safetensors``.
 """
 
 import glob
@@ -50,14 +55,16 @@ def locate(repo, filename):
             return current
     except OSError:
         pass
-    copies = glob.glob(os.path.join(repo, "snapshots", "*", filename))
+    # The name is the file's, brackets and all, and not a pattern.
+    copies = glob.glob(os.path.join(repo, "snapshots", "*", glob.escape(filename)))
     return max(filter(os.path.exists, copies), key=os.path.getmtime, default=None)
 
 
-def build(entries, hub, out):
+def build(entries, hub, out, config=True):
     """Make ``out/<name>`` for every ``name=owner/repo:file`` in ``entries``."""
     for entry in entries:
         name, _, rest = entry.partition("=")
+        name, _, part = name.partition(":")
         repo, _, filename = rest.partition(":")
         if not (name and repo and filename):
             raise SystemExit(f"{entry!r} is not name=owner/repo:file")
@@ -68,13 +75,16 @@ def build(entries, hub, out):
             raise SystemExit(
                 f"{repo}: {filename} is not in the Hugging Face cache on this node"
             )
-        rank, modules = describe(found)
+        rank, modules = describe(found) if config else (None, [])
         target = os.path.join(out, name)
         os.makedirs(target, exist_ok=True)
-        link = os.path.join(target, "adapter_model.safetensors")
+        link = os.path.join(target, f"{part or 'adapter_model'}.safetensors")
         if os.path.lexists(link):
             os.remove(link)
         os.symlink(found, link)
+        if not config:
+            print(f"=====> {link}: {repo}/{filename}")
+            continue
         with open(os.path.join(target, "adapter_config.json"), "w") as f:
             # alpha = rank: strength 1.0, which is what a LoRA file with no alpha of its own means.
             json.dump(
@@ -94,4 +104,5 @@ def build(entries, hub, out):
 
 
 if __name__ == "__main__":
-    build(sys.argv[3:], sys.argv[1], sys.argv[2])
+    link_only = "--link-only" in sys.argv[3:4]
+    build(sys.argv[3 + link_only :], sys.argv[1], sys.argv[2], config=not link_only)

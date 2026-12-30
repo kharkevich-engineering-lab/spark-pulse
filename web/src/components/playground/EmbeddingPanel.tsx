@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useKept } from "@/hooks/useKept";
 import { usePlaygroundCalls, wasAborted } from "@/hooks/usePlaygroundCalls";
 import { useI18n } from "@/lib/i18n";
 import { Button, ErrorLine, Field, Textarea } from "@/ui";
@@ -7,12 +7,12 @@ import { embedTexts, type EmbeddingAnswer, type PlaygroundRun, duration } from "
 
 export default function EmbeddingPanel({ run }: { run: PlaygroundRun }) {
   const { t } = useI18n();
-  const [first, setFirst] = useState("");
-  const [second, setSecond] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [answer, setAnswer] = useState<EmbeddingAnswer | null>(null);
-  const begin = usePlaygroundCalls();
+  const [first, setFirst] = useKept(run.id, "first", "");
+  const [second, setSecond] = useKept(run.id, "second", "");
+  const [busy, setBusy] = useKept(run.id, "busy", false);
+  const [error, setError] = useKept<string | null>(run.id, "error", null);
+  const [answer, setAnswer] = useKept<EmbeddingAnswer | null>(run.id, "answer", null);
+  const { begin, done, stop } = usePlaygroundCalls(run.id);
 
   const go = async () => {
     if (busy) return;
@@ -26,23 +26,27 @@ export default function EmbeddingPanel({ run }: { run: PlaygroundRun }) {
       setAnswer(null);
       setError(e instanceof Error ? e.message : String(e));
     } finally {
-      if (!call.signal.aborted) setBusy(false);
+      done(call);
+      setBusy(false);
     }
   };
 
   return (
     <div className="space-y-4" data-testid="embedding-panel">
       <div className="grid gap-3 min-[900px]:grid-cols-2">
-        <Field label={t("playground.embedding.first")}>
+        <Field tip={t("tips.embeddingPanel.embeddingText")} label={t("playground.embedding.first")}>
           {(p) => <Textarea {...p} rows={3} value={first} onChange={(e) => setFirst(e.target.value)} />}
         </Field>
         <Field label={t("playground.embedding.second")} hint={t("playground.embedding.secondHint")}>
           {(p) => <Textarea {...p} rows={3} value={second} onChange={(e) => setSecond(e.target.value)} />}
         </Field>
       </div>
-      <Button variant="primary" loading={busy} disabled={!first.trim()} onClick={() => void go()}>
-        {t("playground.embedding.embed")}
-      </Button>
+      <div className="flex flex-wrap items-center gap-2">
+        <Button tip={t("tips.embeddingPanel.embed")} variant="primary" loading={busy} disabled={!first.trim()} onClick={() => void go()}>
+          {t("playground.embedding.embed")}
+        </Button>
+        {busy && <Button tip={t("playground.stopTip")} onClick={() => stop()}>{t("playground.stop")}</Button>}
+      </div>
       {error && <ErrorLine>{error}</ErrorLine>}
       {answer && (
         <dl className="grid gap-x-6 gap-y-1 text-[14px] min-[600px]:grid-cols-[auto_1fr]" data-testid="embedding-answer">

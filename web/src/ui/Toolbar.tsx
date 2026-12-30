@@ -10,6 +10,7 @@
  */
 
 import { ListFilter, X } from "lucide-react";
+import { useTip } from "./Tooltip";
 import { cn } from "@/lib/utils";
 
 export function Toolbar({ className, children }: { className?: string; children: React.ReactNode }) {
@@ -24,13 +25,18 @@ export interface SearchInputProps {
   /** Read out by the clear button. */
   clearLabel: string;
   className?: string;
+  /** What is searched and how, shown on hover and focus. */
+  tip?: string | null;
 }
 
-export function SearchInput({ value, onChange, label, clearLabel, className }: SearchInputProps) {
+export function SearchInput({ value, onChange, label, clearLabel, className, tip }: SearchInputProps) {
+  const explained = useTip(tip);
   return (
     <div className={cn("relative w-full min-[600px]:w-auto min-[600px]:min-w-[180px] min-[600px]:max-w-[280px] min-[600px]:flex-1", className)}>
       <ListFilter size={14} aria-hidden="true" className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-muted" />
+      {explained.bubble}
       <input
+        {...explained.props}
         type="search"
         value={value}
         onChange={(e) => onChange(e.target.value)}

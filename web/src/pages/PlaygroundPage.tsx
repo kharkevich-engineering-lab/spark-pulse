@@ -6,17 +6,18 @@
  * this page and is gone when it closes.
  */
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { wasAborted } from "@/hooks/usePlaygroundCalls";
 import { Link, useSearchParams } from "react-router-dom";
 import { FlaskConical } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 import { useQuery } from "@/hooks/useQuery";
 import { fetchNodes } from "@/lib/api";
-import { Button, EmptyState, ErrorLine, Field, PageHeader, Select, Skeleton } from "@/ui";
+import { Button, ConfirmModal, EmptyState, ErrorLine, Field, PageHeader, Select, Skeleton } from "@/ui";
 import CheckVerdict from "@/components/playground/CheckVerdict";
 import { PLAYGROUND_KINDS } from "@/components/playground/kinds";
-import { cn } from "@/lib/utils";
+import { cn, formatSize } from "@/lib/utils";
+import { clearKept, keptBytes, restoreKept, watchAll } from "@/lib/playgroundStore";
 import { checkModel, fetchPlaygroundRuns, type CheckResult, type PlaygroundRun } from "@/lib/playground";
 
 function runLabel(run: PlaygroundRun, node: string, t: (key: string, vars?: Record<string, string | number>) => string): string {
@@ -35,6 +36,18 @@ export default function PlaygroundPage() {
   const [result, setResult] = useState<CheckResult | null>(null);
   const [checking, setChecking] = useState(false);
   const [checkError, setCheckError] = useState<string | null>(null);
+  // What an earlier visit kept is read back before a panel is drawn, so a
+  // panel starts from it and not from nothing.
+  const [restored, setRestored] = useState(false);
+  useEffect(() => {
+    let here = true;
+    void restoreKept().then(() => here && setRestored(true));
+    return () => {
+      here = false;
+    };
+  }, []);
+  const kept = useSyncExternalStore(watchAll, keptBytes);
+  const [clearing, setClearing] = useState(false);
 
   const { data: nodes } = useQuery(fetchNodes); // silent-read: a run is then named by its node's address
   // An empty address is the control plane's own machine.
@@ -91,7 +104,7 @@ export default function PlaygroundPage() {
         title={t("playground.title")}
         description={t("playground.description")}
         actions={
-          <Button icon={FlaskConical} loading={checking} disabled={!Panel} onClick={() => void check()}>
+          <Button tip={t("tips.playgroundPage.checkModel")} icon={FlaskConical} loading={checking} disabled={!Panel} onClick={() => void check()}>
             {t("playground.check.button")}
           </Button>
         }
@@ -103,7 +116,7 @@ export default function PlaygroundPage() {
           icon={FlaskConical}
           action={
             <Link to="/recipes">
-              <Button variant="primary">{t("playground.empty.action")}</Button>
+              <Button tip={t("tips.playgroundPage.openRecipes")} variant="primary">{t("playground.empty.action")}</Button>
             </Link>
           }
         >
@@ -127,8 +140,27 @@ export default function PlaygroundPage() {
           {runs.some((r) => r.later) && <p className="text-[12.5px] text-muted">{t("playground.laterNote")}</p>}
           {checkError && <ErrorLine>{checkError}</ErrorLine>}
           {result && <CheckVerdict result={result} />}
-          {Panel && <Panel key={chosen.id} run={chosen} />}
-          <p className="text-[12.5px] text-muted">{t("playground.kept")}</p>
+          {Panel && restored && <Panel key={chosen.id} run={chosen} />}
+          <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[12.5px] text-muted" data-testid="playground-kept">
+            <span>{kept > 0 ? t("playground.kept", { size: formatSize(kept) }) : t("playground.keptNothing")}</span>
+            <Button size="sm" tip={t("playground.clearKeptTip")} onClick={() => setClearing(true)}>
+              {t("playground.clearKept")}
+            </Button>
+          </p>
+          <ConfirmModal
+            open={clearing}
+            onClose={() => setClearing(false)}
+            // Closed when the browser has forgotten, not before: a reload in
+            // between would bring the history back.
+            onConfirm={async () => {
+              await clearKept();
+              setClearing(false);
+            }}
+            title={t("playground.clearKeptTitle")}
+            message={t("playground.clearKeptMessage")}
+            confirmLabel={t("playground.clearKept")}
+            confirmVariant="danger"
+          />
         </>
       )}
     </div>

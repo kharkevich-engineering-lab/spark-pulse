@@ -12,7 +12,7 @@
 
 import { Download, RefreshCw, RotateCcw, Rocket, Zap } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
-import { Button, IconButton, Table, THead, Th, Tr, Td, EmptyRow, useSort } from "@/ui";
+import { Button, IconButton, Table, THead, Th, Tr, Td, EmptyRow, useSort, Tip } from "@/ui";
 import { LibraryStateChip, type LibraryState } from "@/components/library/LibraryState";
 import ServesChip from "./ServesChip";
 import type { RecipeSummary } from "@/lib/types";
@@ -106,14 +106,14 @@ export default function RecipesTable({ recipes, stateOf, onSelect, onReset, onDe
   return (
     <Table data-testid={testId}>
       <THead>
-        <Th {...sortable("recipe")}>{t("recipesTable.colRecipe")}</Th>
-        <Th {...sortable("engines")}>{t("recipesTable.colEngines")}</Th>
-        <Th className="max-[1399px]:hidden" {...sortable("nodes")}>{t("recipesTable.colNodes")}</Th>
-        <Th {...sortable("serves")}>{t("recipesTable.colServes")}</Th>
-        <Th numeric title={t("recipesTable.colDiskHint")} {...sortable("disk")}>
+        <Th tip={t("recipesTable.tipRecipe")} {...sortable("recipe")}>{t("recipesTable.colRecipe")}</Th>
+        <Th tip={t("recipesTable.tipEngines")} {...sortable("engines")}>{t("recipesTable.colEngines")}</Th>
+        <Th className="max-[1399px]:hidden" tip={t("recipesTable.tipNodes")} {...sortable("nodes")}>{t("recipesTable.colNodes")}</Th>
+        <Th tip={t("recipesTable.tipServes")} {...sortable("serves")}>{t("recipesTable.colServes")}</Th>
+        <Th numeric tip={t("recipesTable.colDiskHint")} {...sortable("disk")}>
           {t("recipesTable.colDisk")}
         </Th>
-        <Th>{t("recipesTable.colState")}</Th>
+        <Th tip={t("recipesTable.tipState")}>{t("recipesTable.colState")}</Th>
         <Th srOnly>{t("runs.actions")}</Th>
       </THead>
       <tbody>
@@ -140,7 +140,7 @@ export default function RecipesTable({ recipes, stateOf, onSelect, onReset, onDe
                   {offered ? (
                     <span className="truncate font-semibold">{r.name}</span>
                   ) : (
-                    <button
+                    <Tip text={t("tips.recipesTable.openRecipePage")}><button
                       type="button"
                       disabled={blocked}
                       onClick={(e) => {
@@ -150,7 +150,7 @@ export default function RecipesTable({ recipes, stateOf, onSelect, onReset, onDe
                       className="truncate text-left font-semibold hover:text-blue2 disabled:hover:text-text"
                     >
                       {r.name}
-                    </button>
+                    </button></Tip>
                   )}
                   {r.is_customized && <span className="shrink-0 text-[11.5px] text-amber">{t("recipeCard.custom")}</span>}
                 </div>
@@ -185,7 +185,7 @@ export default function RecipesTable({ recipes, stateOf, onSelect, onReset, onDe
                   <IconButton size="sm" icon={RotateCcw} label={t("recipeCard.resetToOriginal")} onClick={() => onReset(r)} />
                 )}
                 {library?.action === "install" && (
-                  <Button
+                  <Button tip={t("tips.recipesTable.install")}
                     size="sm"
                     icon={Download}
                     loading={library.busy}
@@ -207,18 +207,17 @@ export default function RecipesTable({ recipes, stateOf, onSelect, onReset, onDe
                 )}
                 {!offered && (
                   <>
-                    <Button
+                    <Button tip={t("tips.recipesTable.quickDeploy")}
                       size="sm"
                       icon={Zap}
                       loading={deployingId === r.id}
                       disabled={blocked || Boolean(state.notHere) || Boolean(deployingId)}
-                      title={t("recipesTable.quickDeployHint")}
                       aria-label={t("recipesTable.quickDeployFor", { name: r.name })}
                       onClick={() => onDeploy(r)}
                     >
                       {t("recipesTable.quickDeploy")}
                     </Button>
-                    <Button
+                    <Button tip={t("tips.recipesTable.openDeploy")}
                       size="sm"
                       icon={Rocket}
                       disabled={blocked}

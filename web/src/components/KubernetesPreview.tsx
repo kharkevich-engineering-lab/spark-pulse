@@ -48,7 +48,7 @@ export function KubernetesPreview({ body }: { body: DeployPlanRequest }) {
           <option value="pvc">{t("kubernetesPreview.cachePvc")}</option>
           <option value="hostPath">{t("kubernetesPreview.cacheHostPath")}</option>
         </Select>
-        <Button size="sm" loading={loading} onClick={render} data-testid="kubernetes-render">
+        <Button tip={t("tips.kubernetesPreview.renderManifests")} size="sm" loading={loading} onClick={render} data-testid="kubernetes-render">
           {t("kubernetesPreview.render")}
         </Button>
       </div>

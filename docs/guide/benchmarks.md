@@ -78,7 +78,7 @@ Below them:
 
 Other kinds read the same way with their own figures. Time for one, per minute and pixels a second for pictures and clips. Work for a second of sound, first sound and words wrong for speech and transcription. Texts a second for embeddings. Questions right, calibration error and batch times for decisions. A value under 1 for *work for a second of sound or clip* is faster than real time.
 
-**Run again** repeats it with the same settings. **Open the run** goes to the run. **Delete** removes the benchmark and its measurements and nothing else.
+**Run again** repeats it with the same settings, while the run it measured is still serving. **Open the run** goes to the run. **Delete** removes the benchmark and its measurements and nothing else.
 
 ## Compare
 

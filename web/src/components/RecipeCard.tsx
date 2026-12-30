@@ -2,7 +2,7 @@
 
 import { Ban, Cpu, Download, RefreshCw, Gauge, Layers, Network, Package, RotateCcw, Rocket, Zap } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
-import { Button } from "@/ui";
+import { Button, Tip } from "@/ui";
 import { LibraryStateChip } from "@/components/library/LibraryState";
 import BaseCard from "./BaseCard";
 import type { RecipeLibrary } from "./RecipesTable";
@@ -113,9 +113,9 @@ export default function RecipeCard({ r, isRunning, isQueued, clusterBlocked, not
       )}
       {clusterBlocked && <span className="text-xs text-text-muted">{t("recipeCard.clusterOnly")}</span>}
       {r.is_customized && onReset && (
-        <button onClick={(e) => { e.stopPropagation(); onReset(); }} className="p-1 rounded hover:bg-warning/15 text-warning transition-colors" title={t("recipeCard.resetToOriginal")}>
+        <Tip text={t("tips.recipeCard.resetCustomizationCard")}><button onClick={(e) => { e.stopPropagation(); onReset(); }} className="p-1 rounded hover:bg-warning/15 text-warning transition-colors" title={t("recipeCard.resetToOriginal")}>
           <RotateCcw size={14} />
-        </button>
+        </button></Tip>
       )}
     </div>
   );
@@ -131,7 +131,7 @@ export default function RecipeCard({ r, isRunning, isQueued, clusterBlocked, not
       footer={
         <div className="flex flex-wrap gap-2">
           {library?.action && (
-          <Button
+          <Button tip={t("tips.recipeCard.installOrUpdate")}
             size="sm"
             icon={library.action === "install" ? Download : RefreshCw}
             loading={library.busy}
@@ -146,18 +146,17 @@ export default function RecipeCard({ r, isRunning, isQueued, clusterBlocked, not
           )}
           {!library?.offered && (
             <>
-              <Button
+              <Button tip={t("tips.recipeCard.quickDeploy")}
                 size="sm"
                 icon={Zap}
                 loading={deployingId === r.id}
                 disabled={clusterBlocked || Boolean(notHere) || Boolean(deployingId)}
-                title={t("recipesTable.quickDeployHint")}
                 aria-label={t("recipesTable.quickDeployFor", { name: r.name })}
                 onClick={onDeploy}
               >
                 {t("recipesTable.quickDeploy")}
               </Button>
-              <Button
+              <Button tip={t("tips.recipeCard.openDeploy")}
                 size="sm"
                 icon={Rocket}
                 disabled={clusterBlocked}

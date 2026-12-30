@@ -39,10 +39,10 @@ function NodeCleanup({ first }: { first: boolean }) {
       hint={t("settingsForm.rows.node_cleanup.help")}
       actions={
         <>
-          <Button size="sm" variant="ghost" onClick={() => choose(offered)} disabled={on.length === offered.length}>
+          <Button tip={t("tips.nodesSection.enableAllCleanup")} size="sm" variant="ghost" onClick={() => choose(offered)} disabled={on.length === offered.length}>
             {t("memorySettings.enableAll")}
           </Button>
-          <Button size="sm" variant="ghost" onClick={() => choose([])} disabled={on.length === 0}>
+          <Button tip={t("tips.nodesSection.turnAllCleanupOff")} size="sm" variant="ghost" onClick={() => choose([])} disabled={on.length === 0}>
             {t("settingsForm.turnAllOff")}
           </Button>
         </>
@@ -64,7 +64,7 @@ function NodeCleanup({ first }: { first: boolean }) {
           >
             {(wiring) => (
               <div className="min-[760px]:flex min-[760px]:justify-end">
-                <Toggle
+                <Toggle tip={t("tips.nodesSection.cleanupCheck")}
                   id={wiring.id}
                   on={on.includes(id)}
                   label={name}

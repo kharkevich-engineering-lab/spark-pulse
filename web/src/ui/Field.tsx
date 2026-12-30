@@ -14,6 +14,7 @@
  */
 
 import { useId } from "react";
+import { useTip } from "./Tooltip";
 import type { LucideIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { ErrorLine } from "./ErrorLine";
@@ -62,19 +63,26 @@ export interface SegmentedProps<T extends string> {
   label: string;
   disabled?: boolean;
   "aria-describedby"?: string;
+  /** What the choice decides, shown on hover and focus of the group. */
+  tip?: string | null;
 }
 
 /** One of two to four short choices, all in sight. More of them, or longer
  *  ones, are a `Select`. Real radio buttons, so the arrow keys work. */
-export function Segmented<T extends string>({ options, value, onChange, label, disabled, ...rest }: SegmentedProps<T>) {
+export function Segmented<T extends string>({ options, value, onChange, label, disabled, tip, ...rest }: SegmentedProps<T>) {
   const name = useId();
+  const explained = useTip(tip);
+  const described = [rest["aria-describedby"], explained.props["aria-describedby"]].filter(Boolean).join(" ");
   return (
     <div
       role="radiogroup"
       aria-label={label}
       className={cn("flex h-9 w-full items-stretch gap-0.5 rounded-sm border border-line bg-bg2 p-[3px]", disabled && "opacity-[0.55]")}
       {...rest}
+      {...explained.props}
+      aria-describedby={described || undefined}
     >
+      {explained.bubble}
       {options.map(({ id, label: text, icon: Icon }) => (
         <label
           key={id}
@@ -118,6 +126,9 @@ export interface FieldProps {
   label: string;
   /** One line under the control saying what the value means. */
   hint?: React.ReactNode;
+  /** What the value is for, shown on hover of the label and while the control
+   *  has focus: for a form too dense for a hint under every control. */
+  tip?: string | null;
   /** One red line under the control. Absent or empty renders nothing. */
   error?: React.ReactNode;
   /** The control. A function receives the id and aria wiring to spread. */
@@ -131,11 +142,12 @@ export interface FieldControlProps {
   "aria-invalid"?: true;
 }
 
-export function Field({ label, hint, error, children, className }: FieldProps) {
+export function Field({ label, hint, tip, error, children, className }: FieldProps) {
   const id = useId();
+  const explained = useTip(tip);
   const hintId = `${id}-hint`;
   const errorId = `${id}-error`;
-  const describedBy = [hint ? hintId : null, error ? errorId : null].filter(Boolean).join(" ");
+  const describedBy = [hint ? hintId : null, error ? errorId : null, explained.props["aria-describedby"] ?? null].filter(Boolean).join(" ");
 
   const control: FieldControlProps = {
     id,
@@ -144,10 +156,12 @@ export function Field({ label, hint, error, children, className }: FieldProps) {
   };
 
   return (
-    <div className={cn("space-y-1.5", className)}>
-      <label htmlFor={id} className="block text-[13px] font-medium text-text">
+    // Focus and blur come up from the control, so its tip shows while it is typed in.
+    <div className={cn("space-y-1.5", className)} onFocus={explained.props.onFocus} onBlur={explained.props.onBlur}>
+      <label htmlFor={id} className="block w-fit text-[13px] font-medium text-text" onMouseEnter={explained.props.onMouseEnter} onMouseLeave={explained.props.onMouseLeave}>
         {label}
       </label>
+      {explained.bubble}
       {typeof children === "function" ? children(control) : children}
       {hint && (
         <p id={hintId} className="text-[13px] leading-snug text-muted">

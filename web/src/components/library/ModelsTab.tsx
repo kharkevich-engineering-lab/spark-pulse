@@ -15,7 +15,6 @@ import { Boxes, ChevronRight, Copy, Download, Rocket, Trash2, X } from "lucide-r
 import { useI18n } from "@/lib/i18n";
 import {
   cancelModelDownload,
-  cancelScheduledDeploy,
   deleteModel,
   fetchModelDownloads,
   fetchModelPresence,
@@ -30,35 +29,8 @@ import { useWideLayout } from "@/hooks/useMediaQuery";
 import { useSSEConnection } from "@/hooks/useSSEConnection";
 import { SSEConnectionState } from "@/lib/operations";
 import { cn, formatSize } from "@/lib/utils";
-import {
-  ACTIVE_STATES,
-  AlertModal,
-  Button,
-  DetailRow,
-  EmptyState,
-  ErrorLine,
-  Field,
-  IconButton,
-  Input,
-  KeyValues,
-  Modal,
-  NodeScopedDialog,
-  NodeState,
-  ProgressRow,
-  SearchInput,
-  Section,
-  Select,
-  Table,
-  Td,
-  Th,
-  THead,
-  Toolbar,
-  Tr,
-  matchesQuery,
-  type NodeCondition,
-  Skeleton,
-  useSort,
-} from "@/ui";
+import { ACTIVE_STATES, AlertModal, Button, DetailRow, EmptyState, ErrorLine, Field, IconButton, Input, KeyValues, Modal, NodeScopedDialog, NodeState, ProgressRow, SearchInput, Section, Select, Table, Td, Th, THead, Toolbar, Tr, matchesQuery, type NodeCondition, Skeleton, useSort, Tip } from "@/ui";
+import CancelWaitingDialog from "@/components/CancelWaitingDialog";
 import ServesChip from "@/components/ServesChip";
 import { countKinds, kindLabel } from "@/lib/serves";
 import type { AlertTone } from "@/ui";
@@ -240,6 +212,7 @@ export default function ModelsTab({
   const [starting, setStarting] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<string | null>(null);
   const [replicateTarget, setReplicateTarget] = useState<string | null>(null);
+  const [cancelTarget, setCancelTarget] = useState<ScheduledDeploy | null>(null);
   const [alert, setAlert] = useState<{ title: string; message: string; tone?: AlertTone } | null>(null);
   const [scheduled, setScheduled] = useState<ScheduledDeploy[]>([]);
   const [presence, setPresence] = useState<Record<string, ModelPresence>>({});
@@ -524,22 +497,6 @@ export default function ModelsTab({
     }
   };
 
-  const doCancelScheduled = async (entry: ScheduledDeploy) => {
-    try {
-      // The download goes too. Both wishes usually travel together, and the
-      // server keeps the bytes anyway if another deploy is still waiting on
-      // this same job.
-      await cancelScheduledDeploy(entry.id);
-      reloadScheduled();
-      reloadJobs();
-    } catch (err) {
-      setAlert({
-        title: t("models.cancelFailed"),
-        message: err instanceof Error ? err.message : t("common.unknownError"),
-      });
-    }
-  };
-
   /** The deploys attached to one download job.
    *
    *  Settled ones are shown too, and deliberately: a download that finished
@@ -695,7 +652,7 @@ export default function ModelsTab({
                   size="sm"
                   icon={X}
                   label={t("models.cancelScheduled", { name: entry.name })}
-                  onClick={() => doCancelScheduled(entry)}
+                  onClick={() => setCancelTarget(entry)}
                   className="border-transparent text-muted hover:text-bad hover:border-line"
                 />
               )}
@@ -712,7 +669,7 @@ export default function ModelsTab({
 
       <div>
         <Toolbar>
-          <SearchInput
+          <SearchInput tip={t("tips.modelsTab.filterModels")}
             value={query}
             onChange={setQuery}
             label={t("library.filterModels")}
@@ -755,12 +712,12 @@ export default function ModelsTab({
               <Section flush>
                 <Table data-testid="models-table">
                   <THead>
-                    <Th {...sortable("model")}>{t("models.colModel")}</Th>
-                    <Th {...sortable("serves")}>{t("recipesTable.colServes")}</Th>
-                    <Th numeric {...sortable("size")}>{t("models.colSize")}</Th>
-                    <Th {...sortable("revision")}>{t("models.colRevision")}</Th>
-                    <Th {...sortable("quant")}>{t("library.colQuant")}</Th>
-                    <Th>{t("library.colWhere")}</Th>
+                    <Th tip={t("tips.modelsTab.modelId")} {...sortable("model")}>{t("models.colModel")}</Th>
+                    <Th tip={t("tips.modelsTab.modelServes")} {...sortable("serves")}>{t("recipesTable.colServes")}</Th>
+                    <Th tip={t("tips.modelsTab.modelSize")} numeric {...sortable("size")}>{t("models.colSize")}</Th>
+                    <Th tip={t("tips.modelsTab.modelRevision")} {...sortable("revision")}>{t("models.colRevision")}</Th>
+                    <Th tip={t("tips.modelsTab.modelQuant")} {...sortable("quant")}>{t("library.colQuant")}</Th>
+                    <Th tip={t("tips.modelsTab.modelWhere")}>{t("library.colWhere")}</Th>
                     <Th srOnly>{t("models.colActions")}</Th>
                   </THead>
                   <tbody>
@@ -806,12 +763,12 @@ export default function ModelsTab({
             ) : (
               <Section flush>
                 <ul className="divide-y divide-line">
-                  {shown.map((m) => {
+                  {shownSorted.map((m) => {
                     const where = whereFor(m);
                     return (
                       <li key={m.id} data-testid={`model-${m.id}`} className="p-3">
                         <div className="flex items-start gap-2">
-                        <button
+                        <Tip text={t("tips.modelsTab.openModel")}><button
                           type="button"
                           aria-expanded={m.id === selected}
                           onClick={() => setSelected(m.id === selected ? null : m.id)}
@@ -825,7 +782,7 @@ export default function ModelsTab({
                             <StandingChip standing={standingFor(m)} />
                             {m.serves && <ServesChip serves={m.serves} />}
                           </span>
-                        </button>
+                        </button></Tip>
                         <div className="flex shrink-0 items-center gap-0.5">{actionsFor(m, where)}</div>
                         </div>
                         {m.id === selected && <div className="mt-3 border-t border-line pt-3">{detailFor(m)}</div>}
@@ -854,7 +811,7 @@ export default function ModelsTab({
           size="md"
         >
           <form onSubmit={submit} className="space-y-4">
-            <Field label={t("models.modelId")}>
+            <Field tip={t("tips.modelsTab.downloadModelId")} label={t("models.modelId")}>
               {(control) => (
                 <Input
                   {...control}
@@ -886,7 +843,7 @@ export default function ModelsTab({
                   </Select>
                 )}
               </Field>
-              <Field label={t("models.revision")}>
+              <Field tip={t("tips.modelsTab.downloadRevision")} label={t("models.revision")}>
                 {(control) => (
                   <Input
                     {...control}
@@ -899,10 +856,10 @@ export default function ModelsTab({
               </Field>
             </div>
             <div className="flex justify-end gap-2">
-              <Button type="button" onClick={() => onDownloadOpenChange?.(false)}>
+              <Button tip={null} type="button" onClick={() => onDownloadOpenChange?.(false)}>
                 {t("common.cancel")}
               </Button>
-              <Button
+              <Button tip={t("tips.modelsTab.startDownload")}
                 type="submit"
                 variant="primary"
                 icon={Download}
@@ -935,6 +892,23 @@ export default function ModelsTab({
           model={replicateTarget}
           peers={peers}
           onClose={() => setReplicateTarget(null)}
+        />
+      )}
+
+      {cancelTarget && (
+        <CancelWaitingDialog
+          entry={cancelTarget}
+          onClose={() => setCancelTarget(null)}
+          onDone={() => {
+            reloadScheduled();
+            reloadJobs();
+          }}
+          onError={(err) =>
+            setAlert({
+              title: t("models.cancelFailed"),
+              message: err instanceof Error ? err.message : t("common.unknownError"),
+            })
+          }
         />
       )}
 

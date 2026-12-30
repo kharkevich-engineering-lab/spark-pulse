@@ -45,8 +45,7 @@ function window(over: Partial<EngineMetricsWindow> = {}): EngineMetricsWindow {
     reason: null,
     detail: null,
     sample_interval_seconds: 5,
-    window_seconds: 3600,
-    volatile: true,
+    step_seconds: null,
     samples: [
       sample(),
       sample({ t: T0 + 5, running: 3, waiting: 2 }),
@@ -59,13 +58,13 @@ function window(over: Partial<EngineMetricsWindow> = {}): EngineMetricsWindow {
 
 describe("before anything has been read", () => {
   it("says it is reading while the first request is in flight", () => {
-    render(<EngineMetricsPanel window={null} loading />);
+    render(<EngineMetricsPanel range={3600} onRange={() => {}} window={null} loading />);
 
     expect(screen.getByText("Reading the engine's metrics…")).toBeInTheDocument();
   });
 
   it("says there is nothing yet when it is not", () => {
-    render(<EngineMetricsPanel window={null} />);
+    render(<EngineMetricsPanel range={3600} onRange={() => {}} window={null} />);
 
     expect(screen.getByText("No engine metrics yet.")).toBeInTheDocument();
   });
@@ -74,7 +73,7 @@ describe("before anything has been read", () => {
 describe("when the engine publishes nothing", () => {
   it("gives the operator the reason instead of an empty chart", () => {
     render(
-      <EngineMetricsPanel
+      <EngineMetricsPanel range={3600} onRange={() => {}}
         window={window({
           available: false,
           reason: "not_enabled",
@@ -93,7 +92,7 @@ describe("when the engine publishes nothing", () => {
 
   it("still says something when the backend gave no sentence", () => {
     render(
-      <EngineMetricsPanel
+      <EngineMetricsPanel range={3600} onRange={() => {}}
         window={window({ available: false, reason: "unreachable", detail: null, samples: [] })}
       />,
     );
@@ -105,7 +104,7 @@ describe("when the engine publishes nothing", () => {
 
   it("does not draw samples that arrived before it went unavailable", () => {
     render(
-      <EngineMetricsPanel
+      <EngineMetricsPanel range={3600} onRange={() => {}}
         window={window({ available: false, reason: "not_running", detail: "Stopped." })}
       />,
     );
@@ -119,7 +118,7 @@ describe("the charts", () => {
   const valueOf = (label: string) => within(screen.getByText(label).parentElement!).getByTestId("sparkline-value");
 
   it("heads each one with its newest reading, the KV fraction as a percentage", () => {
-    render(<EngineMetricsPanel window={window()} />);
+    render(<EngineMetricsPanel range={3600} onRange={() => {}} window={window()} />);
 
     expect(valueOf("Requests running")).toHaveTextContent("4");
     expect(valueOf("Queue depth")).toHaveTextContent("7");
@@ -144,7 +143,7 @@ describe("the charts", () => {
       completed_total: 7,
     });
     const w = window({ samples: [0, 5, 10, 15].map((s) => ({ ...image, t: T0 + s, completed_total: s ? 8 : 7 })) });
-    render(<EngineMetricsPanel window={w} />);
+    render(<EngineMetricsPanel range={3600} onRange={() => {}} window={w} />);
 
     expect(screen.getByText("Requests finished").parentElement).toHaveTextContent("8");
     // Not "decoding": a request counter may count the jobs waiting their turn.
@@ -157,17 +156,17 @@ describe("the charts", () => {
   });
 
   it("will not draw a line from one sample, and says why", () => {
-    render(<EngineMetricsPanel window={window({ samples: [sample()] })} />);
+    render(<EngineMetricsPanel range={3600} onRange={() => {}} window={window({ samples: [sample()] })} />);
 
     expect(screen.getByText(/^1 of 4 samples so far/)).toBeInTheDocument();
     expect(screen.queryByRole("img")).toBeNull();
   });
 
-  it("says behind its tip that the window is memory only, and why there are no percentiles", async () => {
-    render(<EngineMetricsPanel window={window()} />);
+  it("says behind its tip how long the points are kept, and why there are no percentiles", async () => {
+    render(<EngineMetricsPanel range={3600} onRange={() => {}} window={window()} />);
 
     await userEvent.click(screen.getByRole("button", { name: "About these figures" }));
-    expect(screen.getByText(/Restarting Spark Pulse loses this window/)).toBeInTheDocument();
+    expect(screen.getByText(/kept for 30 days/)).toBeInTheDocument();
     expect(screen.getByText(/Latency percentiles are not shown/)).toBeInTheDocument();
   });
 });
@@ -175,7 +174,7 @@ describe("the charts", () => {
 describe("the totals", () => {
   it("counts what the engine has done since it started, shortening a long count", () => {
     const samples = window().samples.map((s) => ({ ...s, completed_total: 1163, prompt_tokens_total: 606_532_087 }));
-    render(<EngineMetricsPanel window={window({ samples })} />);
+    render(<EngineMetricsPanel range={3600} onRange={() => {}} window={window({ samples })} />);
 
     const totals = screen.getByTestId("engine-metrics-totals");
     expect(totals).toHaveTextContent("Requests finished1,163");
@@ -185,9 +184,9 @@ describe("the totals", () => {
 
   it("leaves out what the engine does not count, and itself when that is everything", () => {
     const none = { completed_total: null, prompt_tokens_total: null, generation_tokens_total: null, preemptions_total: null };
-    const { rerender } = render(<EngineMetricsPanel window={window()} />);
+    const { rerender } = render(<EngineMetricsPanel range={3600} onRange={() => {}} window={window()} />);
     expect(screen.queryByText("Requests finished")).toBeNull();
-    rerender(<EngineMetricsPanel window={window({ samples: window().samples.map((s) => ({ ...s, ...none })) })} />);
+    rerender(<EngineMetricsPanel range={3600} onRange={() => {}} window={window({ samples: window().samples.map((s) => ({ ...s, ...none })) })} />);
     expect(screen.queryByTestId("engine-metrics-totals")).toBeNull();
   });
 });
@@ -197,16 +196,16 @@ describe("a window nothing was asked in", () => {
   const at = (over: Partial<EngineMetricSample>, i = 0) => sample({ ...quiet, t: T0 + i * 1200, ...over });
 
   it("is one sentence, not five lines at zero", () => {
-    render(<EngineMetricsPanel window={window({ samples: [0, 1, 2, 3].map((i) => at({}, i)) })} />);
+    render(<EngineMetricsPanel range={3600} onRange={() => {}} window={window({ samples: [0, 1, 2, 3].map((i) => at({}, i)) })} />);
 
-    expect(screen.getByTestId("engine-metrics-idle")).toHaveTextContent("Idle: no requests in the last 60 minutes.");
+    expect(screen.getByTestId("engine-metrics-idle")).toHaveTextContent("Idle: no requests in the last 1 h.");
     expect(screen.queryByRole("img")).toBeNull();
     expect(screen.getByText("Requests finished").parentElement).toHaveTextContent("9");
   });
 
   it("waits for a minute of quiet before it says so", () => {
     const quick = [0, 5, 10, 15].map((s) => at({ t: T0 + s }));
-    render(<EngineMetricsPanel window={window({ samples: quick })} />);
+    render(<EngineMetricsPanel range={3600} onRange={() => {}} window={window({ samples: quick })} />);
     expect(screen.queryByTestId("engine-metrics-idle")).toBeNull();
   });
 
@@ -248,7 +247,7 @@ describe("a counter reset", () => {
   });
 
   it("is explained as an engine restart, not drawn as a dip", () => {
-    render(<EngineMetricsPanel window={reset} />);
+    render(<EngineMetricsPanel range={3600} onRange={() => {}} window={reset} />);
 
     expect(screen.getByTestId("engine-metrics-reset")).toHaveTextContent(
       /counters restarted 1 time/,
@@ -260,7 +259,7 @@ describe("a counter reset", () => {
 
   it("pluralises several resets", () => {
     render(
-      <EngineMetricsPanel
+      <EngineMetricsPanel range={3600} onRange={() => {}}
         window={window({
           samples: [
             sample(),
@@ -277,7 +276,7 @@ describe("a counter reset", () => {
   });
 
   it("says nothing about resets when the counters only grew", () => {
-    render(<EngineMetricsPanel window={window()} />);
+    render(<EngineMetricsPanel range={3600} onRange={() => {}} window={window()} />);
 
     expect(screen.queryByTestId("engine-metrics-reset")).toBeNull();
   });

@@ -134,11 +134,32 @@ describe("NewRecipeModal", () => {
 
     await waitFor(() => expect(onSave).toHaveBeenCalled());
     const [url, init] = fetchMock().mock.calls[1];
-    expect(url).toBe("/api/custom-files/recipes/custom/my-recipe");
+    expect(url).toBe("/api/custom-files/recipes/custom/my-recipe?create=true");
     expect(init?.method).toBe("PUT");
     expect(JSON.parse(init?.body as string)).toEqual({ content: YAML });
     expect(onSave).toHaveBeenCalledWith("custom/my-recipe", "My Recipe", YAML);
     expect(onClose).toHaveBeenCalled();
+  });
+
+  it("asks before replacing a recipe that has the name", async () => {
+    const { onSave } = renderModal();
+    dropOn(yamlFile());
+    await screen.findByRole("heading", { name: "Preview the recipe" });
+    fetchMock().mockReturnValueOnce(
+      Promise.resolve({
+        ok: false,
+        status: 409,
+        json: () => Promise.resolve({ detail: { code: "recipe_exists", message: "taken" } }),
+      } as Response),
+    );
+    await userEvent.click(screen.getByRole("button", { name: /Save recipe/ }));
+
+    expect(await screen.findByText(/saved as my-recipe already exists/)).toBeInTheDocument();
+    expect(onSave).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: "Replace" }));
+
+    await waitFor(() => expect(onSave).toHaveBeenCalled());
+    expect(fetchMock().mock.calls.at(-1)?.[0]).toBe("/api/custom-files/recipes/custom/my-recipe?create=false");
   });
 
   it("surfaces the backend's reason for refusing the write", async () => {
@@ -314,12 +335,12 @@ describe("NewRecipeModal", () => {
     });
   });
 
-  it("closes from an upload-step preview rather than stepping back", async () => {
+  it("closes from an upload-step preview rather than stepping back, and says so", async () => {
     const { onClose } = renderModal();
 
     dropOn(yamlFile());
     await screen.findByRole("heading", { name: "Preview the recipe" });
-    await userEvent.click(screen.getByRole("button", { name: "Back" }));
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
 
     expect(onClose).toHaveBeenCalled();
   });

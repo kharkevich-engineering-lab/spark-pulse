@@ -23,6 +23,7 @@ Every payload carries a ``source`` label so the UI can tell them apart.
 
 from __future__ import annotations
 
+import glob
 import os
 import logging
 from pathlib import Path
@@ -341,7 +342,10 @@ def to_payload(
                 {
                     "name": lora.name,
                     "repo": lora.repo,
-                    "file": lora.file,
+                    # Whichever the recipe wrote, and the other is not there.
+                    **({"file": lora.file} if lora.file else {}),
+                    **({"files": dict(lora.files)} if lora.files else {}),
+                    **({"engines": list(lora.engines)} if lora.engines else {}),
                     "trigger": lora.trigger,
                     "scale": lora.scale,
                     "path": f"{LORA_DIR}/{lora.name}",
@@ -354,9 +358,16 @@ def to_payload(
                     continue
                 extra = next((d for d in downloads if d["repo"] == lora.repo), None)
                 if extra is None:
-                    downloads.append({"repo": lora.repo, "patterns": [lora.file]})
-                elif lora.file not in extra["patterns"]:
-                    extra["patterns"].append(lora.file)
+                    extra = {"repo": lora.repo, "patterns": []}
+                    downloads.append(extra)
+                # Every file, whichever engine the LoRA is for: `downloads`
+                # is the recipe's and names no engine.
+                for name in [lora.file] if lora.file else lora.files.values():
+                    # A pattern is a glob, and a file may be named with
+                    # brackets: escaped, it matches that file and no other.
+                    pattern = glob.escape(name)
+                    if pattern not in extra["patterns"]:
+                        extra["patterns"].append(pattern)
         if downloads:
             payload["downloads"] = downloads
         if recipe.keep_after_start:

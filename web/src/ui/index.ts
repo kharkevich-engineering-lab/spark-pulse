@@ -59,7 +59,7 @@ export type { SpinnerProps } from "./Spinner";
 export { StatusBadge, isSettling, statusTone, TONE_TEXT } from "./StatusBadge";
 export type { StatusBadgeProps, StatusTone } from "./StatusBadge";
 
-export { Tabs } from "./Tabs";
+export { Tabs, tabTips } from "./Tabs";
 export type { TabItem, TabsProps } from "./Tabs";
 
 export { Toggle } from "./Toggle";
@@ -83,3 +83,5 @@ export { ShellHeaderContext, useShellHeader, type ShellHeaderSlot } from "./Shel
 
 export { useSort, sortRows, nextSort } from "./sort";
 export type { SortDir, SortState, SortValue, SortProps } from "./sort";
+export { Tip, useTip, TIP_DELAY_MS } from "./Tooltip";
+export type { TipHandle } from "./Tooltip";

@@ -88,7 +88,7 @@ Generated from the app's OpenAPI schema by `scripts/generate-reference.py`. The 
 | `GET` | `/api/deployments/{deployment_id}` | One run, with its live phase. | `get_deployment` |
 | `GET` | `/api/deployments/{deployment_id}/logs` | The tail of a run's log, `lines` long. | `get_deployment_logs` |
 | `GET` | `/api/deployments/{deployment_id}/events` | This run's own timeline, newest first. | `get_deployment_events` |
-| `GET` | `/api/deployments/{deployment_id}/metrics` | The engine's own metrics for this deployment, as a bounded window. | `get_deployment_metrics` |
+| `GET` | `/api/deployments/{deployment_id}/metrics` | The engine's own metrics for this deployment over `window`. | `get_deployment_metrics` |
 | `GET` | `/api/scheduled-deploys` | Every scheduled run, or only the active ones. | `list_scheduled_deploys` |
 | `POST` | `/api/scheduled-deploys` | Start the downloads a run is missing, and deploy this request after them. | `schedule_deployment` |
 | `GET` | `/api/scheduled-deploys/{entry_id}` | One entry by id, so a caller holding one can follow it without the list. | `get_scheduled_deploy` |
@@ -277,7 +277,7 @@ Generated from the app's OpenAPI schema by `scripts/generate-reference.py`. The 
 | Method | Path | What it does | MCP tool |
 |---|---|---|---|
 | `GET` | `/api/memory` | One memory and GPU block per registered node, control plane first. | `get_memory` |
-| `GET` | `/api/memory/history` | GPU use, temperature, power and memory of every node over the last hour. | `get_usage_history` |
+| `GET` | `/api/memory/history` | GPU use, temperature, power and memory of every node over `window`. | `get_usage_history` |
 | `DELETE` | `/api/memory/processes/{pid}` | End one GPU process, on whichever node holds it. | `kill_gpu_process` |
 
 ### OCI collections
@@ -304,7 +304,7 @@ Generated from the app's OpenAPI schema by `scripts/generate-reference.py`. The 
 | `GET` | `/api/oci/recipes/meta/{recipe_name}` | Get metadata for a specific OCI-installed recipe. | `get_oci_recipe_meta` |
 | `GET` | `/api/oci/auto-update/settings` | Get auto-update configuration. | `get_oci_auto_update` |
 | `PUT` | `/api/oci/auto-update/settings` | Update auto-update configuration. | `set_oci_auto_update` |
-| `POST` | `/api/oci/auto-update/run` | Manually trigger an auto-update run. | `run_oci_auto_update` |
+| `POST` | `/api/oci/auto-update/run` | Run the recipe auto-update once, whether or not the switch is on. | `run_oci_auto_update` |
 | `POST` | `/api/oci/cache/clear` | Clear OCI meta cache. Optionally clear a specific cache entry. | `clear_oci_cache` |
 | `POST` | `/api/oci/background/start` | Start the background update checker. |  |
 | `POST` | `/api/oci/background/stop` | Stop the background update checker. |  |

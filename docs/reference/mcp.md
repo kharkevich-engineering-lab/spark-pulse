@@ -153,7 +153,7 @@ Generated from `spark_pulse/mcp_tools.py` by `scripts/generate-reference.py`. *K
 | `get_mod` | read | `GET /api/mods/{mod_id}` | One mod and its files |
 | `list_custom_mods` | read | `GET /api/custom-files/mods/list` | The mods written on this control plane |
 | `get_custom_mod` | read | `GET /api/custom-files/mods/{mod_id:path}` | A custom mod's files |
-| `save_custom_mod` | write | `PUT /api/custom-files/mods/{mod_id:path}` | Create or replace a custom mod from its files |
+| `save_custom_mod` | write | `PUT /api/custom-files/mods/{mod_id:path}` | Create a custom mod from its files, or write them into one that exists; on_existing says what happens to its other files |
 | `delete_custom_mod` | destructive | `DELETE /api/custom-files/mods/{mod_id:path}` | Remove a custom mod |
 | `list_oci_registries` | read | `GET /api/oci/registries` | The registries recipe collections come from (credentials masked) |
 | `add_oci_registry` | write | `POST /api/oci/registries` | Add a registry to fetch recipe collections from |
@@ -175,7 +175,7 @@ Generated from `spark_pulse/mcp_tools.py` by `scripts/generate-reference.py`. *K
 | `get_oci_recipe_meta` | read | `GET /api/oci/recipes/meta/{recipe_name}` | Where one installed OCI recipe came from |
 | `get_oci_auto_update` | read | `GET /api/oci/auto-update/settings` | Whether recipe auto-update is on, and whether it replaces local edits |
 | `set_oci_auto_update` | write | `PUT /api/oci/auto-update/settings` | Turn recipe auto-update on or off |
-| `run_oci_auto_update` | write | `POST /api/oci/auto-update/run` | Run the recipe auto-update once, now |
+| `run_oci_auto_update` | write | `POST /api/oci/auto-update/run` | Run the recipe auto-update once, now, whether or not it is switched on |
 | `clear_oci_cache` | write | `POST /api/oci/cache/clear` | Drop cached collection pulls, so the next read fetches again |
 | `list_engines` | read | `GET /api/engines` | Serving engines and their variants: capabilities, image ref and digest, platforms, enabled or not |
 | `get_engine` | read | `GET /api/engines/{engine}`, `GET /api/engines/{engine}/{variant}` | One engine variant's spec in full |
@@ -191,7 +191,7 @@ Generated from `spark_pulse/mcp_tools.py` by `scripts/generate-reference.py`. *K
 | `remove_deployment` | destructive | `DELETE /api/deployments/{id}` | Delete a run's record and history, stopping its containers first when it is still live. |
 | `get_deployment_logs` | read | `GET /api/deployments/{id}/logs` | The last lines of a run's engine log |
 | `get_deployment_events` | read | `GET /api/deployments/{id}/events` | A run's timeline, newest first: pulls, launches, readiness, errors |
-| `get_deployment_metrics` | read | `GET /api/deployments/{id}/metrics` | The engine's own metrics for the last hour: token throughput, requests, KV cache. |
+| `get_deployment_metrics` | read | `GET /api/deployments/{id}/metrics` | The engine's own metrics: token throughput, requests, KV cache. |
 | `list_scheduled_deploys` | read | `GET /api/scheduled-deploys` | Runs waiting for their model download to finish |
 | `get_scheduled_deploy` | read | `GET /api/scheduled-deploys/{entry_id}` | One scheduled run and its download |
 | `schedule_deployment` | write | `POST /api/scheduled-deploys` | Start the model's download and deploy this request when it finishes. |
@@ -236,7 +236,7 @@ Generated from `spark_pulse/mcp_tools.py` by `scripts/generate-reference.py`. *K
 | `get_node_host_key` | read | `GET /api/nodes/{node_id}/host-key` | The node's SSH host key fingerprint. Show it to the operator and have them confirm it before install_node_agent. |
 | `install_node_agent` | write | `POST /api/nodes/{node_id}/install` | Install, enrol and start the agent on a registered node over SSH. auth control_plane_key needs no secret; password and key pass their secret through this conversation |
 | `update_node_agent` | write | `POST /api/nodes/{node_id}/update` | Push the shipped agent to a peer over its agent stream |
-| `get_node_signals` | read | `GET /api/nodes/{node_id}/signals` | Memory pressure (PSI) and reclaim, compaction, OOM and swap rates for a node over the last hour, sampled every 5 seconds from its agent. |
+| `get_node_signals` | read | `GET /api/nodes/{node_id}/signals` | Memory pressure (PSI) and reclaim, compaction, OOM and swap rates for a node, sampled every 5 seconds from its agent. |
 | `get_node_health` | read | `GET /api/nodes/{node_id}/health` | The doctor's light checks as the background sweep last read them through the node's agent: findings (check, status, detail, remedy), when the node last answered, and `stale` with a reason when it could not be asked at the last sweep (the findings are then its previous ones, never a clean bill). |
 | `get_node_doctor_history` | read | `GET /api/nodes/{node_id}/doctor/history` | The doctor's kept history for a node, newest first: reads that found something or whose statuses changed (`diagnose`), each `treat`, one `repair` row per step (`via` helper, ssh or human, and whether it `applied`) and the sweep's `transition`s, with who ran it and how it was triggered. |
 | `get_node_events` | read | `GET /api/nodes/{node_id}/events` | The durable timeline of what a node's host reported, newest first: GPU Xid errors, OOM kills, reclaim stalls, RDMA registration failures, each with the process and container where there is one. |

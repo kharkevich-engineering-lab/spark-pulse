@@ -7,6 +7,7 @@ live immediately, with nothing to sync and nowhere else to look.
 """
 
 import asyncio
+from typing import Literal
 
 from fastapi import APIRouter, HTTPException, UploadFile, File, Form
 
@@ -95,17 +96,28 @@ def get_custom_recipe_content_endpoint(recipe_id: str):
 
 
 @router.put("/recipes/{recipe_id:path}")
-def save_custom_recipe_endpoint(recipe_id: str, content: dict):
+def save_custom_recipe_endpoint(recipe_id: str, content: dict, create: bool = False):
     """Save/update a custom recipe's YAML content.
 
     Content: {"content": "name: My Recipe\\nmodel: ..."}
+
+    With ``create`` a recipe of that name is refused with 409 (``detail.code``
+    is ``recipe_exists``) and left as it is.
     """
     yaml_content = content.get("content", "")
     if not yaml_content.strip():
         raise HTTPException(status_code=400, detail="YAML content cannot be empty")
     try:
-        save_custom_recipe(recipe_id, yaml_content)
+        save_custom_recipe(recipe_id, yaml_content, create=create)
         return {"saved": True}
+    except FileExistsError:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "recipe_exists",
+                "message": f"a recipe named {recipe_id} already exists",
+            },
+        ) from None
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
@@ -152,16 +164,31 @@ def get_custom_mod_files_endpoint(mod_id: str):
 
 
 @router.put("/mods/{mod_id:path}")
-def save_custom_mod_endpoint(mod_id: str, files: dict):
+def save_custom_mod_endpoint(
+    mod_id: str,
+    files: dict,
+    on_existing: Literal["merge", "refuse", "replace"] = "merge",
+):
     """Save files for a custom mod.
 
     files: {"run.sh": "...", "template.jinja": "..."}
+
+    ``on_existing`` is what happens to a mod of that name: ``merge`` writes the
+    files into it and keeps its others, ``refuse`` answers 409
+    (``detail.code`` is ``mod_exists``), ``replace`` leaves it with these files
+    only.
     """
     if not files:
         raise HTTPException(status_code=400, detail="Files cannot be empty")
     try:
-        save_custom_mod(mod_id, files)
+        save_custom_mod(mod_id, files, on_existing=on_existing)
         return {"saved": True}
+    except FileExistsError as e:
+        raise HTTPException(
+            status_code=409, detail={"code": "mod_exists", "message": str(e)}
+        ) from None
+    except ModUploadError as e:
+        raise _refusal(e) from e
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:

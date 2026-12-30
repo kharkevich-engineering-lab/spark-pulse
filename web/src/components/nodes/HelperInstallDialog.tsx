@@ -113,15 +113,15 @@ export default function HelperInstallDialog({ node, helper, onClose, onInstalled
       icon={<Wrench size={20} className="text-blue2" />}
       actions={
         done ? (
-          <Button size="sm" variant="primary" onClick={onClose}>
+          <Button tip={null} size="sm" variant="primary" onClick={onClose}>
             {t("common.close")}
           </Button>
         ) : (
           <>
-            <Button size="sm" onClick={onClose} disabled={installing}>
+            <Button tip={null} size="sm" onClick={onClose} disabled={installing}>
               {t("common.cancel")}
             </Button>
-            <Button size="sm" variant="primary" type="submit" form="helper-install" loading={installing} disabled={!ready}>
+            <Button tip={t("tips.helperInstallDialog.install")} size="sm" variant="primary" type="submit" form="helper-install" loading={installing} disabled={!ready}>
               {t(helperNeedsInstall(helper) ? "helper.install.install" : "helper.install.reinstall")}
             </Button>
           </>
@@ -149,7 +149,7 @@ export default function HelperInstallDialog({ node, helper, onClose, onInstalled
             {stored ? (
               <p className="flex flex-wrap items-center justify-between gap-2 text-[13px]">
                 <span>{t("helper.install.storedLogin", { user: node.ssh_user })}</span>
-                <Button size="sm" variant="ghost" onClick={() => setStored(false)} disabled={installing}>
+                <Button tip={t("tips.helperInstallDialog.otherLogin")} size="sm" variant="ghost" onClick={() => setStored(false)} disabled={installing}>
                   {t("helper.install.otherLogin")}
                 </Button>
               </p>
@@ -183,7 +183,7 @@ export default function HelperInstallDialog({ node, helper, onClose, onInstalled
                 <p className="text-[13px] font-medium">{t("helper.install.force")}</p>
                 <p className="text-[13px] text-muted">{t("helper.install.forceHint")}</p>
               </div>
-              <Toggle on={force} onChange={setForce} label={t("helper.install.force")} disabled={installing} />
+              <Toggle tip={t("tips.helperInstallDialog.forceHelper")} on={force} onChange={setForce} label={t("helper.install.force")} disabled={installing} />
             </div>
             <div className="rounded-md border border-line p-3 text-[13px]" data-testid="helper-host-key">
               <p className="font-medium">{t("nodes.install.hostKey")}</p>
@@ -197,7 +197,7 @@ export default function HelperInstallDialog({ node, helper, onClose, onInstalled
                   </p>
                 </>
               ) : error ? (
-                <Button size="sm" className="mt-2" onClick={() => void readHostKey()}>
+                <Button tip={t("tips.helperInstallDialog.checkHostKey")} size="sm" className="mt-2" onClick={() => void readHostKey()}>
                   {t("nodes.install.checkHostKey")}
                 </Button>
               ) : (

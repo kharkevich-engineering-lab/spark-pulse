@@ -72,7 +72,7 @@ export function RunsTable({ runs, nodes, onTeardown, benchmarks, pulls }: RunsTa
   const showUp = runs.some((run) => runTiming(run, t) !== "—");
   const { sorted, sortable } = useSort(runs, {
     run: (run) => run.name,
-    phase: (run) => run.status,
+    phase: (run) => run.phase ?? run.status,
     engine: (run) => run.engine ?? null,
     model: (run) => run.model || null,
     nodes: (run) => placement(run, t("runs.thisNode"), nodes),
@@ -92,19 +92,19 @@ export function RunsTable({ runs, nodes, onTeardown, benchmarks, pulls }: RunsTa
       <table className="w-full border-collapse text-[13px]" data-testid="runs-table">
         <thead>
           <tr className="border-b border-line">
-            <Th {...sortable("run")}>{t("overview.colRun")}</Th>
-            <Th {...sortable("phase")}>{t("overview.colPhase")}</Th>
-            <Th {...sortable("engine")}>{t("overview.colEngine")}</Th>
-            <Th {...sortable("model")}>{t("runs.model")}</Th>
-            <Th {...sortable("nodes")}>{t("overview.colNodes")}</Th>
-            <Th {...sortable("port")}>{t("overview.colPort")}</Th>
+            <Th tip={t("runsTable.tipRun")} {...sortable("run")}>{t("overview.colRun")}</Th>
+            <Th tip={t("runsTable.tipPhase")} {...sortable("phase")}>{t("overview.colPhase")}</Th>
+            <Th tip={t("runsTable.tipEngine")} {...sortable("engine")}>{t("overview.colEngine")}</Th>
+            <Th tip={t("runsTable.tipModel")} {...sortable("model")}>{t("runs.model")}</Th>
+            <Th tip={t("runsTable.tipNodes")} {...sortable("nodes")}>{t("overview.colNodes")}</Th>
+            <Th tip={t("runsTable.tipPort")} {...sortable("port")}>{t("overview.colPort")}</Th>
             {showThroughput && (
-              <Th numeric {...sortable("throughput")}>
+              <Th tip={t("runsTable.tipThroughput")} numeric {...sortable("throughput")}>
                 {t("runs.throughput")}
               </Th>
             )}
             {showUp && (
-              <Th numeric {...sortable("up")}>
+              <Th tip={t("runsTable.tipUp")} numeric {...sortable("up")}>
                 {t("overview.colUp")}
               </Th>
             )}

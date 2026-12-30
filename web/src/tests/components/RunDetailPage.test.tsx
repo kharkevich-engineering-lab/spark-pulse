@@ -985,8 +985,7 @@ describe("RunDetailPage engine metrics", () => {
       reason: null,
       detail: null,
       sample_interval_seconds: 5,
-      window_seconds: 3600,
-      volatile: true,
+      step_seconds: null,
       samples: [
         {
           t: 1_700_000_000,
@@ -1039,7 +1038,7 @@ describe("RunDetailPage engine metrics", () => {
 
     await expand("metrics job");
 
-    await waitFor(() => expect(fetchEngineMetrics).toHaveBeenCalledWith("m1"));
+    await waitFor(() => expect(fetchEngineMetrics).toHaveBeenCalledWith("m1", 3600));
     const row = within(screen.getByTestId("run-detail-m1"));
     expect(await row.findByText("Queue depth")).toBeInTheDocument();
     expect(row.getByText("Queue depth").parentElement).toHaveTextContent("12");

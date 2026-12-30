@@ -23,7 +23,14 @@ from pathlib import Path
 from typing import Annotated, Any, Literal, Union, get_args
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    ValidationError,
+    model_validator,
+)
 
 __all__ = [
     "RecipeV1",
@@ -320,11 +327,68 @@ class RecipeDownload(BaseModel):
 #: container, so nothing a path could be bent with.
 LORA_NAME_PATTERN = r"^[a-z0-9][a-z0-9_.-]*$"
 #: The file of its repository, as the repository names it: a relative path
-#: whose every part starts with a letter, a digit or ``_``, so it cannot be
-#: absolute and cannot climb.
-LORA_FILE_PATTERN = r"^[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$"
+#: whose every part starts with a letter, a digit, ``_``, ``(`` or ``[``, so
+#: it cannot be absolute and cannot climb. Spaces and brackets are allowed
+#: inside a part because repositories do name files so
+#: (``[FLUX.2.Klein]FilmStill_Redmond.safetensors``); a ``*`` or a ``?`` is
+#: not, and where the name becomes a download pattern its brackets are
+#: escaped (:func:`recipe_sources.to_payload`).
+LORA_FILE_PATTERN = (
+    r"^[A-Za-z0-9_(\[][A-Za-z0-9_.() \[\]-]*(/[A-Za-z0-9_(\[][A-Za-z0-9_.() \[\]-]*)*$"
+)
+#: A part of a LoRA that is several files: the transformer it is for, as the
+#: engine names it (``transformer``, ``transformer_2``).
+LORA_PART_PATTERN = r"^[a-z][a-z0-9_]*$"
 #: Where a run's LoRAs are found inside its container: ``<dir>/<name>``.
 LORA_DIR = "/loras"
+#: The name every LoRA's file has in its directory there.
+LORA_FILE_NAME = "adapter_model.safetensors"
+#: Engines that are told which LoRA to use by a call that changes the server,
+#: until the next call. Every other engine takes it in the request it is for.
+#: By name, like :data:`engine_metrics.METRICS_BY_ENGINE`: it is a fact about
+#: the server's API, which no spec in an index says.
+LORA_BY_CALL = frozenset({"sglang-diffusion"})
+
+
+def lora_use(engine: str, lora: dict[str, Any]) -> dict[str, Any]:
+    """How a client of a run on ``engine`` makes it use ``lora``.
+
+    ``request``: fields to add to the body of the request the LoRA is for.
+    ``call``: a POST to the run's own port, before the requests it is for,
+    and ``off`` the one that ends it. A client follows whichever it is given
+    and needs to know no engine.
+    """
+    path = f"{LORA_DIR}/{lora['name']}"
+    scale = lora.get("scale", 1.0)
+    off = {"path": "/v1/unmerge_lora_weights", "body": {}}
+    if lora.get("files"):
+        # One adapter per part, each on its own transformer, in one call.
+        parts = sorted(lora["files"])
+        return {
+            "call": {
+                "path": "/v1/set_lora",
+                "body": {
+                    "lora_nickname": [f"{lora['name']}-{part}" for part in parts],
+                    "lora_path": [f"{path}/{part}.safetensors" for part in parts],
+                    "target": parts,
+                    "strength": [scale] * len(parts),
+                },
+            },
+            "off": off,
+        }
+    if engine in LORA_BY_CALL:
+        return {
+            "call": {
+                "path": "/v1/set_lora",
+                "body": {
+                    "lora_nickname": lora["name"],
+                    "lora_path": f"{path}/{LORA_FILE_NAME}",
+                    "strength": scale,
+                },
+            },
+            "off": off,
+        }
+    return {"request": {"lora": {"name": lora["name"], "path": path, "scale": scale}}}
 
 
 class RecipeLora(BaseModel):
@@ -335,11 +399,31 @@ class RecipeLora(BaseModel):
     name: str = Field(pattern=LORA_NAME_PATTERN)
     #: The repository id, ``owner/name``, and the file of it that is the LoRA.
     repo: str = Field(pattern=REPO_ID_PATTERN)
-    file: str = Field(pattern=LORA_FILE_PATTERN)
+    file: str | None = Field(default=None, pattern=LORA_FILE_PATTERN)
+    #: In place of ``file``, for a LoRA that is one file per transformer of
+    #: the model (Wan 2.2's high- and low-noise pair): the file for each, by
+    #: the name the engine gives that transformer. Only an engine that is told
+    #: by a call takes one; on any other the plan leaves it out and says so.
+    files: dict[
+        Annotated[str, StringConstraints(pattern=LORA_PART_PATTERN)],
+        Annotated[str, StringConstraints(pattern=LORA_FILE_PATTERN)],
+    ] = Field(default_factory=dict)
+    #: The engines it is offered on; empty is every engine of the recipe.
+    #: A LoRA's file suits an engine or does not, and that is found by trying:
+    #: a plan on an engine not named here leaves the LoRA out.
+    engines: list[str] = Field(default_factory=list)
     #: What a prompt has to say for the LoRA to act; empty when it needs none.
     trigger: str = ""
     #: The strength its authors made it for.
     scale: float = Field(default=1.0, gt=0)
+
+    @model_validator(mode="after")
+    def _one_of_file_and_files(self) -> RecipeLora:
+        if bool(self.file) == bool(self.files):
+            raise ValueError(
+                f"loras: {self.name} needs either 'file' or 'files', and not both"
+            )
+        return self
 
 
 class RecipeV2(BaseModel):
@@ -413,6 +497,14 @@ class RecipeV2(BaseModel):
 
     @model_validator(mode="after")
     def _check_lora_names(self) -> RecipeV2:
+        known = set(self.engine_names())
+        for lora in self.loras:
+            strangers = sorted(set(lora.engines) - known)
+            if strangers:
+                raise ValueError(
+                    f"loras: {lora.name} names {', '.join(strangers)}, which is "
+                    "not an engine of this recipe"
+                )
         names = [lora.name for lora in self.loras]
         twice = sorted({n for n in names if names.count(n) > 1})
         if twice:

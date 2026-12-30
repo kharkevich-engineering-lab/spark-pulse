@@ -1212,8 +1212,8 @@ def _restore_to_original(record: dict) -> None:
 def estimate_minutes(run: dict) -> int:
     """How long a trial of this run takes, from the run's own measured speed.
 
-    Four legs, each a settle, the benchmark's requests at the speed the run
-    last measured (prefill and decode) and a fixed overhead. A run never
+    Every leg of ``PLAN`` at the speed the run last measured (prefill and
+    decode) with a fixed overhead, and the settles between them. A run never
     measured gets ``DEFAULT_MINUTES``.
     """
     try:

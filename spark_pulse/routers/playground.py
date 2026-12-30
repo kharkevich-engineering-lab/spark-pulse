@@ -27,6 +27,7 @@ from starlette.background import BackgroundTask
 
 from spark_pulse.config import config
 from spark_pulse.tools import playground as engine_calls
+from spark_pulse.tools.recipe_schema import LORA_NAME_PATTERN
 
 router = APIRouter(prefix="/api/playground", tags=["playground"])
 
@@ -173,7 +174,7 @@ class ChatMessage(_Strict):
 
 class ChatRequest(_Strict):
     messages: list[ChatMessage] = Field(min_length=1, max_length=MAX_MESSAGES)
-    max_tokens: int = Field(default=1024, ge=1, le=engine_calls.MAX_TOKENS)
+    max_tokens: int = Field(default=4096, ge=1, le=engine_calls.MAX_TOKENS)
     temperature: float | None = Field(default=None, ge=0, le=2)
     thinking: bool | None = None
 
@@ -223,6 +224,9 @@ class ImageRequest(_Strict):
     size: str | None = Field(default=None, pattern=r"^\d{2,4}x\d{2,4}$")
     steps: int | None = Field(default=None, ge=1, le=100)
     seed: int | None = Field(default=None, ge=0, le=2**31 - 1)
+    #: One of the run's LoRAs, by name. How the engine is given it is the
+    #: server's to know (the run's `use`); a page sends the name alone.
+    lora: Annotated[str, StringConstraints(pattern=LORA_NAME_PATTERN)] | None = None
 
 
 class SpeechRequest(_Strict):
@@ -386,7 +390,7 @@ async def image(run_id: str, req: ImageRequest, request: Request):
         run_id,
         "image",
         lambda t: engine_calls.paint(
-            t, req.prompt, size=req.size, steps=req.steps, seed=req.seed
+            t, req.prompt, size=req.size, steps=req.steps, seed=req.seed, lora=req.lora
         ),
     )
 

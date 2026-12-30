@@ -17,7 +17,7 @@ import { Navigate, useSearchParams } from "react-router-dom";
 import { useI18n } from "@/lib/i18n";
 import { useConfig } from "@/lib/config";
 import { latestMeasured } from "@/lib/benchmarks";
-import { fetchBenchmarks, fetchNodes, removeDeployment, stopDeployment, cancelScheduledDeploy } from "@/lib/api";
+import { fetchBenchmarks, fetchNodes, removeDeployment, stopDeployment } from "@/lib/api";
 import { latestPullProgress } from "@/lib/operations";
 import { useQuery } from "@/hooks/useQuery";
 import ReadError from "@/components/ReadError";
@@ -33,17 +33,17 @@ import {
   Toolbar,
   SearchInput,
   matchesQuery,
-  Skeleton,
-} from "@/ui";
+  Skeleton, tabTips } from "@/ui";
 import RunRow from "@/components/RunRow";
 import { RunsTable, runPath, teardownKind } from "@/components/RunsTable";
 import { useMediaQuery } from "@/hooks/useMediaQuery";
+import CancelWaitingDialog from "@/components/CancelWaitingDialog";
 import WaitingRunRow from "@/components/WaitingRunRow";
 import { useWaitingDeploys } from "@/hooks/useWaitingDeploys";
 import BenchmarkLauncher from "@/components/BenchmarkLauncher";
 import { Rocket, Terminal } from "lucide-react";
 import { openCommandPalette } from "@/components/CommandPalette";
-import type { BenchmarkResult, Deployment } from "@/lib/types";
+import type { BenchmarkResult, Deployment, ScheduledDeploy } from "@/lib/types";
 
 export type RunTab = "live" | "finished";
 
@@ -112,6 +112,7 @@ export default function RunsPage() {
     chosenTab ?? (live.length === 0 && waitingCount === 0 && finished.length > 0 ? "finished" : "live");
 
   const [teardownTarget, setTeardownTarget] = useState<Deployment | null>(null);
+  const [cancelTarget, setCancelTarget] = useState<ScheduledDeploy | null>(null);
   const [alertModal, setAlertModal] = useState<{ title: string; message: string } | null>(null);
   const [benchmarkTarget, setBenchmarkTarget] = useState<Deployment | null>(null);
 
@@ -168,19 +169,10 @@ export default function RunsPage() {
   const nothingAtAll =
     !loading && !error && live.length === 0 && waitingCount === 0 && finished.length === 0;
 
-  const cancelWaiting = async (id: string) => {
-    try {
-      await cancelScheduledDeploy(id);
-    } catch (e) {
-      setAlertModal({ title: t("common.error"), message: e instanceof Error ? e.message : t("common.unknownError") });
-    }
-    void refetchWaiting();
-  };
-
   const waitingRows = waiting.length > 0 && (
     <div className="space-y-2" data-testid="waiting-runs">
       {waiting.map((w) => (
-        <WaitingRunRow key={w.entry.id} waiting={w} onCancel={() => void cancelWaiting(w.entry.id)} />
+        <WaitingRunRow key={w.entry.id} waiting={w} onCancel={() => setCancelTarget(w.entry)} />
       ))}
     </div>
   );
@@ -194,7 +186,7 @@ export default function RunsPage() {
         title={t("runs.heading")}
         description={t("runs.counts", { live: live.length, finished: finished.length })}
         actions={
-          <Button variant="primary" icon={Rocket} onClick={openCommandPalette}>
+          <Button tip={t("tips.runsPage.deploy")} variant="primary" icon={Rocket} onClick={openCommandPalette}>
             {t("overview.deploy")}
           </Button>
         }
@@ -202,12 +194,12 @@ export default function RunsPage() {
 
       {/* Search, then the filters — the order every list page uses. */}
       <Toolbar>
-        <SearchInput value={query} onChange={setQuery} label={t("runs.search")} clearLabel={t("common.clear")} />
+        <SearchInput tip={t("tips.runsPage.searchRuns")} value={query} onChange={setQuery} label={t("runs.search")} clearLabel={t("common.clear")} />
         <Tabs
           label={t("runs.heading")}
           value={tab}
           onChange={(id) => setChosenTab(id as RunTab)}
-          tabs={tabs}
+          tabs={tabTips(tabs, { live: t("tips.runsPage.tabLive"), finished: t("tips.runsPage.tabFinished") })}
         />
       </Toolbar>
 
@@ -259,6 +251,17 @@ export default function RunsPage() {
           />
         );
       })()}
+
+      {cancelTarget && (
+        <CancelWaitingDialog
+          entry={cancelTarget}
+          onClose={() => setCancelTarget(null)}
+          onDone={() => void refetchWaiting()}
+          onError={(e) =>
+            setAlertModal({ title: t("common.error"), message: e instanceof Error ? e.message : t("common.unknownError") })
+          }
+        />
+      )}
 
       {alertModal && (
         <AlertModal

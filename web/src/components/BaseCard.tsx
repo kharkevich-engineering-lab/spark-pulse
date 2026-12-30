@@ -3,6 +3,7 @@
 Shared layout: icon + title at top, description, optional badge row, chevron arrow.
 */
 
+import { Tip } from "@/ui";
 import { ChevronRight, Trash2 } from "lucide-react";
 
 interface BaseCardProps {
@@ -76,7 +77,7 @@ export default function BaseCard({ icon, title, subtitle, description, badges, o
           {onDelete && (
             // `stopPropagation`, because the whole card is the open action and
             // a delete that also opened what it deleted would be a trap.
-            <button
+            <Tip text={null}><button
               type="button"
               aria-label={deleteLabel}
               title={deleteLabel}
@@ -87,7 +88,7 @@ export default function BaseCard({ icon, title, subtitle, description, badges, o
               className="p-1 rounded text-text-muted hover:text-danger hover:bg-danger/10 transition-colors"
             >
               <Trash2 size={15} />
-            </button>
+            </button></Tip>
           )}
           {!disabled && <ChevronRight size={16} className="text-text-muted group-hover:text-blue2 transition-colors" />}
         </div>

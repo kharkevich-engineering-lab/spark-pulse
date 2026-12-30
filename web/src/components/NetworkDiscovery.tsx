@@ -1,21 +1,15 @@
-/** Network discovery and fabric validation, at the foot of the Fleet page.
+/** This host's own network, at the foot of the Fleet page: its interfaces, its
+ * RoCE devices and the NCCL variables a multi-node launch will be given.
  *
- * This used to be a card in Settings, under a "Cluster" tab whose only other
- * control was a toggle nothing read. It describes this host — its interfaces,
- * its RoCE devices, the NCCL variables a multi-node launch will be given —
- * and the machines are managed here, under the node registry.
- *
- * It is collapsed, and last. An operator reads the list of machines and what
- * their cables are doing; a scan of the LAN is what you reach for when a
- * machine you expected is not in that list, which is once, not every time the
- * page is opened.
+ * It looks for no other machine; Scan, in the node registry, does that. It is
+ * collapsed, and last: it is read when a link misbehaves, not on every visit.
  */
 
 import { useState } from "react";
 import { AlertCircle, Check, ChevronDown, ChevronRight, Radio, Wifi, WifiOff } from "lucide-react";
 import { runDiscovery, type DiscoveryResult, type ValidationResult } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
-import { Button, Code, ErrorLine } from "@/ui";
+import { Button, Code, ErrorLine, Tip } from "@/ui";
 
 
 export default function NetworkDiscovery() {
@@ -42,19 +36,19 @@ export default function NetworkDiscovery() {
 
   return (
     <section data-testid="network-discovery" className="rounded-md border border-line bg-surface">
-      <button
+      <Tip text={t("tips.networkDiscovery.toggleDiscoverySection")}><button
         type="button"
         onClick={() => setOpen((o) => !o)}
         aria-expanded={open}
         className="flex w-full items-center gap-2 px-4 py-2.5 text-left text-[14px] font-semibold hover:text-blue2 transition-colors duration-200"
       >
         {open ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
-        {t("fleet.discover")}
-      </button>
+        {t("fleet.hostNetwork")}
+      </button></Tip>
 
       {open && (
         <div className="space-y-4 border-t border-line p-4">
-          <Button size="sm" icon={Radio} loading={discoveryLoading} onClick={handleDiscover}>
+          <Button tip={t("tips.networkDiscovery.detectHostNetwork")} size="sm" icon={Radio} loading={discoveryLoading} onClick={handleDiscover}>
             {t("settings.discover")}
           </Button>
 

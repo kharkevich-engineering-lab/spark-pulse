@@ -232,6 +232,26 @@ describe("compare selection", () => {
     expect(await screen.findByTestId("where")).toHaveTextContent("/benchmarking/compare?ids=new,old");
   });
 
+  it("leaves out a ticked benchmark that has since been deleted", async () => {
+    const user = userEvent.setup();
+    const third = benchmark({ benchmark_id: "third", started_at: "2026-01-01T00:00:00+00:00" });
+    const running = measuring({ benchmark_id: "busy", recipe_name: "Busy" });
+    vi.mocked(fetchBenchmarks).mockResolvedValue([FASTER, OLD, third, running]);
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      show();
+      const boxes = await screen.findAllByRole("checkbox", { name: "Select Qwen3 8B to compare" });
+      for (const box of boxes) await user.click(box);
+      expect(screen.getByRole("button", { name: "Compare 3" })).toBeEnabled();
+      vi.mocked(fetchBenchmarks).mockResolvedValue([FASTER, third]);
+      await vi.advanceTimersByTimeAsync(10_000);
+      await user.click(await screen.findByRole("button", { name: "Compare 2" }));
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(await screen.findByTestId("where")).toHaveTextContent("/benchmarking/compare?ids=new,third");
+  });
+
   it("refuses to compare different kinds, in words", async () => {
     const user = userEvent.setup();
     vi.mocked(fetchBenchmarks).mockResolvedValue([

@@ -56,11 +56,12 @@ import {
   StatusBadge,
   Tabs,
   isSettling,
-  Skeleton,
-} from "@/ui";
+  Skeleton, tabTips } from "@/ui";
 import EventStreamViewer from "@/components/EventStreamViewer";
 import RankList, { hasRanksToShow } from "@/components/RankList";
 import EngineMetricsPanel from "@/components/EngineMetrics";
+import { useMetricWindow } from "@/hooks/useMetricWindow";
+import { LIVE_WINDOW } from "@/lib/metricHistory";
 import ServesChip from "@/components/ServesChip";
 import BenchmarkLauncher from "@/components/BenchmarkLauncher";
 import { CurlExample, Endpoint, endpointUrl, firstWordReading, placement } from "@/components/RunRow";
@@ -208,35 +209,13 @@ export default function RunDetailPage() {
   // ── The engine's metrics window ──────────────────────────────────────────
   // Asked for whatever the state: a stopped run answers "there is no engine
   // to ask", which is worth showing. A missed poll keeps the last window.
-  const [metrics, setMetrics] = useState<EngineMetricsWindow | null>(null);
-  const [metricsLoading, setMetricsLoading] = useState(true);
-  const [metricsError, setMetricsError] = useState<string | null>(null);
-  useEffect(() => {
-    let alive = true;
-    setMetrics(null);
-    setMetricsLoading(true);
-    setMetricsError(null);
-    const load = () =>
-      fetchEngineMetrics(id)
-        .then((w) => {
-          if (!alive) return;
-          // A window is only ever this run's: one for another run is dropped.
-          setMetrics(w && w.deployment_id === id ? w : null);
-          setMetricsLoading(false);
-          setMetricsError(null);
-        })
-        .catch((e: unknown) => {
-          if (!alive) return;
-          setMetricsLoading(false);
-          setMetricsError(e instanceof Error ? e.message : String(e));
-        });
-    void load();
-    const timer = setInterval(load, METRICS_POLL_MS);
-    return () => {
-      alive = false;
-      clearInterval(timer);
-    };
-  }, [id]);
+  const [metricsRange, setMetricsRange] = useState<number>(LIVE_WINDOW);
+  const { data: metrics, loading: metricsLoading, error: metricsError } = useMetricWindow<EngineMetricsWindow>(
+    `${id}|${metricsRange}`,
+    // A window is only ever this run's: one for another run is dropped.
+    () => fetchEngineMetrics(id, metricsRange).then((w) => (w && w.deployment_id === id ? w : null)),
+    METRICS_POLL_MS,
+  );
 
   // ── The stored timeline, read once; live frames land on top of it ────────
   const [history, setHistory] = useState<{ events: DeploymentEvent[]; total: number } | null>(null);
@@ -417,7 +396,7 @@ export default function RunDetailPage() {
         actions={
           <>
             {live && benchmarkKind(run.serves) !== null && (
-              <Button
+              <Button tip={t("tips.runDetailPage.benchmark")}
                 icon={Flame}
                 onClick={() => setBenchmarkOpen(true)}
                 disabled={run.status !== "running" || measuring}
@@ -427,7 +406,7 @@ export default function RunDetailPage() {
               </Button>
             )}
             {live && config?.playground_enabled && playable(run.serves) && (
-              <Button
+              <Button tip={t("tips.runDetailPage.tryIt")}
                 icon={FlaskConical}
                 onClick={() => navigate(`/playground?run=${encodeURIComponent(run.id)}`)}
                 disabled={run.status !== "running"}
@@ -435,11 +414,11 @@ export default function RunDetailPage() {
                 {t("runs.tryIt")}
               </Button>
             )}
-            <Button
+            <Button tip={t("tips.runDetailPage.teardown")}
+              title={settling ? t("runs.settling") : undefined}
               variant="danger"
               icon={TeardownIcon}
               disabled={settling}
-              title={settling ? t("runs.settling") : label}
               onClick={() => setConfirming(true)}
             >
               {label}
@@ -475,11 +454,11 @@ export default function RunDetailPage() {
         value={tab}
         onChange={setTab}
         className="mb-4"
-        tabs={[
+        tabs={tabTips([
           { id: "overview", label: t("runs.tabOverview") },
           { id: "logs", label: t("runs.logs") },
           { id: "events", label: t("runs.tabEvents"), count: timeline.total },
-        ]}
+        ], { overview: t("tips.runDetailPage.tabOverview"), logs: t("tips.runDetailPage.tabLogs"), events: t("tips.runDetailPage.tabEvents") })}
       />
 
       {tab === "overview" && (
@@ -488,10 +467,10 @@ export default function RunDetailPage() {
         <div className="space-y-3">
           <ErrorLine>{run.error_message}</ErrorLine>
           <StatStrip data-testid="run-figures">
-            <Stat label={live ? t("runs.serving") : t("runs.ended")}>
+            <Stat tip={t("tips.runDetailPage.runTiming")} label={live ? t("runs.serving") : t("runs.ended")}>
               <p className={READING}>{runTiming(run, t)}</p>
             </Stat>
-            <Stat label={t("runs.throughput")}>
+            <Stat tip={t("tips.runDetailPage.lastBenchmark")} label={t("runs.throughput")}>
               {benchmark ? (
                 <p className={cn(READING, measuring && "animate-pulse text-blue2")}>{throughputOf(benchmark, t)}</p>
               ) : (
@@ -499,7 +478,7 @@ export default function RunDetailPage() {
               )}
             </Stat>
             {firstWord && (
-              <Stat label={t("runs.firstToken")}>
+              <Stat tip={t("tips.runDetailPage.firstWord")} label={t("runs.firstToken")}>
                 <p className={READING}>{firstWord}</p>
               </Stat>
             )}
@@ -507,7 +486,7 @@ export default function RunDetailPage() {
           {/* A failed read is not "no metrics yet"; the last window stays. */}
           <ReadError what={t("readErrors.benchmarks")} error={benchmarksError} onRetry={refetchBenchmarks} />
           {live && metricsError && <ErrorLine>{t("readErrors.failed", { what: t("readErrors.metrics"), error: metricsError })}</ErrorLine>}
-          {live && (!metricsError || metrics) && <EngineMetricsPanel window={metrics} loading={metricsLoading} />}
+          {live && (!metricsError || metrics) && <EngineMetricsPanel window={metrics} loading={metricsLoading} range={metricsRange} onRange={setMetricsRange} />}
           <div className="grid grid-cols-1 items-start gap-3 min-[1100px]:grid-cols-2">
             <div className="min-w-0 space-y-3">
           <Section title={t("runs.details")}>
@@ -569,7 +548,7 @@ export default function RunDetailPage() {
           title={t("runs.recentEvents")}
           actions={
             timeline.events.length > RECENT_EVENTS ? (
-              <Button size="sm" variant="ghost" onClick={() => setTab("events")}>
+              <Button tip={t("tips.runDetailPage.allEvents")} size="sm" variant="ghost" onClick={() => setTab("events")}>
                 {t("runs.allEvents")}
               </Button>
             ) : undefined

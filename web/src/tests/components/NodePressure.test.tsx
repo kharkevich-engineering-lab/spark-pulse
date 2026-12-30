@@ -37,8 +37,7 @@ function win(over: Partial<NodeSignalsWindow> = {}): NodeSignalsWindow {
     reason: null,
     detail: null,
     sample_interval_seconds: 5,
-    window_seconds: 3600,
-    volatile: true,
+    step_seconds: null,
     started_at: T0,
     series: Array.from({ length: 6 }, (_, i) => sample(i)),
     ...over,
@@ -110,22 +109,24 @@ describe("NodePressure", () => {
   });
 
   describe("mergeSignals", () => {
+    const WINDOW = 10;
+
     it("appends only newer readings and takes the newest status", () => {
       const prev = win({ series: [sample(0), sample(1)] });
       const next = win({ series: [sample(1), sample(2)], available: false, reason: "no_psi" });
-      const merged = mergeSignals(prev, next)!;
+      const merged = mergeSignals(prev, next, WINDOW)!;
       expect(merged.series.map((s) => s.t)).toEqual([T0, T0 + 5, T0 + 10]);
       expect(merged.reason).toBe("no_psi");
     });
 
-    it("caps at what the control plane keeps", () => {
-      const prev = win({ window_seconds: 15, series: [sample(0), sample(1), sample(2)] });
-      const next = win({ window_seconds: 15, series: [sample(3)] });
-      expect(mergeSignals(prev, next)!.series.map((s) => s.t)).toEqual([T0 + 5, T0 + 10, T0 + 15]);
+    it("drops what left the window", () => {
+      const prev = win({ series: [sample(0), sample(1), sample(2)] });
+      const next = win({ series: [sample(3)] });
+      expect(mergeSignals(prev, next, WINDOW)!.series.map((s) => s.t)).toEqual([T0 + 5, T0 + 10, T0 + 15]);
     });
 
     it("asks for a fresh load when the control plane restarted", () => {
-      expect(mergeSignals(win(), win({ started_at: T0 + 99 }))).toBeNull();
+      expect(mergeSignals(win(), win({ started_at: T0 + 99 }), WINDOW)).toBeNull();
     });
   });
 

@@ -1,8 +1,8 @@
 /** The Playground page and its panels, against a mocked client.
  *
  * What is checked is what the page promises: only ready runs, a verdict in
- * plain words, a panel for each kind, nothing stored, and a model's words drawn
- * as text.
+ * plain words, a panel for each kind, state kept by run and calls that outlive
+ * the page, and a model's words drawn as text.
  */
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -10,6 +10,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import PlaygroundPage from "@/pages/PlaygroundPage";
+import { forgetForTests, readKept, runningCalls } from "@/lib/playgroundStore";
 import type { CheckResult, PlaygroundRun } from "@/lib/playground";
 
 vi.mock("@/lib/playground", async () => {
@@ -84,6 +85,7 @@ function show(runs: PlaygroundRun[], at = "/playground", registry: Partial<Clust
 }
 
 beforeEach(() => {
+  forgetForTests();
   vi.resetAllMocks();
   vi.mocked(fetchNodes).mockResolvedValue([]);
 });
@@ -299,17 +301,74 @@ describe("leaving, and what the screen says", () => {
     expect(screen.queryByText(/aborted/)).toBeNull();
   });
 
-  it("ends a panel's call when the page is left", async () => {
+  it("lets a panel's call go on when the page is left, and has its answer on coming back", async () => {
     let signal: AbortSignal | undefined;
+    let answer: (value: Awaited<ReturnType<typeof api.embedTexts>>) => void = () => {};
     vi.mocked(api.embedTexts).mockImplementation((_i, _t, s) => {
       signal = s;
-      return new Promise(() => {});
+      return new Promise((resolve) => (answer = resolve));
     });
-    const { unmount } = show([run({ kind: "embedding" })]);
+    const first = show([run({ kind: "embedding" })]);
     await userEvent.type(await screen.findByLabelText("Text"), "a");
     await userEvent.click(screen.getByRole("button", { name: "Embed" }));
-    unmount();
+    expect(runningCalls()).toBe(1);
+    first.unmount();
+    // Leaving ends nothing: the call is the run's.
+    expect(signal?.aborted).toBe(false);
+    answer({ dimensions: 768, tokens: 1, norms: [1], preview: [[0.1, 0.2]], similarity: null, seconds: 0.2 });
+    await waitFor(() => expect(runningCalls()).toBe(0));
+
+    show([run({ kind: "embedding" })]);
+    // What was typed and what came back are both there, and nothing is busy.
+    expect(await screen.findByLabelText("Text")).toHaveValue("a");
+    expect(screen.getByText(/768/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
+  });
+
+  it("Stop ends a call under way and frees the panel", async () => {
+    let signal: AbortSignal | undefined;
+    vi.mocked(api.embedTexts).mockImplementation(
+      (_i, _t, s) =>
+        new Promise((_, reject) => {
+          signal = s;
+          s?.addEventListener("abort", () => reject(Object.assign(new Error("aborted"), { name: "AbortError" })));
+        }),
+    );
+    show([run({ kind: "embedding" })]);
+    await userEvent.type(await screen.findByLabelText("Text"), "a");
+    await userEvent.click(screen.getByRole("button", { name: "Embed" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Stop" }));
     expect(signal?.aborted).toBe(true);
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Stop" })).toBeNull());
+    expect(runningCalls()).toBe(0);
+    expect(screen.queryByText(/aborted/)).toBeNull();
+  });
+
+  it("keeps each run's own state, and Clear forgets every run's after asking", async () => {
+    show([run({ kind: "embedding" }), run({ id: "r2", model: "org/other", kind: "embedding" })]);
+    await userEvent.type(await screen.findByLabelText("Text"), "for the first");
+    await userEvent.selectOptions(screen.getByTestId("playground-run"), "r2");
+    expect(await screen.findByLabelText("Text")).toHaveValue("");
+    await userEvent.type(screen.getByLabelText("Text"), "for the second");
+    await userEvent.selectOptions(screen.getByTestId("playground-run"), "r1");
+    expect(await screen.findByLabelText("Text")).toHaveValue("for the first");
+
+    await userEvent.click(screen.getByRole("button", { name: "Clear this history" }));
+    // Asked first: nothing is gone until it is confirmed.
+    expect(readKept("r2", "first", "")).toBe("for the second");
+    const dialog = await screen.findByRole("dialog");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Clear this history" }));
+    await waitFor(() => expect(screen.getByLabelText("Text")).toHaveValue(""));
+    expect(readKept("r2", "first", "")).toBe("");
+  });
+
+  it("starts a chat with room for a long answer unless the options say otherwise", async () => {
+    vi.mocked(api.streamChat).mockResolvedValue({ complete: true });
+    show([run()]);
+    await openOptions();
+    expect(screen.getByLabelText("Max tokens")).toHaveValue(4096);
+    await userEvent.type(screen.getByRole("textbox", { name: /message/i }), "hi{Enter}");
+    await waitFor(() => expect(vi.mocked(api.streamChat).mock.calls[0][2]).toMatchObject({ max_tokens: 4096 }));
   });
 
   it("keeps the options behind one fold and says how many differ", async () => {
@@ -488,6 +547,55 @@ describe("the other kinds", () => {
     await userEvent.type(screen.getByLabelText("Steps"), "4");
     await userEvent.click(screen.getByRole("button", { name: "Make a picture" }));
     await waitFor(() => expect(vi.mocked(api.makeImage).mock.calls[1][1]).toMatchObject({ seed: 7, steps: 4 }));
+  });
+
+  it("image: a run's LoRA is picked by name, and its words go into the prompt once", async () => {
+    vi.mocked(api.makeImage).mockResolvedValue({ seconds: 2.5, seed: 1, lora: "ink", bytes: 5, decodable: true, mime: "image/png", width: 8, height: 8, image_base64: btoa("png") });
+    show([run({ kind: "image", loras: [{ name: "ink", trigger: "ink wash style", scale: 0.8 }, { name: "plain", trigger: "", scale: 1 }] })]);
+    await userEvent.type(await screen.findByLabelText("Prompt"), "a lighthouse");
+    await userEvent.selectOptions(screen.getByLabelText("LoRA"), "ink");
+    await userEvent.click(screen.getByRole("button", { name: 'Add "ink wash style" to the prompt' }));
+    expect(screen.getByLabelText("Prompt")).toHaveValue("ink wash style a lighthouse");
+    // Said once: the offer goes when the prompt has the words.
+    expect(screen.queryByRole("button", { name: /to the prompt/ })).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Make a picture" }));
+    expect(await screen.findByText("LoRA ink")).toBeInTheDocument();
+    expect(vi.mocked(api.makeImage).mock.calls[0][1]).toMatchObject({ lora: "ink", prompt: "ink wash style a lighthouse" });
+    // One that needs no words offers none, and none chosen sends none.
+    await userEvent.selectOptions(screen.getByLabelText("LoRA"), "plain");
+    expect(screen.queryByRole("button", { name: /to the prompt/ })).not.toBeInTheDocument();
+    await userEvent.selectOptions(screen.getByLabelText("LoRA"), "");
+    await userEvent.click(screen.getByRole("button", { name: "Make a picture" }));
+    await waitFor(() => expect(vi.mocked(api.makeImage).mock.calls[1][1].lora).toBeUndefined());
+  });
+
+  it("image: earlier pictures stay in a row, can be shown again and removed", async () => {
+    const shot = (seed: number) => ({ seconds: 1, seed, bytes: 5, decodable: true, mime: "image/png", width: 8, height: 8, image_base64: btoa(`png${seed}`) });
+    vi.mocked(api.makeImage).mockResolvedValueOnce(shot(1)).mockResolvedValueOnce(shot(2));
+    show([run({ kind: "image" })]);
+    await userEvent.type(await screen.findByLabelText("Prompt"), "one");
+    await userEvent.type(screen.getByLabelText("Seed"), "1");
+    await userEvent.click(screen.getByRole("button", { name: "Make a picture" }));
+    await screen.findByTestId("image-answer");
+    expect(screen.queryByTestId("image-earlier")).toBeNull();
+    await userEvent.clear(screen.getByLabelText("Seed"));
+    await userEvent.type(screen.getByLabelText("Seed"), "2");
+    await userEvent.click(screen.getByRole("button", { name: "Make a picture" }));
+    const row = await screen.findByTestId("image-earlier");
+    expect(within(row).getAllByRole("listitem")).toHaveLength(1);
+    expect(screen.getByText(/seed 2/)).toBeInTheDocument();
+    // The earlier one is shown again, and the one shown takes its place in the row.
+    await userEvent.click(within(row).getByAltText("one").closest("button")!);
+    expect(await screen.findByText(/seed 1/)).toBeInTheDocument();
+    expect(within(screen.getByTestId("image-earlier")).getAllByRole("listitem")).toHaveLength(1);
+    await userEvent.click(within(screen.getByTestId("image-earlier")).getByRole("button", { name: "Remove this picture" }));
+    expect(screen.queryByTestId("image-earlier")).toBeNull();
+  });
+
+  it("image: a run without LoRAs shows no picker", async () => {
+    show([run({ kind: "image" })]);
+    await screen.findByTestId("image-panel");
+    expect(screen.queryByLabelText("LoRA")).not.toBeInTheDocument();
   });
 
   it("image: says when the picture cannot be read", async () => {

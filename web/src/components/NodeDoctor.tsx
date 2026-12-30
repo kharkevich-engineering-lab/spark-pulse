@@ -33,6 +33,7 @@ import {
   Tr,
   Td,
   type NodeCondition,
+  Tip,
 } from "@/ui";
 import type { ClusterNode, DoctorFinding, DoctorReport } from "@/lib/types";
 
@@ -185,12 +186,12 @@ function KernelFixSection({
         >
           <span className="text-muted">{t(`nodes.doctor.kernelFix.state.${fix.state}`)}</span>
           {fix.state === "offered" && fix.decide && (
-            <Button size="sm" variant="primary" loading={busy === fix.id} disabled={busy !== null} onClick={() => setAsking(fix.id)}>
+            <Button tip={t("tips.nodeDoctor.applyKernelFix")} size="sm" variant="primary" loading={busy === fix.id} disabled={busy !== null} onClick={() => setAsking(fix.id)}>
               {t("nodes.doctor.kernelFix.apply", { fix: "kho=off" })}
             </Button>
           )}
           {fix.state !== "offered" && (
-            <Button size="sm" variant="ghost" loading={busy === fix.id} disabled={busy !== null} onClick={() => onChange(fix.id, "restore")}>
+            <Button tip={t("tips.nodeDoctor.removeKernelFix")} size="sm" variant="ghost" loading={busy === fix.id} disabled={busy !== null} onClick={() => onChange(fix.id, "restore")}>
               {t("nodes.doctor.kernelFix.remove", { fix: "kho=off" })}
             </Button>
           )}
@@ -255,9 +256,9 @@ function TuningSection({
       <div className="overflow-hidden rounded-md border border-line">
         <Table>
           <THead>
-            <Th>{t("nodeCleanup.doctor.colItem")}</Th>
-            <Th>{t("nodeCleanup.doctor.colState")}</Th>
-            <Th>{t("nodeCleanup.doctor.colAction")}</Th>
+            <Th tip={t("tips.nodeDoctor.cleanupItem")}>{t("nodeCleanup.doctor.colItem")}</Th>
+            <Th tip={t("tips.nodeDoctor.cleanupState")}>{t("nodeCleanup.doctor.colState")}</Th>
+            <Th tip={t("tips.nodeDoctor.cleanupAction")}>{t("nodeCleanup.doctor.colAction")}</Th>
           </THead>
           <tbody>
             {findings.map((f) => {
@@ -289,11 +290,11 @@ function TuningSection({
                   <Td>
                     {state === "unknown" || state === "notPresent" ? null : info.can_treat ? (
                       info.applied ? (
-                        <Button size="sm" variant="ghost" loading={mine} disabled={busy !== null} onClick={() => onChange(info.id, "restore")}>
+                        <Button tip={t("tips.nodeDoctor.restoreCleanup")} size="sm" variant="ghost" loading={mine} disabled={busy !== null} onClick={() => onChange(info.id, "restore")}>
                           {t("nodeCleanup.doctor.restore")}
                         </Button>
                       ) : (
-                        <Button
+                        <Button tip={t("tips.nodeDoctor.applyCleanup")}
                           size="sm"
                           variant="primary"
                           loading={mine}
@@ -340,7 +341,7 @@ function TuningSection({
 }
 
 function Findings({ report }: { report: DoctorReport }) {
-  const { plural } = useI18n();
+  const { plural, t } = useI18n();
   const [showRest, setShowRest] = useState(false);
   const listed = report.findings.filter((f) => !f.tuning);
   const isProblem = (f: DoctorFinding) => f.status === "warn" || f.status === "broken";
@@ -357,7 +358,7 @@ function Findings({ report }: { report: DoctorReport }) {
         </ul>
       )}
       {rest.length > 0 && (
-        <button
+        <Tip text={t("tips.nodeDoctor.toggleOtherChecks")}><button
           type="button"
           onClick={() => setShowRest((v) => !v)}
           aria-expanded={showRest}
@@ -368,7 +369,7 @@ function Findings({ report }: { report: DoctorReport }) {
         >
           {showRest ? <ChevronDown size={14} aria-hidden="true" /> : <ChevronRight size={14} aria-hidden="true" />}
           {plural("nodes.doctor.moreChecks", rest.length)}
-        </button>
+        </button></Tip>
       )}
       {showRest &&
         groupFindings(rest).map((g) => (
@@ -690,7 +691,7 @@ export default function NodeDoctor({ node, onChanged, onDiagnosed, onInstallHelp
                 </div>
               )}
               {canRepair && (
-                <Button
+                <Button tip={t("tips.nodeDoctor.repairFixable")}
                   size="sm"
                   variant="primary"
                   icon={Wrench}
@@ -703,7 +704,7 @@ export default function NodeDoctor({ node, onChanged, onDiagnosed, onInstallHelp
                 </Button>
               )}
               {canInstall && (
-                <Button
+                <Button tip={t("tips.nodeDoctor.openHelperInstall")}
                   size="sm"
                   icon={Wrench}
                   disabled={busy}
@@ -736,7 +737,7 @@ export default function NodeDoctor({ node, onChanged, onDiagnosed, onInstallHelp
                       {t("nodes.doctor.label", { label: checkName(t, r.check) })} {r.detail}
                     </span>
                     {r.decision && !r.applied && (
-                      <Button
+                      <Button tip={t("tips.nodeDoctor.forceDockerRestart")}
                         size="sm"
                         variant="danger"
                         disabled={busy}

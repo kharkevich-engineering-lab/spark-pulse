@@ -9,9 +9,10 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
+import { beginCall, endCall, forgetForTests } from "@/lib/playgroundStore";
 import Layout, { NAV_GROUPS, activeGroup } from "@/components/Layout";
 import { I18nProvider } from "@/lib/i18n";
 import type { AppConfig } from "@/lib/config";
@@ -120,6 +121,19 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+describe("a Playground request under way", () => {
+  it("is a dot beside its menu item, wherever the user is, until it ends", async () => {
+    forgetForTests();
+    config = withAuth({ playground_enabled: true, assistant_enabled: false });
+    renderLayout("/");
+    expect(screen.queryByTestId("playground-running")).toBeNull();
+    const call = beginCall("r1");
+    expect(await screen.findByTestId("playground-running")).toHaveAccessibleName("A request is under way");
+    endCall("r1", call);
+    await waitFor(() => expect(screen.queryByTestId("playground-running")).toBeNull());
+  });
+});
+
 describe("the sidebar", () => {
   it("lists every object type, grouped as Operate, Library and System", () => {
     renderLayout();
@@ -147,7 +161,9 @@ describe("the sidebar", () => {
     const { unmount } = renderLayout();
     await userEvent.click(screen.getByRole("button", { name: "Fold the sidebar" }));
     expect(primaryNav().getByText("Nodes")).toHaveClass("sr-only");
-    expect(primaryNav().getByRole("link", { name: "Nodes" })).toHaveAttribute("title", "Nodes");
+    // Folded, the name is out of sight: the tip gives it first, then what the page is for.
+    fireEvent.focus(primaryNav().getByRole("link", { name: "Nodes" }));
+    expect(screen.getByText(/^Nodes\. The machines of the cluster/)).toHaveAttribute("role", "tooltip");
     unmount();
 
     renderLayout();
@@ -155,6 +171,9 @@ describe("the sidebar", () => {
     expect(unfold).toHaveAttribute("aria-expanded", "false");
     await userEvent.click(unfold);
     expect(primaryNav().getByText("Nodes")).not.toHaveClass("sr-only");
+    // Unfolded, the tip does not say the name again: it says what the page is for.
+    fireEvent.focus(primaryNav().getByRole("link", { name: "Recipes" }));
+    expect(screen.getByText(/^How a model is served/)).toHaveAttribute("role", "tooltip");
   });
 
   it("lists Playground only while the feature is on, and marks it on its own route", () => {

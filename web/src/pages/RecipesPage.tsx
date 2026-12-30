@@ -10,7 +10,7 @@ import { useQuery } from "@/hooks/useQuery";
 import { servesChat } from "@/lib/utils";
 import { useDeployments } from "@/hooks/useDeployments";
 import { useRecipeDeploy } from "@/hooks/useRecipeDeploy";
-import { AlertModal, Button, ConfirmModal, EmptyRow, ErrorLine, IconButton, SearchInput, Section, Select, Spinner, Table, Tabs, Td, Th, THead, Toolbar, Tr, matchesQuery, Skeleton } from "@/ui";
+import { AlertModal, Button, ConfirmModal, EmptyRow, ErrorLine, IconButton, SearchInput, Section, Select, Spinner, Table, Tabs, Td, Th, THead, Toolbar, Tr, matchesQuery, Skeleton, Tip, tabTips } from "@/ui";
 import type { AlertTone } from "@/ui";
 import { ChevronDown, Pencil, Plus, RefreshCw, Rocket, Trash2, Zap } from "lucide-react";
 import RecipeCard from "@/components/RecipeCard";
@@ -406,13 +406,13 @@ export default function RecipesPage() {
         catalogue={
           <>
       <Toolbar>
-        <SearchInput value={query} onChange={setQuery} label={t("recipes.search")} clearLabel={t("common.clear")} />
+        <SearchInput tip={t("tips.recipesPage.searchRecipes")} value={query} onChange={setQuery} label={t("recipes.search")} clearLabel={t("common.clear")} />
         <Tabs
           variant="filter"
           label={t("library.filterLabel")}
           value={stateFilter}
           onChange={(id) => setStateFilter(id as LibraryFilter)}
-          tabs={filterTabs}
+          tabs={tabTips(filterTabs, { all: t("tips.recipesPage.recipesAll"), on_nodes: t("tips.recipesPage.recipesInstalled"), available: t("tips.recipesPage.recipesAvailable"), updates: t("tips.recipesPage.recipesUpdates") })}
         />
         <Select
           className="py-0! min-[600px]:w-[170px]!"
@@ -439,7 +439,7 @@ export default function RecipesPage() {
           </Select>
         )}
         {updatable.length > 0 && (
-          <Button className="ml-auto" icon={RefreshCw} loading={bulk} disabled={bulk} onClick={() => void updateAll()}>
+          <Button tip={t("tips.recipesPage.updateAll")} className="ml-auto" icon={RefreshCw} loading={bulk} disabled={bulk} onClick={() => void updateAll()}>
             {t("collection.updateAll", { count: updatable.length })}
           </Button>
         )}
@@ -506,13 +506,13 @@ export default function RecipesPage() {
 
               {unavailable.length > 0 && (
                 <div>
-                  <button
+                  <Tip text={t("tips.recipesPage.toggleNotHere")}><button
                     onClick={() => setShowUnavailable(v => !v)}
                     className="mb-2 flex items-center gap-2 text-[13px] text-muted transition-colors hover:text-text"
                   >
                     <ChevronDown size={15} className={`transition-transform ${showUnavailable ? "rotate-180" : ""}`} />
                     {plural(showUnavailable ? "recipes.hideNotHere" : "recipes.showNotHere", unavailable.length)}
-                  </button>
+                  </button></Tip>
                   {/* Why they are unavailable, with the two things that would
                       change it: a count beats naming a setting. */}
                   {anyClusterBlocked && (
@@ -578,8 +578,8 @@ export default function RecipesPage() {
               ) : (
                 <Table>
                   <THead>
-                    <Th>{t("recipesTable.colRecipe")}</Th>
-                    <Th>{t("recipesTable.colFile")}</Th>
+                    <Th tip={t("tips.recipesPage.colCustomRecipe")}>{t("recipesTable.colRecipe")}</Th>
+                    <Th tip={t("tips.recipesPage.colCustomFile")}>{t("recipesTable.colFile")}</Th>
                     <Th srOnly>{t("runs.actions")}</Th>
                   </THead>
                   <tbody>
@@ -594,7 +594,7 @@ export default function RecipesPage() {
                       return (
                         <Tr key={file.id} interactive onClick={() => handleOpenCustomRecipe(file)}>
                           <Td>
-                            <button
+                            <Tip text={t("tips.recipesPage.openCustomRecipe")}><button
                               type="button"
                               onClick={(e) => {
                                 e.stopPropagation();
@@ -603,7 +603,7 @@ export default function RecipesPage() {
                               className="text-left font-semibold hover:text-blue2"
                             >
                               {file.name}
-                            </button>
+                            </button></Tip>
                           </Td>
                           <Td mono muted>{file.filename}</Td>
                           <Td actions>
@@ -621,18 +621,17 @@ export default function RecipesPage() {
                             />
                             {deployable && (
                               <>
-                                <Button
+                                <Button tip={t("tips.recipesPage.quickDeploy")}
                                   size="sm"
                                   icon={Zap}
                                   loading={deployingId === deployable.id}
                                   disabled={Boolean(deployingId) || wontRunHere(deployable) || (deployable.cluster_only && !clusterAvailable)}
-                                  title={t("recipesTable.quickDeployHint")}
                                   aria-label={t("recipesTable.quickDeployFor", { name: file.name })}
                                   onClick={() => quickDeploy(deployable)}
                                 >
                                   {t("recipesTable.quickDeploy")}
                                 </Button>
-                                <Button
+                                <Button tip={t("tips.recipesPage.openDeploy")}
                                   size="sm"
                                   icon={Rocket}
                                   aria-label={t("recipesTable.deployFor", { name: file.name })}

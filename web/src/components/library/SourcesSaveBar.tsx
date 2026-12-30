@@ -30,11 +30,11 @@ export default function SourcesSaveBar({ dirty, saving, error, onSave, onDiscard
         {error ? <ErrorLine>{error}</ErrorLine> : <span className="text-muted">{t("settings.unsaved")}</span>}
       </div>
       {dirty && (
-        <Button size="sm" variant="ghost" icon={Undo2} onClick={onDiscard} disabled={saving}>
+        <Button tip={t("tips.sourcesSaveBar.discardChanges")} size="sm" variant="ghost" icon={Undo2} onClick={onDiscard} disabled={saving}>
           {t("settings.discard")}
         </Button>
       )}
-      <Button size="sm" variant="primary" loading={saving} disabled={!dirty} onClick={onSave}>
+      <Button tip={null} size="sm" variant="primary" loading={saving} disabled={!dirty} onClick={onSave}>
         {t("common.save")}
       </Button>
     </div>

@@ -1,4 +1,4 @@
-"""An hour of each node's GPU and memory (``tools/usage_history.py``).
+"""The history of each node's GPU and memory (``tools/usage_history.py``).
 
 As with the pressure series, what matters is absence: a figure a device does
 not report is ``None``, and a node that cannot be asked adds no reading.
@@ -156,7 +156,7 @@ def test_the_route_answers_for_every_node_or_one(monkeypatch):
             )
             usage_history.get_sampler().sample_once()
             body = client.get("/api/memory/history").json()
-            assert body["window_seconds"] == 3600
+            assert body["step_seconds"] is None
             assert body["now"] >= body["started_at"]
             first = body["nodes"][0]
             assert first["available"] and len(first["series"]) == 1
@@ -166,7 +166,7 @@ def test_the_route_answers_for_every_node_or_one(monkeypatch):
             newest = first["series"][0]["t"]
             after = client.get(f"/api/memory/history?since={newest}").json()
             assert after["nodes"][0]["series"] == []
-            assert client.get("/api/memory/history?window=99999").status_code == 422
+            assert client.get("/api/memory/history?window=2592001").status_code == 422
             assert client.get("/api/memory/history?node_id=x").status_code == 404
     finally:
         usage_history.stop_sampler()

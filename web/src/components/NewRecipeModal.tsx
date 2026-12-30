@@ -3,14 +3,10 @@
 import { useState, useCallback, useRef } from "react";
 import { useI18n } from "@/lib/i18n";
 import { Save, Upload, FileCode } from "lucide-react";
-import { AlertModal, Button, ErrorLine, Field, Input, Modal, Textarea } from "@/ui";
+import { readValidationErrors, validateRecipeYaml, type ValidationIssue } from "@/lib/recipeValidation";
+import { AlertModal, Button, ConfirmModal, ErrorLine, Field, Input, Modal, Textarea, Tip } from "@/ui";
 
 type EntryMode = "upload" | "manual";
-
-interface ValidationIssue {
-  field: string;
-  message: string;
-}
 
 /** Each problem on its own red line under the editor, in place of the bordered
  *  block that read like an outage for one missing field. */
@@ -72,33 +68,6 @@ defaults:
 `,
 };
 
-/** Unpack whatever the validator said into per-field issues.
- *
- * It answers `{message, errors: [{path, message}]}` — the point of validating
- * before saving is to be told *where* to look, not to be handed one sentence.
- * A plain-string detail is still handled: not every failure on this path comes
- * from the schema.
- */
-function readValidationErrors(payload: unknown, fallback: string): ValidationIssue[] {
-  const detail = (payload as { detail?: unknown })?.detail;
-  if (typeof detail === "string") return [{ field: "yaml", message: detail }];
-  if (detail && typeof detail === "object") {
-    const errors = (detail as { errors?: unknown }).errors;
-    if (Array.isArray(errors) && errors.length) {
-      return errors.map((e) => {
-        const { path, message } = e as { path?: string; message?: string };
-        return {
-          field: path || "yaml",
-          message: path ? `${path}: ${message ?? ""}` : (message ?? "invalid"),
-        };
-      });
-    }
-    const message = (detail as { message?: string }).message;
-    if (message) return [{ field: "yaml", message }];
-  }
-  return [{ field: "yaml", message: fallback }];
-}
-
 export default function NewRecipeModal({
   open,
   onClose,
@@ -121,6 +90,8 @@ export default function NewRecipeModal({
   const [dragOver, setDragOver] = useState(false);
   const [step, setStep] = useState<"upload" | "preview">("upload");
   const [format, setFormat] = useState<"2" | "1">("2");
+  /** The id is taken: waits for the answer to "replace it?". */
+  const [replacing, setReplacing] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const processFile = useCallback(async (file: File) => {
@@ -134,15 +105,9 @@ export default function NewRecipeModal({
       setContent(text);
 
       // Validate YAML via backend
-      const validateResp = await fetch("/api/custom-files/recipes/validate", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ content: text }),
-        credentials: "include",
-      });
-
-      if (!validateResp.ok) {
-        setValidationErrors(readValidationErrors(await validateResp.json().catch(() => ({})), t("newRecipe.validationFailed")));
+      const { issues } = await validateRecipeYaml(text, t("newRecipe.validationFailed"));
+      if (issues.length > 0) {
+        setValidationErrors(issues);
         return;
       }
 
@@ -199,29 +164,22 @@ export default function NewRecipeModal({
     setValidationErrors([]);
 
     try {
-      const validateResp = await fetch("/api/custom-files/recipes/validate", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ content }),
-        credentials: "include",
-      });
-
-      if (!validateResp.ok) {
-        setValidationErrors(readValidationErrors(await validateResp.json().catch(() => ({})), t("newRecipe.validationFailed")));
+      const { issues, name } = await validateRecipeYaml(content, t("newRecipe.validationFailed"));
+      if (issues.length > 0) {
+        setValidationErrors(issues);
         return;
       }
 
       // The name comes from the parser rather than from a regex over the
       // source: quoting, an anchor, a folded scalar — the YAML is already
       // parsed on the other side, so asking it is both shorter and right.
-      const parsed = await validateResp.json().catch(() => ({}));
-      setRecipeName(String(parsed.name || recipeName));
+      setRecipeName(name || recipeName);
     } catch (e) {
       setValidationErrors([{ field: "yaml", message: e instanceof Error ? e.message : t("newRecipe.validationFailed") }]);
     }
   };
 
-  const handleSave = async () => {
+  const handleSave = async (replace: boolean) => {
     setSaving(true);
     try {
       const slug = recipeName.trim().toLowerCase().replace(/\s+/g, "-");
@@ -231,7 +189,7 @@ export default function NewRecipeModal({
       // on the backend's side — listing is lenient too, so a half-written
       // recipe an operator means to come back to still appears — which is why
       // "Validate recipe" above is the step that actually checks the schema.
-      const saveResp = await fetch(`/api/custom-files/recipes/${recipeId}`, {
+      const saveResp = await fetch(`/api/custom-files/recipes/${recipeId}?create=${!replace}`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ content }),
@@ -239,7 +197,12 @@ export default function NewRecipeModal({
       });
 
       if (!saveResp.ok) {
-        const issues = readValidationErrors(await saveResp.json().catch(() => ({})), t("newRecipe.validationFailed"));
+        const refused: unknown = await saveResp.json().catch(() => ({}));
+        if (saveResp.status === 409 && (refused as { detail?: { code?: string } })?.detail?.code === "recipe_exists") {
+          setReplacing(slug);
+          return;
+        }
+        const issues = readValidationErrors(refused, t("newRecipe.validationFailed"));
         setErrorModal(issues.map((i) => i.message).join("\n"));
         return;
       }
@@ -288,17 +251,17 @@ export default function NewRecipeModal({
         }
         actions={
           <>
-            <Button size="sm" onClick={handleCancel}>
-              {step === "preview" ? t("common.back") : t("common.cancel")}
+            <Button tip={t("tips.newRecipeModal.cancelOrBack")} size="sm" onClick={handleCancel}>
+              {step === "preview" && mode === "manual" ? t("common.back") : t("common.cancel")}
             </Button>
             {step === "preview" && !validationErrors.length && (
-              <Button
+              <Button tip={t("tips.newRecipeModal.saveNewRecipe")}
                 size="sm"
                 variant="primary"
                 icon={Save}
                 loading={saving}
                 disabled={!recipeName.trim()}
-                onClick={handleSave}
+                onClick={() => void handleSave(false)}
               >
                 {saving ? t("common.saving") : t("newRecipe.save")}
               </Button>
@@ -312,7 +275,7 @@ export default function NewRecipeModal({
             <div>
               {/* Mode toggle */}
               <div className="flex items-center gap-2 mb-6 p-1 rounded-sm bg-bg border border-border w-fit">
-                <button
+                <Tip text={t("tips.newRecipeModal.modeUpload")}><button
                   onClick={() => { setMode("upload"); setStep("upload"); setFilename(""); }}
                   className={`px-3 py-1.5 text-sm font-medium rounded transition-colors flex items-center gap-1.5 ${
                     mode === "upload" ? "bg-primary/10 text-blue2" : "text-text-muted hover:text-text"
@@ -320,8 +283,8 @@ export default function NewRecipeModal({
                 >
                   <Upload size={14} />
                   {t("newRecipe.upload")}
-                </button>
-                <button
+                </button></Tip>
+                <Tip text={t("tips.newRecipeModal.modeManual")}><button
                   onClick={() => { setMode("manual"); setStep("upload"); }}
                   className={`px-3 py-1.5 text-sm font-medium rounded transition-colors flex items-center gap-1.5 ${
                     mode === "manual" ? "bg-primary/10 text-blue2" : "text-text-muted hover:text-text"
@@ -329,7 +292,7 @@ export default function NewRecipeModal({
                 >
                   <FileCode size={14} />
                   {t("newRecipe.manual")}
-                </button>
+                </button></Tip>
               </div>
 
               {mode === "upload" && (
@@ -348,7 +311,7 @@ export default function NewRecipeModal({
                     <Upload size={32} className="mx-auto text-text-muted mb-4" />
                     <p className="text-sm font-medium text-text mb-1">
                       {t("newRecipe.dropYaml")}{" "}
-                      <button
+                      <Tip text={t("tips.newRecipeModal.browseYaml")}><button
                         type="button"
                         className="text-blue2 underline cursor-pointer"
                         onClick={(e) => {
@@ -357,18 +320,18 @@ export default function NewRecipeModal({
                         }}
                       >
                         {t("newRecipe.browse")}
-                      </button>
+                      </button></Tip>
                     </p>
                     <p className="text-[13px] text-muted mt-1">{t("newRecipe.yamlSuffixes")}</p>
                   </div>
                   {/* Hidden file input — only triggers when user clicks "browse" text above */}
-                  <input
+                  <Tip text={null}><input
                     ref={fileInputRef}
                     type="file"
                     accept=".yaml,.yml"
                     onChange={handleFileSelect}
                     className="hidden"
-                  />
+                  /></Tip>
 
                   {/* Or separator */}
                   <div className="flex items-center gap-3 my-6">
@@ -379,12 +342,12 @@ export default function NewRecipeModal({
 
                   {/* Switch to manual */}
                   <div className="text-center">
-                    <button
+                    <Tip text={t("tips.newRecipeModal.startFromTemplate")}><button
                       onClick={handleSwitchToManual}
                       className="text-sm text-blue2 hover:text-blue2 underline"
                     >
                       {t("newRecipe.enterManually")}
-                    </button>
+                    </button></Tip>
                   </div>
 
                   <ValidationErrors
@@ -409,8 +372,7 @@ export default function NewRecipeModal({
                             by a click on a format button. */}
                         <div className="flex items-center rounded-sm border border-line overflow-hidden text-[13px]">
                           {(["2", "1"] as const).map((v) => (
-                            <button
-                              key={v}
+                            <Tip key={v} text={t("tips.newRecipeModal.starterFormat")}><button
                               type="button"
                               aria-pressed={format === v}
                               onClick={() => {
@@ -423,10 +385,10 @@ export default function NewRecipeModal({
                               }`}
                             >
                               v{v}
-                            </button>
+                            </button></Tip>
                           ))}
                         </div>
-                        <Button size="sm" onClick={handleSaveManual} disabled={!content.trim()}>
+                        <Button tip={t("tips.newRecipeModal.validateRecipe")} size="sm" onClick={handleSaveManual} disabled={!content.trim()}>
                           {t("newRecipe.validate")}
                         </Button>
                       </div>
@@ -453,7 +415,7 @@ export default function NewRecipeModal({
             </div>
           ) : (
             <div>
-              <Field label={t("newRecipe.name")} className="mb-3">
+              <Field tip={t("tips.newRecipeModal.recipeFileName")} label={t("newRecipe.name")} className="mb-3">
                 {(control) => (
                   <Input
                     {...control}
@@ -471,7 +433,7 @@ export default function NewRecipeModal({
               <ValidationErrors issues={validationErrors} label={t("newRecipe.validationFailed")} />
 
               {/* YAML Preview */}
-              <Field label={t("newRecipe.yamlContent")}>
+              <Field tip={t("tips.newRecipeModal.yamlPreview")} label={t("newRecipe.yamlContent")}>
                 {(control) => (
                   <Textarea
                     {...control}
@@ -487,6 +449,21 @@ export default function NewRecipeModal({
           )}
         </>
       </Modal>
+
+      {replacing && (
+        <ConfirmModal
+          open
+          onClose={() => setReplacing(null)}
+          onConfirm={async () => {
+            setReplacing(null);
+            await handleSave(true);
+          }}
+          title={t("newRecipe.replaceTitle")}
+          message={t("newRecipe.replaceBody", { name: replacing })}
+          confirmLabel={t("newRecipe.replace")}
+          confirmVariant="danger"
+        />
+      )}
 
       {/* Error modal */}
       {errorModal && (

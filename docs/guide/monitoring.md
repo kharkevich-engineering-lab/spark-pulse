@@ -19,9 +19,16 @@ The control plane asks every registered node, the machine it runs on included, f
 
 **A GPU process is named after the run that holds it.** The node says which container a process is in. The control plane knows which containers it started. Anything else is *untracked*.
 
-### The last hour
+### History
 
-**History** on a node's page draws GPU utilization, temperature, power and memory over the last 5, 15 or 60 minutes. Each node's card on **Overview** has a line of GPU use over the last 15. Point at a line to read a moment. The control plane reads every node every ten seconds whether or not a page is open. The series is held in memory only, so restarting Spark Pulse empties it. For long-term history, scrape the engines' metrics with Prometheus.
+**History** on a node's page draws GPU utilization, temperature, power, memory, CPU use and the hottest sensor over the last 15 minutes, 1, 6 or 24 hours, 7 or 30 days. Point at a line to read a moment. Each node's card on **Overview** has a line of GPU use over the last 15 minutes. The control plane reads every node every ten seconds whether or not a page is open.
+
+- **The last hour** is drawn from every reading.
+- **A longer window** is drawn from points: one a minute for 6 hours, one every 5 minutes for 24 hours, every half hour for 7 days and every 2 hours for 30 days. The line is the average of each point and the shade around it runs from the lowest to the highest reading, so a short peak still shows. The figure above it is the average of the window.
+- **A shaded gap** is time with no reading: the node was silent, or Spark Pulse was not running.
+- **It is kept for 30 days**, in Spark Pulse's database, and survives a restart. After a restart the last hour is drawn from points of a minute until a new hour has been read. Removing a node deletes its history.
+
+There is nothing to turn on, and no history from before this version. **Pressure** and a run's engine metrics have the same choice of window. For queries, alerts or more than 30 days, scrape the engines' metrics with Prometheus.
 
 ### Fabric traffic
 
@@ -94,7 +101,7 @@ With a run on the node, Tidy memory asks first. Dropping cached files means buil
 
 ### Pressure
 
-**Pressure** charts the last hour of memory pressure: how much time tasks stalled waiting for memory (`some` and `full`, ten-second averages) and reclaim stalls a minute. Where the helper runs, it adds the time spent in direct reclaim and compaction. A kernel without pressure information says so and draws nothing. It is held in memory only.
+**Pressure** charts memory pressure over the window you pick, up to 30 days (see [History](#history)): how much time tasks stalled waiting for memory (`some` and `full`, ten-second averages) and reclaim stalls a minute. Where the helper runs, it adds the time spent in direct reclaim and compaction. A kernel without pressure information says so and draws nothing.
 
 ### Memory guard
 
@@ -171,12 +178,12 @@ A node makes this check on its own only while a setting needs the answer: **Down
 
 ## What an engine is doing
 
-Every five seconds a sampler reads each running run's own `/metrics` (Prometheus text) into a window of one hour. A run's page draws it as small charts, or says *Idle* when nothing was asked of the engine in that hour. It is held in memory only and is gone on a restart.
+Every five seconds a sampler reads each running run's own `/metrics` (Prometheus text). A run's page draws it as small charts over the window you pick, up to 30 days (see [History](#history)), or says *Idle* when nothing was asked of the engine in that window. Deleting the run deletes them.
 
 - A run that publishes nothing says why instead of drawing an empty chart: SGLang without metrics turned on, an endpoint that does not answer, or a body nothing recognizes.
 - Token rates are worked out from counters. A counter that goes backwards is an engine restart, so that interval is a gap, never a negative spike.
 - There are no percentiles, because engines publish histograms only, and a p99 made up from a bucket would be a guess.
-- There is no long-term storage. Retention is Prometheus's job. The window is there so you can see the last hour without setting one up.
+- It is not a replacement for Prometheus, which has queries, alerts and years. It is there so you can see last night without setting one up.
 - Image and video engines count no tokens. Their page shows requests running, queued and finished.
 
 The metrics each engine publishes are listed in [Engine metrics](../engine-metrics.md).

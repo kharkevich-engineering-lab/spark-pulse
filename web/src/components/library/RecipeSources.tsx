@@ -204,8 +204,7 @@ export default function RecipeSources({ registries: registriesQuery, recipes, ad
     setAutoResult(null);
     try {
       const result = await runOciAutoUpdate();
-      if (result.skipped) setAutoResult(result.reason || t("settingsPage.autoUpdateSkipped"));
-      else if (result.success) {
+      if (result.success) {
         setAutoResult(t("settingsPage.autoUpdateDone", { count: result.updated ?? 0 }));
         onChanged?.();
       } else setAutoError(result.error || t("common.unknownError"));
@@ -230,12 +229,12 @@ export default function RecipeSources({ registries: registriesQuery, recipes, ad
         ) : (
           <Table data-testid="recipe-sources-table">
             <THead>
-              <Th>{t("recipeSources.colSource")}</Th>
-              <Th>{t("registry.colStatus")}</Th>
-              <Th>{t("collection.colCollection")}</Th>
-              <Th>{t("registry.versions")}</Th>
-              <Th numeric>{t("collection.colRecipes")}</Th>
-              <Th numeric>{t("collection.colInstalled")}</Th>
+              <Th tip={t("tips.recipeSources.colSource")}>{t("recipeSources.colSource")}</Th>
+              <Th tip={t("tips.recipeSources.colStatus")}>{t("registry.colStatus")}</Th>
+              <Th tip={t("tips.recipeSources.colCollection")}>{t("collection.colCollection")}</Th>
+              <Th tip={t("tips.recipeSources.colVersions")}>{t("registry.versions")}</Th>
+              <Th tip={t("tips.recipeSources.colRecipes")} numeric>{t("collection.colRecipes")}</Th>
+              <Th tip={t("tips.recipeSources.colInstalled")} numeric>{t("collection.colInstalled")}</Th>
               <Th srOnly>{t("models.colActions")}</Th>
             </THead>
             <tbody>
@@ -324,7 +323,7 @@ export default function RecipeSources({ registries: registriesQuery, recipes, ad
                       {installed > 0 ? <span className="text-good">{installed}</span> : <span className="text-muted">0</span>}
                     </Td>
                     <Td actions>
-                      <Button
+                      <Button tip={t("tips.recipeSources.testRegistry")}
                         size="sm"
                         variant="ghost"
                         aria-label={t("registry.testConnectionFor", { name: reg.name })}
@@ -332,7 +331,7 @@ export default function RecipeSources({ registries: registriesQuery, recipes, ad
                       >
                         {t("registry.test")}
                       </Button>
-                      <Button
+                      <Button tip={t("tips.recipeSources.toggleRegistry")}
                         size="sm"
                         variant="ghost"
                         aria-label={t(reg.enabled ? "registry.disableFor" : "registry.enableFor", { name: reg.name })}
@@ -340,7 +339,7 @@ export default function RecipeSources({ registries: registriesQuery, recipes, ad
                       >
                         {reg.enabled ? t("common.disable") : t("common.enable")}
                       </Button>
-                      <Button
+                      <Button tip={t("tips.recipeSources.editRegistry")}
                         size="sm"
                         variant="ghost"
                         aria-label={t("registry.editFor", { name: reg.name })}
@@ -349,7 +348,7 @@ export default function RecipeSources({ registries: registriesQuery, recipes, ad
                         {t("registry.edit")}
                       </Button>
                       {!reg.default && (
-                        <Button
+                        <Button tip={t("tips.recipeSources.forgetRegistry")}
                           size="sm"
                           variant="ghost"
                           aria-label={t("registry.removeFor", { name: reg.name })}
@@ -375,7 +374,7 @@ export default function RecipeSources({ registries: registriesQuery, recipes, ad
         title={t("oci.autoUpdate")} hint={t("settingsPage.autoUpdateHint")}
         actions={
           auto && (
-            <Button size="sm" loading={autoRunning} onClick={runNow}>
+            <Button tip={t("tips.recipeSources.runAutoUpdate")} size="sm" loading={autoRunning} onClick={runNow}>
               {t("settingsPage.runNow")}
             </Button>
           )
@@ -394,7 +393,7 @@ export default function RecipeSources({ registries: registriesQuery, recipes, ad
                   {t("settingsPage.autoUpdateToggleHint")}
                 </p>
               </div>
-              <Toggle on={auto.enabled} onChange={toggleAuto} label={t("oci.enableAutoUpdate")} />
+              <Toggle tip={t("tips.recipeSources.autoUpdateSwitch")} on={auto.enabled} onChange={toggleAuto} label={t("oci.enableAutoUpdate")} />
             </div>
             {autoResult && <p className="text-[13px] text-good">{autoResult}</p>}
             <ErrorLine>{autoError}</ErrorLine>
@@ -415,17 +414,17 @@ export default function RecipeSources({ registries: registriesQuery, recipes, ad
           size="md"
           actions={
             <>
-              <Button size="sm" onClick={() => onAddOpenChange(false)}>
+              <Button tip={null} size="sm" onClick={() => onAddOpenChange(false)}>
                 {t("common.cancel")}
               </Button>
-              <Button size="sm" variant="primary" onClick={add} disabled={!newName.trim() || !newUrl.trim()}>
+              <Button tip={t("tips.recipeSources.addRegistry")} size="sm" variant="primary" onClick={add} disabled={!newName.trim() || !newUrl.trim()}>
                 {t("common.add")}
               </Button>
             </>
           }
         >
           <div className="space-y-4">
-            <Field label={t("oci.name")}>
+            <Field tip={t("tips.recipeSources.registryName")} label={t("oci.name")}>
               {(control) => (
                 <Input
                   {...control}
@@ -435,7 +434,7 @@ export default function RecipeSources({ registries: registriesQuery, recipes, ad
                 />
               )}
             </Field>
-            <Field label={t("oci.url")}>
+            <Field tip={t("tips.recipeSources.registryUrl")} label={t("oci.url")}>
               {(control) => (
                 <Input
                   {...control}

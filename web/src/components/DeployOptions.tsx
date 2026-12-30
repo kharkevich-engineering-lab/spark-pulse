@@ -26,7 +26,7 @@ import type {
   RecipeDetail,
 } from "@/lib/types";
 import { RefreshCw, Rocket } from "lucide-react";
-import { Button, ErrorLine, Field, Fold, Input, Section, Select } from "@/ui";
+import { Button, ErrorLine, Field, Fold, Input, Section, Select, Tip } from "@/ui";
 import { cn, formatSize } from "@/lib/utils";
 import { isSchedulable } from "@/lib/nodeRole";
 import MemoryBar from "@/components/MemoryBar";
@@ -953,7 +953,7 @@ export default function DeployOptions({
           <ErrorLine key={what} data-testid={`deploy-read-error-${what}`}>
             {t("readErrors.failed", { what: t(`readErrors.${what}`), error: readErrors[what] })}
             {what === "nodes" && nodesUnreadable ? ` ${t("readErrors.nodesHeld")}` : ""}{" "}
-            <Button size="sm" variant="ghost" onClick={() => void retryRead[what]()} data-testid={`deploy-read-retry-${what}`}>
+            <Button tip={null} size="sm" variant="ghost" onClick={() => void retryRead[what]()} data-testid={`deploy-read-retry-${what}`}>
               {t("readErrors.retry")}
             </Button>
           </ErrorLine>
@@ -980,14 +980,14 @@ export default function DeployOptions({
                 data-testid="deploy-nodes"
               >
                 <label className="flex items-start gap-2 text-[14px]" data-testid="deploy-node-auto">
-                  <input
+                  <Tip text={t("tips.deployOptions.nodeAutomatic")}><input
                     type="radio"
                     name="deploy-node"
                     className="shrink-0 mt-1"
                     checked={!manual}
                     onChange={chooseAuto}
                     aria-describedby="deploy-node-auto-line"
-                  />
+                  /></Tip>
                   <span className="flex flex-col min-w-0">
                     <span>{t("deployOptions.nodeAuto")}</span>
                     <span
@@ -1018,13 +1018,13 @@ export default function DeployOptions({
                   const rank = picked.indexOf(node.address);
                   return (
                     <label key={node.id} className="flex items-start gap-2 text-[14px]" data-testid="deploy-node-row">
-                      <input
+                      <Tip text={t("tips.deployOptions.nodeByHand")}><input
                         type={oneNodeRecipe ? "radio" : "checkbox"}
                         name="deploy-node"
                         className="shrink-0 mt-1"
                         checked={manual && rank >= 0}
                         onChange={() => chooseNode(node.address)}
-                      />
+                      /></Tip>
                       <span className="flex flex-col min-w-0">
                         <span className="flex flex-wrap items-baseline gap-x-2 min-w-0">
                           <span className="break-words">{node.name}</span>
@@ -1089,7 +1089,7 @@ export default function DeployOptions({
           )}
 
           <div className="space-y-2">
-            <Field label={t("deployOptions.engine")}>
+            <Field tip={t("tips.deployOptions.engine")} label={t("deployOptions.engine")}>
               {(control) => (
                 <EngineSelect
                   {...control}
@@ -1119,7 +1119,7 @@ export default function DeployOptions({
               single control, so a wide window fits two side by side and a
               390px one fits exactly one. */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <Field label={t("deployOptions.modelOverride")}>
+            <Field tip={t("tips.deployOptions.modelOverride")} label={t("deployOptions.modelOverride")}>
               {(control) => (
                 <>
                   <Input
@@ -1212,7 +1212,7 @@ export default function DeployOptions({
           {llm && <div data-testid="deploy-parallelism" className="space-y-2">
             <span className="block text-[13px] font-medium">{t("deployOptions.parallelism")}</span>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <Field label={t("deployOptions.tensorParallel")}>
+              <Field tip={t("tips.deployOptions.tensorParallel")} label={t("deployOptions.tensorParallel")}>
                 {(control) => (
                   <Input
                     {...control}
@@ -1225,7 +1225,7 @@ export default function DeployOptions({
                   />
                 )}
               </Field>
-              <Field label={t("deployOptions.pipelineParallel")}>
+              <Field tip={t("tips.deployOptions.pipelineParallel")} label={t("deployOptions.pipelineParallel")}>
                 {(control) => (
                   <Input
                     {...control}
@@ -1258,7 +1258,7 @@ export default function DeployOptions({
         data-testid="deploy-preview"
       >
         <div className="space-y-2">
-          <Button
+          <Button tip={t("tips.deployOptions.deployStart")}
             variant="primary"
             icon={Rocket}
             className="w-full"
@@ -1275,7 +1275,7 @@ export default function DeployOptions({
           <h3 className="text-[13px] font-medium">{t("deployOptions.preview")}</h3>
           <span className="flex items-center gap-2 text-[12.5px] text-muted">
             {updating && t("deployOptions.updating")}
-            <Button size="sm" icon={RefreshCw} disabled={updating || nodesUnreadable} onClick={() => void preview()}>
+            <Button tip={t("tips.deployOptions.checkAgain")} size="sm" icon={RefreshCw} disabled={updating || nodesUnreadable} onClick={() => void preview()}>
               {t("deployOptions.checkAgain")}
             </Button>
           </span>
@@ -1323,7 +1323,7 @@ export default function DeployOptions({
                       >
                         <span>{describeBudget(entry, i18n)}</span>
                         {suggest !== null && (
-                          <Button
+                          <Button tip={t("tips.deployOptions.useMaxFraction")}
                             size="sm"
                             variant="ghost"
                             data-testid="deploy-memory-apply"

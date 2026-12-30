@@ -29,7 +29,7 @@ A collection is a set of recipes published as an OCI artifact. Recipes in a coll
 
 A recipe that is installed from a collection and has a newer version shows *Update*. **Update all** applies every update, and leaves recipes with hand edits alone. It says how many it skipped. A recipe whose installed file you changed by hand shows *Local*, and updating it asks first, because that replaces your changes. A **Customize** change is kept apart from the file, so updates do not touch it. *Removed upstream* marks a recipe the newest version no longer ships. It keeps working. **Uninstall** removes one.
 
-The **Auto-update** switch on a source checks for new versions in the background and installs them. It never replaces a recipe whose file you changed by hand.
+The **Auto-update** switch on a source checks for new versions in the background and installs them. It never replaces a recipe whose file you changed by hand. **Run now** does the same once, whether or not the switch is on.
 
 The same from the command line:
 
@@ -43,13 +43,13 @@ spark-pulse recipes auto-update --enable
 
 ## Copy and edit a recipe
 
-**Customize** on a recipe's page opens a form for its name, model, container, engine, command, default parameters, environment variables, build arguments and mods. **Edit as YAML** shows the same recipe as text. **Save** keeps your changes apart from the original file, so a bundled recipe or a collection can update without losing them. **Cancel** goes back without saving, and **Reset** returns the recipe to the original. A recipe that has changes reads **Edit custom** instead of **Customize**.
+**Customize** on a recipe's page opens a form for its name, model, container, engine, command, default parameters, environment variables, build arguments and mods. **Edit as YAML** shows the same recipe as text. Deleting `env`, `build_args` or `mods` there empties it; any other field you delete keeps its value. Text that is not a recipe is not saved, and the form says why. **Save** keeps your changes apart from the original file, so a bundled recipe or a collection can update without losing them. **Cancel** goes back without saving, and **Reset** returns the recipe to the original. A recipe that has changes reads **Edit custom** instead of **Customize**.
 
 To make a separate recipe instead, copy the YAML from **Edit as YAML**, press **New recipe**, paste it, change `name` and save. Then the original stays as it was and yours is listed beside it.
 
 ## Write your own
 
-**New recipe** takes a YAML file, dropped or chosen, or text you type. **Validate recipe** checks it and reports each problem against the field it belongs to. **Save recipe** writes it to `~/.config/spark-pulse/custom-recipes`, and it appears under the **Custom** filter. Both recipe formats are accepted.
+**New recipe** takes a YAML file, dropped or chosen, or text you type. **Validate recipe** checks it and reports each problem against the field it belongs to. **Save recipe** writes it to `~/.config/spark-pulse/custom-recipes`, and it appears under the **Custom** filter. If a custom recipe already has that name, it asks before replacing it. Both recipe formats are accepted. Opening a custom recipe edits its file: **Save** checks it the same way, and asks first when a deploy would refuse it, so that a draft can still be kept.
 
 A small one:
 
@@ -80,13 +80,13 @@ A LoRA is a small file that changes how a model draws or writes, a picture style
 
 The recipe's page and the run's **Overview** list them. A request uses one at a time: put its **Path**, a name and a scale in the request's `lora` field, and the **Trigger**, if it has one, in the prompt. The [recipe format](../reference/recipe-format.md#loras) has the fields and an example request.
 
-LoRAs work on nodes that run the engine in a container, so not on a Mac. Whether an engine can apply a LoRA to the model depends on the engine. vLLM-Omni has been tried.
+LoRAs work on nodes that run the engine in a container, so not on a Mac. Whether an engine can apply a LoRA to the model depends on the engine. vLLM-Omni has been tried, and SGLang Diffusion, which uses one LoRA for every request until it is told another: the run's **Overview** says which call does that.
 
 ## Mods
 
 A mod is a `run.sh` plus any files it needs, applied inside the container before the engine starts. Use one to patch an engine, add a package or change a config file. **Mods**, under Library, lists them.
 
-1. Press **New mod**. Give it a name, add `run.sh` and any other files, or drop a ZIP of up to 10 MB. A mod must have a `run.sh`.
+1. Press **New mod**. Give it a name, add `run.sh` and any other files, or drop a ZIP of up to 10 MB. A mod must have a `run.sh`. If the name is taken, it asks before replacing that mod.
 2. Name it in a recipe: add it under **Mods** in **Customize**, or under `mods:` in the YAML.
 3. Deploy. The Preview lists the mods the run will use.
 

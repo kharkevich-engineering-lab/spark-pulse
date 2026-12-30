@@ -17,7 +17,7 @@ import type { ReactNode } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import type { LucideIcon } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
-import { Button, PageHeader, Tabs } from "@/ui";
+import { Button, PageHeader, Tabs, tabTips } from "@/ui";
 
 /** A section only this kind has. Its `id` is the URL hash. */
 export interface LibraryExtraSection {
@@ -80,7 +80,7 @@ export default function LibraryKindPage({
         description={description}
         actions={
           primary ? (
-            <Button variant="primary" icon={primary.icon} onClick={primary.onClick}>
+            <Button tip={t("tips.libraryKindPage.primaryAction")} variant="primary" icon={primary.icon} onClick={primary.onClick}>
               {primary.label}
             </Button>
           ) : undefined
@@ -92,11 +92,11 @@ export default function LibraryKindPage({
         value={section}
         onChange={select}
         className="mb-4"
-        tabs={[
+        tabs={tabTips([
           { id: "catalogue", label: t("library.catalogue") },
           ...(extra ? [{ id: extra.id, label: extra.label }] : []),
           { id: "sources", label: t("library.sources"), count: sourcesCount },
-        ]}
+        ], { catalogue: t("tips.libraryKindPage.sectionCatalogue"), caches: t("tips.libraryKindPage.sectionCaches"), sources: t("tips.libraryKindPage.sectionSources") })}
       />
       {/* Only the section on screen is mounted: a catalogue opens streams and
           asks every node questions, and nobody is reading it from Sources. */}

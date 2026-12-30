@@ -59,7 +59,7 @@ One row per benchmark, said in words, with how it moved from the previous one. A
 
 ![Nodes: the registry](../assets/screenshots/fleet.png)
 
-`/cluster` is every node in one table: name and state, address, **Role**, memory cut by run, GPU and temperature, and the agent's version. A dot marks a node the health sweep found something on. **Add node** takes an address. **Join command** prints a command to run on a node the control plane cannot log into, and a node that joined that way waits under **Awaiting approval** until you **Admit** or **Deny** it. **Find nodes on the network** at the foot of the page looks for machines announcing themselves. The **ConnectX fabric** section is there too. [Nodes and the cluster](nodes.md) and [Joining a node](joining.md).
+`/cluster` is every node in one table: name and state, address, **Role**, memory cut by run, GPU and temperature, and the agent's version. A dot marks a node the health sweep found something on. **Add node** takes an address. **Join command** prints a command to run on a node the control plane cannot log into, and a node that joined that way waits under **Awaiting approval** until you **Admit** or **Deny** it. **Scan** looks for machines announcing themselves on the network. **This host's network** at the foot of the page shows the control plane's own interfaces and RoCE devices. The **ConnectX fabric** section is there too. [Nodes and the cluster](nodes.md) and [Joining a node](joining.md).
 
 ### A node's page
 

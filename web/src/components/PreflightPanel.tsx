@@ -245,7 +245,7 @@ export default function PreflightPanel({
             <span>{t("preflight.fitContext", { n: fit.context.toLocaleString("en-US") })}</span>
           )}
           {onUseFraction && fit.min !== null && fit.current !== null && Math.abs(fit.current - Number(fit.min)) > 0.001 && (
-            <Button
+            <Button tip={t("tips.preflightPanel.useMinFraction")}
               size="sm"
               variant="ghost"
               data-testid="preflight-use-min"
@@ -287,7 +287,7 @@ export default function PreflightPanel({
                     </p>
                   )}
                   {onUseShape && splitShape(check) && (
-                    <Button
+                    <Button tip={t("tips.preflightPanel.useSplitShape")}
                       size="sm"
                       variant="ghost"
                       data-testid="preflight-use-shape"

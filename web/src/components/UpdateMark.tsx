@@ -23,7 +23,7 @@ import { fetchUpgradePlan, startUpgrade } from "@/lib/api";
 import { useT } from "@/lib/i18n";
 import { useCopy } from "@/hooks/useCopy";
 import type { UpdateStatus, UpgradePlan } from "@/lib/types";
-import { Button, ErrorLine, Modal, Spinner } from "@/ui";
+import { Button, ErrorLine, Modal, Spinner, Tip } from "@/ui";
 
 const UPGRADE_GUIDE_URL = "https://spark-pulse.kharkevich.com/docs/guide/upgrades/";
 
@@ -99,7 +99,7 @@ export function UpdateMark({ update, compact = false }: { update: UpdateStatus |
 
   return (
     <>
-      <button
+      <Tip text={t("tips.updateMark.openRelease")}><button
         type="button"
         onClick={() => setOpen(true)}
         title={label}
@@ -109,7 +109,7 @@ export function UpdateMark({ update, compact = false }: { update: UpdateStatus |
       >
         <ArrowUpCircle size={12} />
         {!compact && <span>{latest}</span>}
-      </button>
+      </button></Tip>
       {/* On the body: the bar and the sidebar it sits in each stack below the page. */}
       {createPortal(
         <Modal
@@ -150,7 +150,7 @@ export function UpdateMark({ update, compact = false }: { update: UpdateStatus |
                         })}
                       </p>
                     )}
-                    <Button variant="primary" icon={ArrowUpCircle} onClick={() => void begin()}>
+                    <Button tip={t("tips.updateMark.startUpgrade")} variant="primary" icon={ArrowUpCircle} onClick={() => void begin()}>
                       {isBusy ? t("update.upgradeAnyway") : t("update.upgrade", { latest })}
                     </Button>
                   </>
@@ -179,7 +179,7 @@ export function UpdateMark({ update, compact = false }: { update: UpdateStatus |
                 )}
                 <div className="flex items-center gap-3">
                   {commandText && (
-                    <Button size="sm" icon={commands.state === "copied" ? Check : Copy} onClick={() => void commands.copy(commandText)}>
+                    <Button tip={null} size="sm" icon={commands.state === "copied" ? Check : Copy} onClick={() => void commands.copy(commandText)}>
                       {commands.state === "copied" ? t("common.copied") : t("common.copy")}
                     </Button>
                   )}

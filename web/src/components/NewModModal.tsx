@@ -34,8 +34,9 @@ export default function NewModModal({
   const [saving, setSaving] = useState(false);
   const [errorModal, setErrorModal] = useState<string | null>(null);
   const [dragOver, setDragOver] = useState(false);
-  /** A dropped ZIP whose name is taken: waits for the answer to "replace it?". */
-  const [replacing, setReplacing] = useState<{ file: File; name: string } | null>(null);
+  /** A mod whose name is taken: waits for the answer to "replace it?". `file`
+   *  is the dropped ZIP; without one it is what was typed here. */
+  const [replacing, setReplacing] = useState<{ file?: File; name: string } | null>(null);
 
   /** What the backend said about a refused ZIP, in the reader's language. */
   const refusal = useCallback(
@@ -139,7 +140,7 @@ export default function NewModModal({
     });
   };
 
-  const handleSave = async () => {
+  const handleSave = async (replace: boolean) => {
     if (!modName.trim()) {
       setErrorModal(t("newMod.nameRequired"));
       return;
@@ -149,6 +150,7 @@ export default function NewModModal({
       setErrorModal(t("newMod.runShRequired"));
       return;
     }
+    const name = modName.trim().toLowerCase().replace(/\s+/g, "-");
     setSaving(true);
     try {
       const fileMap: Record<string, string> = {};
@@ -158,7 +160,7 @@ export default function NewModModal({
         }
       }
 
-      const resp = await fetch(`/api/custom-files/mods/custom/${modName.trim().toLowerCase().replace(/\s+/g, "-")}`, {
+      const resp = await fetch(`/api/custom-files/mods/custom/${name}?on_existing=${replace ? "replace" : "refuse"}`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(fileMap),
@@ -167,11 +169,15 @@ export default function NewModModal({
 
       if (!resp.ok) {
         const errData = await resp.json().catch(() => ({}));
-        setErrorModal(errData.detail || t("newMod.saveFailed"));
+        if (resp.status === 409 && errData.detail?.code === "mod_exists") {
+          setReplacing({ name });
+          return;
+        }
+        setErrorModal(errData.detail ? refusal(errData.detail) : t("newMod.saveFailed"));
         return;
       }
 
-      await onSave(`custom/${modName.trim().toLowerCase().replace(/\s+/g, "-")}`, modName.trim());
+      await onSave(`custom/${name}`, modName.trim());
       onClose();
     } catch (e) {
       onError(e instanceof Error ? e.message : t("newMod.saveFailed"));
@@ -197,16 +203,16 @@ export default function NewModModal({
         title={t("newMod.title")}
         actions={
           <>
-            <Button size="sm" onClick={handleCancel}>
+            <Button tip={null} size="sm" onClick={handleCancel}>
               {t("common.cancel")}
             </Button>
-            <Button
+            <Button tip={t("tips.newModModal.createMod")}
               size="sm"
               variant="primary"
               icon={Save}
               loading={saving}
               disabled={!modName.trim()}
-              onClick={handleSave}
+              onClick={() => void handleSave(false)}
             >
               {saving ? t("common.saving") : t("newMod.create")}
             </Button>
@@ -214,7 +220,7 @@ export default function NewModModal({
         }
       >
         <div className="space-y-4">
-          <Field label={t("newMod.name")}>
+          <Field tip={t("tips.newModModal.modName")} label={t("newMod.name")}>
             {(control) => (
               <Input
                 {...control}
@@ -251,7 +257,7 @@ export default function NewModModal({
           <div>
             <div className="flex items-center justify-between mb-2">
               <p className="text-[13px] font-medium">{t("newMod.files")}</p>
-              <Button size="sm" onClick={addFile}>
+              <Button tip={t("tips.newModModal.addFile")} size="sm" onClick={addFile}>
                 {t("newMod.addFile")}
               </Button>
             </div>
@@ -298,10 +304,10 @@ export default function NewModModal({
           onConfirm={async () => {
             const { file } = replacing;
             setReplacing(null);
-            await sendZip(file, true);
+            await (file ? sendZip(file, true) : handleSave(true));
           }}
           title={t("newMod.replaceTitle")}
-          message={t("newMod.replaceBody", { name: replacing.name })}
+          message={t(replacing.file ? "newMod.replaceBody" : "newMod.replaceTypedBody", { name: replacing.name })}
           confirmLabel={t("newMod.replace")}
           confirmVariant="danger"
         />

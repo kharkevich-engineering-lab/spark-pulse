@@ -122,7 +122,9 @@ Required: `recipe_version`, `name`, `model`. Unknown top-level keys are kept, an
 | `loras` | list of objects |  |  | The LoRAs a run of this recipe can apply, one per request. |
 | `loras[].name` | string | yes |  | What a request calls the LoRA, and the last part of its path in the container. |
 | `loras[].repo` | string | yes |  | The repository id, as owner/name. |
-| `loras[].file` | string | yes |  | The file of the repository that is the LoRA, as a relative path. |
+| `loras[].file` | string |  |  | The file of the repository that is the LoRA, as a relative path. |
+| `loras[].files` | mapping |  |  | In place of `file`, for a LoRA that is one file per transformer of the model, as Wan 2.2's high- and low-noise pair is: the file for each, keyed by the engine's name for that transformer (`transformer`, `transformer_2`). |
+| `loras[].engines` | list of strings |  |  | The engines of this recipe the LoRA is offered on, which is where it was tried. |
 | `loras[].trigger` | string |  |  | What a prompt has to say for the LoRA to act. Empty or absent when it needs nothing. |
 | `loras[].scale` | number |  |  | The strength its authors made it for. 1.0 when absent. |
 | `keep_after_start` | list of strings |  |  | DESTRUCTIVE. The files of `model` a run still reads once it has started, as globs (the same as a download's `allow_patterns`). |
@@ -215,7 +217,7 @@ loras:
     scale: 1.0
 ```
 
-Each is said once. The control plane downloads `file` of `repo` with the model, as it does a repository `downloads` names, and copies it to the run's nodes. Before the engine starts, every rank's container gets `/loras/<name>`: a link to the file in the Hugging Face cache and an `adapter_config.json` read from the file's own header, which is the directory vLLM and vLLM-Omni take a LoRA as. Nothing is written into the cache, and no mod is involved. A LoRA whose file is missing, or is not a LoRA, fails the start and says which. A run on a Mac has no container, so it gets no LoRAs, and the Preview says so.
+Each is said once. The control plane downloads `file` of `repo` with the model, as it does a repository `downloads` names, and copies it to the run's nodes. Before the engine starts, every rank's container gets `/loras/<name>`: a link to the file in the Hugging Face cache and an `adapter_config.json` read from the file's own header, which is the directory vLLM and vLLM-Omni take a LoRA as. Nothing is written into the cache, and no mod is involved. A LoRA whose file is missing, or is not a LoRA, fails the start and says which. SGLang Diffusion reads the file itself, in more layouts than a config describes, so there the container gets the link alone and the file is not opened. A run on a Mac has no container, so it gets no LoRAs, and the Preview says so.
 
 The recipe's page and the run's **Overview** list them, and the Preview names them before you deploy: the path a request names, the trigger its prompt has to carry, and the scale. A recipe and a run carry the same list over the API (`loras`, each with its `path`), so a client can offer them. A request to vLLM-Omni then looks like this:
 
@@ -224,7 +226,33 @@ The recipe's page and the run's **Overview** list them, and the Preview names th
  "lora": {"name": "retroanime", "path": "/loras/retroanime", "scale": 1.0}}
 ```
 
-A name is unique in the list, since a request picks by it. `file` is a path inside the repository and cannot climb out of it. A run asked to serve another model than the recipe's gets none of them. Whether the engine can apply a LoRA to this model is the engine's: spark-pulse makes the files ready and does not check that.
+SGLang Diffusion is told by a call instead, and uses that LoRA for every request until the next call:
+
+```bash
+curl -X POST http://<node>:<port>/v1/set_lora -H 'Content-Type: application/json' \
+  -d '{"lora_nickname": "retroanime", "lora_path": "/loras/retroanime/adapter_model.safetensors", "strength": 1.0}'
+```
+
+`POST /v1/unmerge_lora_weights` ends it. A client does not have to know which engine it talks to: on a plan and on a run each LoRA carries `use`, which is either `request`, the fields to add to the request's body, or `call` and `off`, the path and body of the two calls. Applying a LoRA there costs memory beside the model: Qwen-Image-2512 took 62 GiB of a node before the first one and 92 GiB after.
+
+Two more fields, for what one file on every engine does not cover:
+
+```yaml
+loras:
+  - name: lightning
+    repo: lightx2v/Wan2.2-Lightning
+    files:
+      transformer: Wan2.2-T2V-A14B-4steps-lora-rank64-Seko-V2.0/high_noise_model.safetensors
+      transformer_2: Wan2.2-T2V-A14B-4steps-lora-rank64-Seko-V2.0/low_noise_model.safetensors
+    engines: [sglang-diffusion]
+```
+
+- `engines` names the engines of the recipe a LoRA is offered on. A file suits an engine or does not, and that is found by trying it: Qwen-Image-2512's LoRAs work on SGLang Diffusion and fail a request on vLLM-Omni. A plan on an engine the LoRA does not name leaves it out. Without the field it is offered on every engine. Its files are downloaded either way.
+- `files`, in place of `file`, is for a LoRA that is one file for each transformer of the model, keyed by the engine's name for the transformer. The container gets `/loras/<name>/<key>.safetensors` for each, and `use.call` sets them together. Only an engine that is told by a call takes one; a plan on another leaves it out and says so in a warning.
+
+What a LoRA costs an engine in memory is that engine's `memory_gib`: write the figure a run holds with a LoRA set.
+
+A name is unique in the list, since a request picks by it. `file` is a path inside the repository and cannot climb out of it. It is written as the repository names it, spaces and brackets included (`"[FLUX.2.Klein]FilmStill_Redmond.safetensors"`, quoted in YAML because of the bracket); a `*` or a `?` is refused. A run asked to serve another model than the recipe's gets none of them. Whether the engine can apply a LoRA to this model is the engine's: spark-pulse makes the files ready and does not check that.
 
 ### Environment
 

@@ -1,14 +1,14 @@
 /** Small charts of recent readings: one series each, on its own axis. */
 
 import { useState } from "react";
-import { useI18n } from "@/lib/i18n";
+import { useI18n, type Translator } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
 // ── Health History Chart ─────────────────────────────────────────────────────
 //
 // Nothing in the browser stores a series. This chart draws what the page hands
-// it from the backend's own bounded window: an hour at most, in memory, and the
-// page says so rather than implying a history that survives.
+// it: the last hour's own readings, or the points the control plane keeps for a
+// month, each a mean with the low and the peak of what it stands for.
 //
 // It never invents a point, and it never invents a line. Fewer than two real
 // samples is not a chart, and is rendered as the sentence "not enough history
@@ -22,6 +22,9 @@ export interface HealthSample {
   /** Epoch milliseconds. This is the x axis, not the array index. */
   t: number;
   value: number;
+  /** What the readings behind a mean reached; absent on a single reading. */
+  low?: number;
+  high?: number;
 }
 
 export interface HealthSeries {
@@ -151,7 +154,9 @@ function stretches(samples: HealthSample[], breaks: number[], top: number): [num
 const line = (points: [number, number][]) =>
   points.map(([x, y], i) => `${i === 0 ? "M" : "L"}${x.toFixed(2)},${y.toFixed(2)}`).join(" ");
 
-const peakOf = (samples: HealthSample[]) => Math.max(...samples.map((s) => s.value));
+const highOf = (s: HealthSample) => s.high ?? s.value;
+const lowOf = (s: HealthSample) => s.low ?? s.value;
+const peakOf = (samples: HealthSample[]) => Math.max(...samples.map(highOf));
 
 /**
  * The polyline for one series, spaced by time and broken at every gap.
@@ -170,6 +175,15 @@ export function sparklineArea(samples: HealthSample[], breaks: number[] = [], to
     .filter((points) => points.length > 1)
     .map((points) => `${line(points)} L${points[points.length - 1][0].toFixed(2)},${FLOOR} L${points[0][0].toFixed(2)},${FLOOR} Z`)
     .join(" ");
+}
+
+/** From the lowest to the highest reading behind each mean: what an average
+ *  hides. Empty when the samples are readings. */
+export function sparklineRange(samples: HealthSample[], breaks: number[] = [], top = axisTop(peakOf(samples))): string {
+  if (!samples.some((s) => s.high !== undefined)) return "";
+  const highs = stretches(samples.map((s) => ({ t: s.t, value: highOf(s) })), breaks, top);
+  const lows = stretches(samples.map((s) => ({ t: s.t, value: lowOf(s) })), breaks, top);
+  return highs.map((high, i) => `${line([...high, ...lows[i].reverse()])} Z`).join(" ");
 }
 
 /** The sample nearest a position along the plot, 0 at its left, 1 at its right. */
@@ -200,11 +214,12 @@ export function sparklineGapBands(
   });
 }
 
-/** "45 s" / "12 min" / "2 h" — the window the samples actually cover. */
-function formatSpan(ms: number): string {
+/** "45 s" / "12 min" / "2 h" / "7 d" — the window the samples actually cover. */
+export function formatSpan(ms: number, t: Translator["t"]): string {
   if (ms < 60_000) return `${Math.max(1, Math.round(ms / 1000))} s`;
   if (ms < 3_600_000) return `${Math.round(ms / 60_000)} min`;
-  return `${Math.round(ms / 360_000) / 10} h`;
+  if (ms < 47.5 * 3_600_000) return `${Math.round(ms / 360_000) / 10} h`;
+  return t("health.days", { count: Math.round(ms / 8_640_000) / 10 });
 }
 
 function formatValue(value: number, unit: string, language: string): string {
@@ -238,22 +253,30 @@ export function Sparkline({ series, tall = false, compact = false }: SparklinePr
   const [held, setHeld] = useState<number | null>(null);
   const { samples, unit } = series;
   const show = (value: number) => formatValue(value, unit, language);
-  const values = samples.map((s) => s.value);
-  const latest = values[values.length - 1];
-  const peak = Math.max(...values);
-  const low = Math.min(...values);
+  const latest = samples[samples.length - 1].value;
+  const peak = peakOf(samples);
+  const low = Math.min(...samples.map(lowOf));
   const top = axisTop(peak, series.max);
   const spanMs = samples[samples.length - 1].t - samples[0].t;
   const share = coveredShare(samples, series.until);
   const silent = share < 1;
-  const span = formatSpan(spanMs / share);
+  const span = formatSpan(spanMs / share, t);
   const bands = sparklineGapBands(samples, series.breaks).map((b) => ({ x: b.x * share, width: b.width * share }));
   if (silent) bands.push({ x: share * VIEW_W, width: (1 - share) * VIEW_W });
   const gapNote = bands.length === 0 ? "" : `, ${plural("health.gapsMeasured", bands.length)}`;
   const point = held === null ? null : samples[Math.min(held, samples.length - 1)];
   const pointX = point ? xFor(point.t, samples[0].t, spanMs) * share : 0;
-  const now = silent ? "—" : show(latest);
-  const timeOf = (at: HealthSample) => new Date(at.t).toLocaleTimeString(language);
+  // The last of several means is neither now nor the window, so points are
+  // headed by their average; what the node does now is said elsewhere.
+  const averaged = samples.some((s) => s.high !== undefined);
+  const average = t("health.average", { value: show(samples.reduce((sum, s) => sum + s.value, 0) / samples.length) });
+  const now = averaged ? average : silent ? "—" : show(latest);
+  // A time alone does not say which day.
+  const timeOf = (at: HealthSample) =>
+    spanMs / share < 12 * 3_600_000
+      ? new Date(at.t).toLocaleTimeString(language)
+      : new Date(at.t).toLocaleString(language, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+  const range = sparklineRange(samples, series.breaks, top);
 
   return (
     <div className="flex min-w-0 flex-col" title={series.hint}>
@@ -272,7 +295,10 @@ export function Sparkline({ series, tall = false, compact = false }: SparklinePr
               {point ? show(point.value) : now}
             </span>
             <span className="font-mono text-[12px] tabular-nums text-muted">
-              {t("health.lowPeak", { low: show(low), peak: show(peak) })}
+              {t("health.lowPeak", {
+                low: show(point ? lowOf(point) : low),
+                peak: show(point ? highOf(point) : peak),
+              })}
             </span>
           </div>
         </>
@@ -291,9 +317,7 @@ export function Sparkline({ series, tall = false, compact = false }: SparklinePr
           preserveAspectRatio="none"
           className="h-full w-full text-primary"
           role="img"
-          aria-label={`${series.label}, ${plural("health.samplesOver", samples.length, { span })}, ${t("health.now", {
-            value: now,
-          })}${gapNote}`}
+          aria-label={`${series.label}, ${plural("health.samplesOver", samples.length, { span })}, ${averaged ? average : t("health.now", { value: now })}${gapNote}`}
         >
           {bands.map((band, i) => (
             <rect
@@ -309,7 +333,11 @@ export function Sparkline({ series, tall = false, compact = false }: SparklinePr
           ))}
           <line x1={0} x2={VIEW_W} y1={FLOOR} y2={FLOOR} stroke="var(--line)" strokeWidth="1" vectorEffect="non-scaling-stroke" />
           <g transform={silent ? `scale(${share.toFixed(4)} 1)` : undefined}>
-            <path d={sparklineArea(samples, series.breaks, top)} fill="currentColor" opacity="0.14" />
+            {range ? (
+              <path data-testid="sparkline-range" d={range} fill="currentColor" opacity="0.22" />
+            ) : (
+              <path d={sparklineArea(samples, series.breaks, top)} fill="currentColor" opacity="0.14" />
+            )}
             <path
               d={sparklinePath(samples, series.breaks, top)}
               fill="none"

@@ -609,6 +609,20 @@ def test_removing_a_node_forgets_its_events(client):
     assert node_events.cursor_of(peer["id"]) == (0, 0)
 
 
+def test_removing_a_node_drops_its_metric_history(client):
+    peer = client.get("/api/nodes").json()[1]["id"]
+    recorders = [
+        module.get_sampler().history
+        for module in (tools.usage_history, tools.host_signals)
+    ]
+    for recorder in recorders:
+        recorder.add(peer, {"t": time.time() - 600, "cpu": 1.0})
+        recorder.flush()
+        assert recorder.series(peer, 3600, 60)
+    assert client.delete(f"/api/nodes/{peer}").status_code == 200
+    assert [r.series(peer, 3600, 60) for r in recorders] == [[], []]
+
+
 def test_the_route_says_not_reachable_rather_than_no_events(client):
     node = client.get("/api/nodes").json()[0]
 

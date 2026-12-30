@@ -136,6 +136,18 @@ def test_a_recipe_without_loras_has_the_payload_it_always_had():
             [{"name": "a", "repo": "org/x", "file": "a.safetensors", "url": "x"}],
             id="an-unknown-field",
         ),
+        pytest.param(
+            [{"name": "a", "repo": "org/x", "file": "a", "files": {"t": "b"}}],
+            id="a-file-and-files",
+        ),
+        pytest.param(
+            [{"name": "a", "repo": "org/x", "files": {"T 1": "b"}}],
+            id="a-part-that-is-no-file-name",
+        ),
+        pytest.param(
+            [{"name": "a", "repo": "org/x", "files": {"t": "../b"}}],
+            id="a-part-whose-file-climbs",
+        ),
         pytest.param(["org/x"], id="item-not-a-mapping"),
         pytest.param({"name": "a"}, id="not-a-list"),
     ],
@@ -294,8 +306,8 @@ class _Docker:
         )
 
 
-def _plan(loras):
-    return SimpleNamespace(loras=loras)
+def _plan(loras, engine="vllm-omni"):
+    return SimpleNamespace(loras=loras, engine=engine)
 
 
 def test_each_rank_gets_the_loras_made_ready_by_argv_as_root():
@@ -378,3 +390,145 @@ def test_loras_that_are_nowhere_yet_are_one_finding(monkeypatch, count, says):
     (warning,) = warnings
     assert warning.startswith(says)
     assert all(lora["repo"] in warning for lora in LORAS[:count])
+
+
+def test_an_engine_that_reads_the_file_itself_gets_the_link_and_no_config(tmp_path):
+    payload = to_payload(parse_recipe(_recipe()), "turbo", "turbo")
+    docker = _Docker()
+    lifecycle._prepare_loras(docker, _plan(payload["loras"], "sglang-diffusion"), "r")
+    assert docker.execs[0][1][4] == "--link-only"
+
+    # A file in a layout no config describes: kohya's keys, and nothing read.
+    hub = tmp_path / "hub"
+    snapshot = hub / "models--org--style" / "snapshots" / "abc"
+    snapshot.mkdir(parents=True)
+    (snapshot / "x.safetensors").write_bytes(b"not opened")
+    out = tmp_path / "loras"
+    lora_adapters.build(["x=org/style:x.safetensors"], str(hub), str(out), config=False)
+    assert (out / "x" / "adapter_model.safetensors").read_bytes() == b"not opened"
+    assert not (out / "x" / "adapter_config.json").exists()
+
+
+def test_a_plan_says_how_each_lora_is_used_on_its_engine():
+    lora = {"name": "ink", "scale": 0.8}
+    assert recipe_schema.lora_use("vllm-omni", lora) == {
+        "request": {"lora": {"name": "ink", "path": "/loras/ink", "scale": 0.8}}
+    }
+    use = recipe_schema.lora_use("sglang-diffusion", lora)
+    assert use["call"] == {
+        "path": "/v1/set_lora",
+        "body": {
+            "lora_nickname": "ink",
+            "lora_path": "/loras/ink/adapter_model.safetensors",
+            "strength": 0.8,
+        },
+    }
+    assert use["off"]["path"] == "/v1/unmerge_lora_weights"
+
+
+# ── A LoRA for some engines, and one of several files ────────────────────────
+
+PAIR = {
+    "name": "fast",
+    "repo": "org/pair",
+    "files": {
+        "transformer": "v2/high.safetensors",
+        "transformer_2": "v2/low.safetensors",
+    },
+    "engines": ["sglang-diffusion"],
+}
+
+
+def _two_engines(**extra):
+    doc = _recipe(**extra)
+    doc["engines"] = {**doc.get("engines", {}), "sglang-diffusion": {}, "vllm-omni": {}}
+    return doc
+
+
+def test_an_engine_the_recipe_does_not_have_is_refused():
+    lora = {**LORAS[0], "engines": ["sglang-difusion"]}
+    with pytest.raises(RecipeValidationError, match="not an engine of this recipe"):
+        parse_recipe(_two_engines(loras=[lora]))
+
+
+def test_a_lora_of_several_files_downloads_each_and_keeps_its_engines():
+    payload = to_payload(parse_recipe(_two_engines(loras=[PAIR])), "w", "w")
+    assert payload["loras"] == [
+        {**PAIR, "trigger": "", "scale": 1.0, "path": "/loras/fast"}
+    ]
+    assert payload["downloads"] == [
+        {"repo": "org/pair", "patterns": ["v2/high.safetensors", "v2/low.safetensors"]}
+    ]
+
+
+def test_several_files_are_one_call_with_a_target_each():
+    use = recipe_schema.lora_use("sglang-diffusion", {**PAIR, "scale": 0.5})
+    assert use["call"]["body"] == {
+        "lora_nickname": ["fast-transformer", "fast-transformer_2"],
+        "lora_path": [
+            "/loras/fast/transformer.safetensors",
+            "/loras/fast/transformer_2.safetensors",
+        ],
+        "target": ["transformer", "transformer_2"],
+        "strength": [0.5, 0.5],
+    }
+
+
+def test_several_files_are_a_link_each_under_the_loras_name(tmp_path):
+    docker = _Docker()
+    plan = _plan([{**PAIR, "path": "/loras/fast"}], "sglang-diffusion")
+    lifecycle._prepare_loras(docker, plan, "r")
+    assert docker.execs[0][1][4:] == [
+        "--link-only",
+        "fast:transformer=org/pair:v2/high.safetensors",
+        "fast:transformer_2=org/pair:v2/low.safetensors",
+    ]
+
+    hub = tmp_path / "hub"
+    snapshot = hub / "models--org--pair" / "snapshots" / "abc" / "v2"
+    snapshot.mkdir(parents=True)
+    (snapshot / "high.safetensors").write_bytes(b"h")
+    (snapshot / "low.safetensors").write_bytes(b"l")
+    out = tmp_path / "loras"
+    lora_adapters.build(docker.execs[0][1][5:], str(hub), str(out), config=False)
+    assert (out / "fast" / "transformer.safetensors").read_bytes() == b"h"
+    assert (out / "fast" / "transformer_2.safetensors").read_bytes() == b"l"
+
+
+def test_a_file_named_with_spaces_and_brackets_is_found_and_downloaded_alone(tmp_path):
+    names = [
+        "[FLUX.2.Klein]FilmStill_Redmond.safetensors",
+        "styles/dever_arcane_f2k_9b (arcane_visual_style).safetensors",
+    ]
+    loras = [
+        {"name": f"l{i}", "repo": "org/style", "file": name}
+        for i, name in enumerate(names)
+    ]
+    payload = to_payload(parse_recipe(_recipe(loras=loras)), "t", "t")
+    patterns = payload["downloads"][0]["patterns"]
+    # Each pattern matches its own file and not a neighbour a bracket would.
+    from fnmatch import fnmatch
+
+    assert [fnmatch(name, p) for name, p in zip(names, patterns)] == [True, True]
+    assert not fnmatch("FFilmStill_Redmond.safetensors", patterns[0])
+
+    hub = tmp_path / "hub"
+    snapshot = hub / "models--org--style" / "snapshots" / "abc"
+    (snapshot / "styles").mkdir(parents=True)
+    for name in names:
+        (snapshot / name).write_bytes(name.encode())
+    out = tmp_path / "loras"
+    entries = [f"l{i}=org/style:{name}" for i, name in enumerate(names)]
+    lora_adapters.build(entries, str(hub), str(out), config=False)
+    for i, name in enumerate(names):
+        assert (
+            out / f"l{i}" / "adapter_model.safetensors"
+        ).read_bytes() == name.encode()
+
+
+@pytest.mark.parametrize(
+    "name", ["a*.safetensors", "a?.safetensors", " a", ".a", "a/../b"]
+)
+def test_a_file_name_that_is_a_pattern_or_climbs_is_still_refused(name):
+    with pytest.raises(RecipeValidationError):
+        parse_recipe(_recipe(loras=[{"name": "a", "repo": "org/x", "file": name}]))

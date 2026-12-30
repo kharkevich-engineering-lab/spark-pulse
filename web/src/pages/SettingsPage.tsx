@@ -28,7 +28,7 @@ import GeneralSection from "@/components/settings/GeneralSection";
 import NodesSection from "@/components/settings/NodesSection";
 import RunsSection from "@/components/settings/RunsSection";
 import { SettingsFormContext, rowMatches } from "@/components/settings/form";
-import { Button, Code, ConfirmModal, EmptyState, ErrorLine, PageHeader, SearchInput, Spinner, Tabs } from "@/ui";
+import { Button, Code, ConfirmModal, EmptyState, ErrorLine, PageHeader, SearchInput, Spinner, Tabs, tabTips } from "@/ui";
 
 /** The sections' components, in the order of `SECTIONS`. */
 const VIEWS: Record<SectionId, () => React.JSX.Element | null> = {
@@ -266,12 +266,12 @@ export default function SettingsPage() {
                 setSearch("");
                 selectSection(id as SectionId);
               }}
-              tabs={sectionItems}
+              tabs={tabTips(sectionItems, { general: t("tips.settingsPage.sectionGeneral"), runs: t("tips.settingsPage.sectionRuns"), nodes: t("tips.settingsPage.sectionNodes"), access: t("tips.settingsPage.sectionAccess"), about: t("tips.settingsPage.sectionAbout") })}
               variant="sections"
               className="border-b-0"
             />
           </nav>
-          <SearchInput
+          <SearchInput tip={t("tips.settingsPage.searchSettings")}
             value={search}
             onChange={setSearch}
             label={t("settingsForm.search")}
@@ -309,11 +309,11 @@ export default function SettingsPage() {
                   )}
                 </div>
                 {dirty && (
-                  <Button size="sm" variant="ghost" icon={Undo2} onClick={discard} disabled={saving}>
+                  <Button tip={t("tips.settingsPage.discardChanges")} size="sm" variant="ghost" icon={Undo2} onClick={discard} disabled={saving}>
                     {t("settings.discard")}
                   </Button>
                 )}
-                <Button
+                <Button tip={t("tips.settingsPage.saveSettings")}
                   size="sm"
                   variant="primary"
                   icon={saved && !dirty ? Check : undefined}

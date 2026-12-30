@@ -274,6 +274,7 @@ _MODEL_MODULES = (
     "spark_pulse.tools.node_health",
     "spark_pulse.tools.doctor_history",
     "spark_pulse.tools.footprints",
+    "spark_pulse.tools.metric_history",
     "spark_pulse.tools.node_registry",
     "spark_pulse.tools.benchmarking",
     "spark_pulse.tools.custom_recipes",

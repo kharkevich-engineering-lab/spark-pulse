@@ -149,10 +149,10 @@ export default function NodeDoctorHistory({
       {meta && (
         <Table>
           <THead>
-            <Th {...sortable("time")}>{t("doctorHistory.time")}</Th>
-            <Th {...sortable("kind")}>{t("doctorHistory.kind")}</Th>
-            <Th {...sortable("how")}>{t("doctorHistory.how")}</Th>
-            <Th>{t("doctorHistory.what")}</Th>
+            <Th tip={t("tips.nodeDoctorHistory.colTime")} {...sortable("time")}>{t("doctorHistory.time")}</Th>
+            <Th tip={t("tips.nodeDoctorHistory.colKind")} {...sortable("kind")}>{t("doctorHistory.kind")}</Th>
+            <Th tip={t("tips.nodeDoctorHistory.colHow")} {...sortable("how")}>{t("doctorHistory.how")}</Th>
+            <Th tip={t("tips.nodeDoctorHistory.colWhat")}>{t("doctorHistory.what")}</Th>
           </THead>
           <tbody>
             {events.length === 0 && <EmptyRow colSpan={COLUMNS}>{t("doctorHistory.none")}</EmptyRow>}
@@ -180,7 +180,7 @@ export default function NodeDoctorHistory({
         </Table>
       )}
       {meta && events.length < meta.total && (
-        <Button size="sm" onClick={loadOlder} disabled={more}>
+        <Button tip={t("tips.nodeDoctorHistory.showOlder")} size="sm" onClick={loadOlder} disabled={more}>
           {t("doctorHistory.older")}
         </Button>
       )}

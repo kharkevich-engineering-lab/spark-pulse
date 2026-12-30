@@ -365,6 +365,7 @@ def _spread_over(
     spread: int,
     skip_memory_fit: bool,
     started: float,
+    why: str = "the shape spans",
 ) -> dict[str, Any] | None:
     """The ``spread`` nodes with room for this run, the control node leading
     when it is one of them. Nodes with their fabric ports recorded come before
@@ -409,8 +410,7 @@ def _spread_over(
         "spread": True,
         "nodes": [n.address for n in chosen],
         "labels": [n.label for n in chosen],
-        "reason": f"{', '.join(n.label for n in chosen)}: the shape spans "
-        f"{spread} nodes",
+        "reason": f"{', '.join(n.label for n in chosen)}: {why} {spread} nodes",
         "warnings": warnings,
         "candidates": [c.to_dict() for c in node_choice.rank(candidates)],
         "resolved_at": started,
@@ -434,9 +434,10 @@ def resolve_placement(
     """Where a run that names no node goes, by the one rule in :mod:`node_choice`.
 
     ``None`` when the caller named nodes, or only one node could take the run
-    (a one-machine install is unchanged), or the recipe needs several nodes: a
-    caller that names none gets today's behaviour there (this machine, or the
-    constraints' refusal), never a spread. Otherwise the answer: the nodes to
+    (a one-machine install is unchanged), or the run's shape occupies several
+    nodes and nobody asked to spread it: a caller that names none gets this
+    machine there, never a spread. A recipe whose constraints say how many
+    nodes it needs is given that many. Otherwise the answer: the nodes to
     send (a lone control node as the control node's own address, which the
     planner reads as the unnamed solo run), the reason in one line, any
     warning, and every candidate's figures. Raises :class:`NativeRuntimeError`
@@ -562,8 +563,15 @@ def _resolve(
     if len(pool) < 2:
         return None
     warnings: list[str] = []
-    if spread <= 1 and recipe_fit.nodes_needed(recipe) > 1:
-        return None
+    # A recipe that says how many nodes it needs (`cluster_only`, `min_nodes`)
+    # has asked for them itself: Automatic then chooses that many, where it
+    # used to give up and leave the run to be refused for naming one node. A
+    # shape is different and is still never spread unasked: `tensor_parallel:
+    # 2` may be one machine with two GPUs.
+    needed = recipe_fit.nodes_needed(recipe)
+    by_recipe = spread <= 1 and needed > 1
+    if by_recipe:
+        spread = needed
     ask: dict[str, Any] = {
         "recipe_id": recipe_id,
         "engine": engine,
@@ -575,7 +583,15 @@ def _resolve(
         "skip_memory_fit": skip_memory_fit,
     }
     if spread > 1:
-        return _spread_over(recipe_id, pool, ask, spread, skip_memory_fit, started)
+        return _spread_over(
+            recipe_id,
+            pool,
+            ask,
+            spread,
+            skip_memory_fit,
+            started,
+            why="the recipe needs" if by_recipe else "the shape spans",
+        )
     limit = float(CANDIDATE_DEADLINE_SECONDS)
     deadline = time.monotonic() + limit
     workers = ThreadPoolExecutor(max_workers=len(pool))

@@ -433,7 +433,11 @@ def revoke_token(value: str) -> None:
 
 
 def grants() -> list[dict[str, Any]]:
-    """Every live grant: one per client and user, with when it was made."""
+    """Every live grant: one per client and user.
+
+    ``renewed_at`` is when its newest refresh token was issued: at the sign-in,
+    then each time the client traded one for new tokens.
+    """
     now = time.time()
     with session_scope() as db:
         rows = db.execute(
@@ -449,17 +453,17 @@ def grants() -> list[dict[str, Any]]:
             subject = str(user.get("sub", ""))
             key = (row.client_id, subject)
             entry = found.get(key)
-            if entry is None or row.created_at > entry["last_used"]:
+            if entry is None or row.created_at > entry["renewed_at"]:
                 client = db.get(OAuthClient, row.client_id)
                 found[key] = {
                     "client_id": row.client_id,
                     "subject": subject,
                     "client_name": client.client_name if client else "",
                     "user": user.get("email") or user.get("name") or subject,
-                    "last_used": row.created_at,
+                    "renewed_at": row.created_at,
                     "scope": row.scope,
                 }
-    return sorted(found.values(), key=lambda g: -g["last_used"])
+    return sorted(found.values(), key=lambda g: -g["renewed_at"])
 
 
 def revoke_client(client_id: str, *, subject: str | None = None) -> int:

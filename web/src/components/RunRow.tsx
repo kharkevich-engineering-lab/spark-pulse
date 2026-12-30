@@ -21,7 +21,7 @@
 
 import { Link, useNavigate } from "react-router-dom";
 import { useT, type Translator } from "@/lib/i18n";
-import { StatusBadge, Button, isSettling } from "@/ui";
+import { StatusBadge, Button, isSettling, Tip } from "@/ui";
 import { formatFigure } from "@/lib/benchmarks";
 import { useConfig } from "@/lib/config";
 import { playable } from "@/lib/playground";
@@ -307,7 +307,7 @@ export function CurlExample({
   if (!kind) return null;
   const [label, title] = CURL_LABELS[kind];
   return (
-    <button
+    <Tip text={t("tips.runRow.copyCurlExample")}><button
       type="button"
       onClick={() => void copy(curlExample(url, model, t, undefined, kind))}
       aria-label={t(label)}
@@ -329,7 +329,7 @@ export function CurlExample({
       <span role="status" aria-live="polite" className="sr-only">
         {state === "copied" ? t("runs.curlCopied") : state === "failed" ? t("runs.endpointCopyFailed") : ""}
       </span>
-    </button>
+    </button></Tip>
   );
 }
 
@@ -344,7 +344,7 @@ export function Endpoint({ url }: { url: string }) {
   const t = useT();
   const { state, copy } = useCopy();
   return (
-    <button
+    <Tip text={t("tips.runRow.copyEndpointUrl")}><button
       type="button"
       onClick={() => void copy(url)}
       aria-label={t("runs.copyEndpoint", { url })}
@@ -365,7 +365,7 @@ export function Endpoint({ url }: { url: string }) {
       <code className="truncate font-mono select-all" data-testid="run-endpoint">
         {state === "copied" ? t("runs.endpointCopied") : state === "failed" ? t("runs.endpointCopyFailed") : url}
       </code>
-    </button>
+    </button></Tip>
   );
 }
 
@@ -552,21 +552,21 @@ export default function RunRow({
           </div>
           <div className={cn("grid gap-2 min-[900px]:flex", ACTION_COLUMNS[actionCount])}>
             {benchmarkable && (
-              <Button size="sm" icon={Flame} onClick={onBenchmark} disabled={run.status !== "running" || measuring} loading={measuring}>
+              <Button tip={t("tips.runRow.benchmark")} size="sm" icon={Flame} onClick={onBenchmark} disabled={run.status !== "running" || measuring} loading={measuring}>
                 {t("runs.benchmark")}
               </Button>
             )}
             {tryable && (
-              <Button size="sm" icon={FlaskConical} onClick={() => navigate(`/playground?run=${encodeURIComponent(run.id)}`)} disabled={run.status !== "running"}>
+              <Button tip={t("tips.runRow.tryIt")} size="sm" icon={FlaskConical} onClick={() => navigate(`/playground?run=${encodeURIComponent(run.id)}`)} disabled={run.status !== "running"}>
                 {t("runs.tryIt")}
               </Button>
             )}
-            <Button
+            <Button tip={t("tips.runRow.teardown")}
+              title={settling ? t("runs.settling") : undefined}
               size="sm"
               variant="danger"
               icon={!live ? Trash2 : run.status === "pending" ? X : Square}
               disabled={settling}
-              title={settling ? t("runs.settling") : teardownLabel}
               onClick={onTeardown}
             >
               {teardownLabel}

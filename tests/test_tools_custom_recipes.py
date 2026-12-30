@@ -172,6 +172,19 @@ class TestSaveCustomization:
         assert "other-recipe" in stored
         assert "new-recipe" in stored
 
+    def test_a_second_save_keeps_the_defaults_changed_before(self):
+        """The form names only the defaults that moved since it was opened."""
+        custom_recipes.save_customization("r", {"defaults": {"tensor_parallel": 2}})
+        result = custom_recipes.save_customization("r", {"defaults": {"port": 9000}})
+
+        assert result["defaults"] == {"tensor_parallel": 2, "port": 9000}
+
+    def test_env_is_replaced_whole_so_a_variable_can_be_removed(self):
+        custom_recipes.save_customization("r", {"env": {"A": "1", "B": "2"}})
+        result = custom_recipes.save_customization("r", {"env": {"B": "2"}})
+
+        assert result["env"] == {"B": "2"}
+
     def test_only_stores_customizable_fields(self, tmp_path):
         """Should only store fields in CUSTOMIZABLE_FIELDS."""
         fpath = tmp_path / "custom.json"

@@ -806,7 +806,7 @@ class TestSweep:
 
 
 class TestSnapshot:
-    def test_it_names_the_window_and_admits_it_is_volatile(self, sampler):
+    def test_without_a_window_it_is_the_readings_in_memory(self, sampler):
         sampler.sample_deployment(record())
 
         snapshot = sampler.snapshot("dep-1")
@@ -814,9 +814,7 @@ class TestSnapshot:
         assert snapshot["deployment_id"] == "dep-1"
         assert snapshot["available"] is True
         assert snapshot["sample_interval_seconds"] == 0.01
-        assert snapshot["window_seconds"] == pytest.approx(0.05)
-        # The UI has to be able to say "this is lost on a restart".
-        assert snapshot["volatile"] is True
+        assert snapshot["step_seconds"] is None
         assert len(snapshot["samples"]) == 1
 
     def test_a_deployment_never_swept_reads_as_unreachable_with_no_samples(

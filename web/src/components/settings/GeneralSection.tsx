@@ -14,7 +14,7 @@ import ReadError from "@/components/ReadError";
 import SettingsSection, { SettingRow } from "@/components/SettingsSection";
 import { LANGUAGES, useI18n } from "@/lib/i18n";
 import { type ThemeMode, getTheme, setTheme } from "@/lib/theme";
-import { ErrorLine, IconButton, Input, Segmented, Select } from "@/ui";
+import { ErrorLine, IconButton, Input, Segmented, Select, Tip } from "@/ui";
 import AssistantModelRow from "./AssistantModelRow";
 import ModelRow from "./ModelRow";
 import { rowMatches, useSettingsForm } from "./form";
@@ -28,7 +28,7 @@ function ThemePicker({ name }: { name: string }) {
   const { t } = useI18n();
   const [mode, setMode] = useState<ThemeMode>(getTheme);
   return (
-    <Segmented
+    <Segmented tip={t("tips.generalSection.themeChoice")}
       label={name}
       value={mode}
       onChange={(id) => {
@@ -125,14 +125,14 @@ function HfTokenRow() {
                 autoComplete="off"
                 aria-label={name}
               />
-              <button
+              <Tip text={t("tips.generalSection.revealToken")}><button
                 type="button"
                 onClick={() => setShow((v) => !v)}
                 aria-label={show ? t("settings.hideToken") : t("settings.showToken")}
                 className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted transition-colors hover:text-text"
               >
                 {show ? <EyeOff size={15} /> : <Eye size={15} />}
-              </button>
+              </button></Tip>
             </div>
             {set && <IconButton variant="danger" icon={Trash2} label={t("settings.clearToken")} onClick={() => void clear()} />}
           </div>

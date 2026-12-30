@@ -89,7 +89,11 @@ describe("the dictionaries", () => {
     // A node page's GPU tab and section; "Fabric" is the ConnectX term of art.
     // "Normal" is the same word in French.
     "nodesPage.thermalNominal",
-    "nodesPage.minutes",
+    // "min" and "h" are the same in French.
+    "history.ranges.900",
+    "history.ranges.3600",
+    "history.ranges.21600",
+    "history.ranges.86400",
     "fabric.gbps",
     "fabric.gbpsUnit",
     "fabric.portTraffic",

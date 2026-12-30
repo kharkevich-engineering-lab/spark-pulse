@@ -856,7 +856,7 @@ class TestAutoUpdate:
                 response = client.post("/api/oci/auto-update/run")
         assert response.status_code == 200
         assert response.json() == result
-        run.assert_called_once_with()
+        run.assert_called_once_with(by_hand=True)
         save.assert_called_once_with()
 
     def test_a_failed_run_is_500_and_writes_no_log(self, client):

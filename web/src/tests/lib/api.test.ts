@@ -143,7 +143,7 @@ const CASES: Case[] = [
   {
     name: "fetchEngineMetrics",
     call: () => api.fetchEngineMetrics("abc123"),
-    path: "/api/deployments/abc123/metrics",
+    path: "/api/deployments/abc123/metrics?window=3600",
     method: "GET",
   },
   {
@@ -831,10 +831,10 @@ const CASES: Case[] = [
   },
   {
     name: "applyFabric",
-    call: () => api.applyFabric({ sudo_password: "s3cret" }),
+    call: () => api.applyFabric({ override: true }),
     path: "/api/fabric/apply",
     method: "POST",
-    body: { sudo_password: "s3cret" },
+    body: { override: true },
   },
   {
     name: "applyFabric with nothing to say",
