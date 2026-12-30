@@ -108,7 +108,7 @@ export default function ImagePanel({ run }: { run: PlaygroundRun }) {
         <Button variant="primary" loading={busy} disabled={!prompt.trim()} onClick={() => void go()}>
           {t("playground.image.make")}
         </Button>
-        {busy && <Button onClick={() => stop()}>{t("playground.stop")}</Button>}
+        {busy && <Button tip={t("playground.stopTip")} onClick={() => stop()}>{t("playground.stop")}</Button>}
       </div>
       {error && <ErrorLine>{error}</ErrorLine>}
       {answer && (

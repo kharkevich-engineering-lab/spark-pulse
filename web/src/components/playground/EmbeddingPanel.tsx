@@ -45,7 +45,7 @@ export default function EmbeddingPanel({ run }: { run: PlaygroundRun }) {
         <Button variant="primary" loading={busy} disabled={!first.trim()} onClick={() => void go()}>
           {t("playground.embedding.embed")}
         </Button>
-        {busy && <Button onClick={() => stop()}>{t("playground.stop")}</Button>}
+        {busy && <Button tip={t("playground.stopTip")} onClick={() => stop()}>{t("playground.stop")}</Button>}
       </div>
       {error && <ErrorLine>{error}</ErrorLine>}
       {answer && (

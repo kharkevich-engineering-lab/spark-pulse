@@ -8,6 +8,7 @@
  */
 
 import { cn } from "@/lib/utils";
+import { useTip } from "./Tooltip";
 import type { SortDir } from "./sort";
 
 export function Table({
@@ -40,10 +41,14 @@ export interface ThProps extends React.ThHTMLAttributes<HTMLTableCellElement> {
    *  table) and what a click on its title does. From `useSort().sortable(key)`. */
   sortDir?: SortDir | null;
   onSort?: () => void;
+  /** What the column holds, shown on hover and focus. `null` says its title
+   *  already says all of it. */
+  tip?: string | null;
 }
 
-export function Th({ numeric, srOnly, sortDir, onSort, className, children, ...rest }: ThProps) {
+export function Th({ numeric, srOnly, sortDir, onSort, tip, className, children, onMouseEnter, onMouseLeave, onFocus, onBlur, ...rest }: ThProps) {
   const sortable = Boolean(onSort) && !srOnly;
+  const explained = useTip(srOnly ? null : tip, { onMouseEnter, onMouseLeave, onFocus, onBlur });
   return (
     <th
       aria-sort={sortable ? (sortDir === "asc" ? "ascending" : sortDir === "desc" ? "descending" : "none") : undefined}
@@ -53,7 +58,9 @@ export function Th({ numeric, srOnly, sortDir, onSort, className, children, ...r
         className,
       )}
       {...rest}
+      {...explained.props}
     >
+      {explained.bubble}
       {srOnly ? (
         <span className="sr-only">{children}</span>
       ) : sortable ? (

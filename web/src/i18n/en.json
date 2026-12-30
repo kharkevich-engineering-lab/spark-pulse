@@ -1953,7 +1953,12 @@
     "installFor": "Install {name}",
     "updateFor": "Update {name}",
     "colDisk": "Disk size",
-    "colDiskHint": "Download size on disk, from the Hugging Face file list; not the memory a run takes"
+    "colDiskHint": "Download size on disk, from the Hugging Face file list; not the memory a run takes",
+    "tipRecipe": "The recipe's name and the model it serves. Click a row to open it.",
+    "tipEngines": "The engines this recipe can be started on; the first is its default.",
+    "tipNodes": "How many nodes a run of it takes: one, or a cluster.",
+    "tipServes": "What a run answers with: chat, pictures, video, speech and so on.",
+    "tipState": "Whether it would run here: it fits, it is tight, or why it will not."
   },
   "recipeSources": {
     "colSource": "Source",
@@ -2917,7 +2922,9 @@
       "took": "took {value}"
     },
     "runLabelNoNode": "{name} ({kind})",
-    "fileUnreadable": "That file could not be read."
+    "fileUnreadable": "That file could not be read.",
+    "stopTip": "Ends this request. The server stops asking the engine, and nothing is kept of an answer that had not come.",
+    "clearKeptTip": "Forgets everything the Playground keeps in this browser, for every run. It asks first."
   },
   "tidy": {
     "button": "Tidy memory",
@@ -2936,5 +2943,15 @@
     "detail": "Through {via}, in {seconds} s",
     "basisZone": "zone Normal",
     "basisAll": "all zones"
+  },
+  "runsTable": {
+    "tipRun": "The run's name. Click a row for its logs, events and settings.",
+    "tipPhase": "Where the run is now: starting, running, stopping, or why it stopped.",
+    "tipEngine": "The engine serving the model, and its variant if one was chosen.",
+    "tipModel": "The model the run serves, as clients name it.",
+    "tipNodes": "The nodes the run is on; the first one answers requests.",
+    "tipPort": "The port its API answers on, on the first node.",
+    "tipThroughput": "Tokens a second the engine reports now, across all requests.",
+    "tipUp": "How long since the run became ready."
   }
 }

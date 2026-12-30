@@ -106,14 +106,14 @@ export default function RecipesTable({ recipes, stateOf, onSelect, onReset, onDe
   return (
     <Table data-testid={testId}>
       <THead>
-        <Th {...sortable("recipe")}>{t("recipesTable.colRecipe")}</Th>
-        <Th {...sortable("engines")}>{t("recipesTable.colEngines")}</Th>
-        <Th className="max-[1399px]:hidden" {...sortable("nodes")}>{t("recipesTable.colNodes")}</Th>
-        <Th {...sortable("serves")}>{t("recipesTable.colServes")}</Th>
-        <Th numeric title={t("recipesTable.colDiskHint")} {...sortable("disk")}>
+        <Th tip={t("recipesTable.tipRecipe")} {...sortable("recipe")}>{t("recipesTable.colRecipe")}</Th>
+        <Th tip={t("recipesTable.tipEngines")} {...sortable("engines")}>{t("recipesTable.colEngines")}</Th>
+        <Th className="max-[1399px]:hidden" tip={t("recipesTable.tipNodes")} {...sortable("nodes")}>{t("recipesTable.colNodes")}</Th>
+        <Th tip={t("recipesTable.tipServes")} {...sortable("serves")}>{t("recipesTable.colServes")}</Th>
+        <Th numeric tip={t("recipesTable.colDiskHint")} {...sortable("disk")}>
           {t("recipesTable.colDisk")}
         </Th>
-        <Th>{t("recipesTable.colState")}</Th>
+        <Th tip={t("recipesTable.tipState")}>{t("recipesTable.colState")}</Th>
         <Th srOnly>{t("runs.actions")}</Th>
       </THead>
       <tbody>

@@ -143,7 +143,7 @@ export default function PlaygroundPage() {
           {Panel && restored && <Panel key={chosen.id} run={chosen} />}
           <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[12.5px] text-muted" data-testid="playground-kept">
             <span>{kept > 0 ? t("playground.kept", { size: formatSize(kept) }) : t("playground.keptNothing")}</span>
-            <Button size="sm" onClick={() => setClearing(true)}>
+            <Button size="sm" tip={t("playground.clearKeptTip")} onClick={() => setClearing(true)}>
               {t("playground.clearKept")}
             </Button>
           </p>

@@ -1,0 +1,107 @@
+/** What an element is for, a hover or a focus away.
+ *
+ * `useTip(text)` gives the handlers to put on the element and the bubble to
+ * draw beside it. The bubble is drawn at the top of the page, not inside the
+ * element's box, so a table that scrolls or a card that clips does not cut it,
+ * and the element's own layout is untouched. Hover shows it after a moment,
+ * focus at once; leaving, Escape and scrolling put it away. The element is
+ * described by it for a screen reader whether it is showing or not.
+ *
+ * Not the browser's `title`: that does not show on a touch screen or on
+ * keyboard focus.
+ */
+
+import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+
+/** Long enough that a pointer passing over a row of buttons shows nothing. */
+export const TIP_DELAY_MS = 350;
+const WIDTH = 280;
+const GAP = 6;
+
+export interface Tip {
+  /** Spread on the element the tip explains. */
+  props: {
+    "aria-describedby"?: string;
+    onMouseEnter?: (e: React.MouseEvent<HTMLElement>) => void;
+    onMouseLeave?: (e: React.MouseEvent<HTMLElement>) => void;
+    onFocus?: (e: React.FocusEvent<HTMLElement>) => void;
+    onBlur?: (e: React.FocusEvent<HTMLElement>) => void;
+  };
+  /** Drawn anywhere inside the element's component: it places itself. */
+  bubble: React.ReactNode;
+}
+
+type Handlers = Pick<React.HTMLAttributes<HTMLElement>, "onMouseEnter" | "onMouseLeave" | "onFocus" | "onBlur">;
+
+/** `own` are the element's own handlers, which still run. No text is no tip. */
+export function useTip(text: string | null | undefined, own: Handlers = {}): Tip {
+  const id = useId();
+  const [at, setAt] = useState<{ left: number; top: number } | null>(null);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const hide = useCallback(() => {
+    if (timer.current) clearTimeout(timer.current);
+    timer.current = null;
+    setAt(null);
+  }, []);
+
+  const show = useCallback((el: HTMLElement) => {
+    const rect = el.getBoundingClientRect();
+    // Under the element, kept inside the window on the right.
+    const left = Math.max(8, Math.min(rect.left, window.innerWidth - WIDTH - 8));
+    setAt({ left, top: rect.bottom + GAP });
+  }, []);
+
+  useEffect(() => {
+    if (!at) return;
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && hide();
+    document.addEventListener("keydown", onKey);
+    // What it points at has moved: a tip left behind points at nothing.
+    window.addEventListener("scroll", hide, true);
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      window.removeEventListener("scroll", hide, true);
+    };
+  }, [at, hide]);
+
+  useEffect(() => hide, [hide]);
+
+  if (!text) return { props: own, bubble: null };
+
+  return {
+    props: {
+      "aria-describedby": id,
+      onMouseEnter: (e) => {
+        own.onMouseEnter?.(e);
+        const el = e.currentTarget;
+        if (timer.current) clearTimeout(timer.current);
+        timer.current = setTimeout(() => show(el), TIP_DELAY_MS);
+      },
+      onMouseLeave: (e) => {
+        own.onMouseLeave?.(e);
+        hide();
+      },
+      onFocus: (e) => {
+        own.onFocus?.(e);
+        show(e.currentTarget);
+      },
+      onBlur: (e) => {
+        own.onBlur?.(e);
+        hide();
+      },
+    },
+    bubble: createPortal(
+      <span
+        id={id}
+        role="tooltip"
+        hidden={!at}
+        style={at ? { left: at.left, top: at.top, maxWidth: WIDTH } : undefined}
+        className="pointer-events-none fixed z-[70] w-max rounded-sm border border-line bg-bg2 px-2.5 py-1.5 text-[12.5px] font-normal normal-case leading-snug tracking-normal text-text shadow-lg"
+      >
+        {text}
+      </span>,
+      document.body,
+    ),
+  };
+}

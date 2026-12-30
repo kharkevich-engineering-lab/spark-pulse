@@ -89,7 +89,7 @@ export default function TranscriptionPanel({ run }: { run: PlaygroundRun }) {
         <Button variant="primary" loading={busy} disabled={!file} onClick={() => file && void send(file, file.name)}>
           {t("playground.transcription.transcribe")}
         </Button>
-        {busy && <Button onClick={() => stop()}>{t("playground.stop")}</Button>}
+        {busy && <Button tip={t("playground.stopTip")} onClick={() => stop()}>{t("playground.stop")}</Button>}
         {recording ? (
           <Button icon={Square} onClick={() => recorder.current?.stop()}>
             {t("playground.transcription.stopRecording")}
