@@ -1958,7 +1958,7 @@
     "tipEngines": "Les moteurs sur lesquels cette recette peut démarrer ; le premier est celui par défaut.",
     "tipNodes": "Combien de nœuds occupe une exécution : un seul, ou un cluster.",
     "tipServes": "Ce que répond une exécution : chat, images, vidéo, parole, etc.",
-    "tipState": "Si elle tournerait ici : elle tient, c'est juste, ou pourquoi elle ne tiendra pas."
+    "tipState": "Si la recette est installée ici, et si une exécution est en marche, en attente, ou ne démarrerait pas sur ce cluster et pourquoi."
   },
   "recipeSources": {
     "colSource": "Origine",
@@ -2945,13 +2945,13 @@
     "basisAll": "toutes les zones"
   },
   "runsTable": {
-    "tipRun": "Le nom de l'exécution. Cliquez sur une ligne pour ses journaux, événements et réglages.",
+    "tipRun": "Le nom de l'exécution. Cliquez sur une ligne pour sa vue d'ensemble, ses journaux et ses événements.",
     "tipPhase": "Où en est l'exécution : démarrage, en marche, arrêt, ou pourquoi elle s'est arrêtée.",
     "tipEngine": "Le moteur qui sert le modèle, et sa variante si une a été choisie.",
     "tipModel": "Le modèle servi, tel que les clients le nomment.",
-    "tipNodes": "Les nœuds de l'exécution ; le premier répond aux requêtes.",
-    "tipPort": "Le port où répond son API, sur le premier nœud.",
-    "tipThroughput": "Jetons par seconde que le moteur rapporte en ce moment, toutes requêtes confondues.",
-    "tipUp": "Depuis combien de temps l'exécution est prête."
+    "tipNodes": "Les machines de l'exécution, par leur nom dans le registre.",
+    "tipPort": "Le port où répond l'API de l'exécution.",
+    "tipThroughput": "Ce que le dernier benchmark de cette exécution a mesuré, ou qu'une mesure est en cours. Ce n'est pas une lecture en direct.",
+    "tipUp": "Depuis combien de temps l'exécution a été lancée."
   }
 }
