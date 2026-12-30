@@ -72,7 +72,7 @@ export function RunsTable({ runs, nodes, onTeardown, benchmarks, pulls }: RunsTa
   const showUp = runs.some((run) => runTiming(run, t) !== "—");
   const { sorted, sortable } = useSort(runs, {
     run: (run) => run.name,
-    phase: (run) => run.status,
+    phase: (run) => run.phase ?? run.status,
     engine: (run) => run.engine ?? null,
     model: (run) => run.model || null,
     nodes: (run) => placement(run, t("runs.thisNode"), nodes),

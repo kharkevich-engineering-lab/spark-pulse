@@ -778,7 +778,7 @@ export default function ModelsTab({
             ) : (
               <Section flush>
                 <ul className="divide-y divide-line">
-                  {shown.map((m) => {
+                  {shownSorted.map((m) => {
                     const where = whereFor(m);
                     return (
                       <li key={m.id} data-testid={`model-${m.id}`} className="p-3">

@@ -113,7 +113,7 @@ function FleetFindings({ findings }: { findings: NodeFinding[] }) {
 function LiveRuns({ runs, nodes, now, colors, t }: { runs: Deployment[]; nodes: ClusterNode[] | null; now: number; colors: Map<string, string>; t: T }) {
   const { sorted, sortable } = useSort(runs, {
     run: (run) => run.name,
-    phase: (run) => run.status,
+    phase: (run) => run.phase ?? run.status,
     engine: (run) => run.engine || null,
     nodes: (run) => placement(run, t("runs.thisNode"), nodes),
     port: (run) => run.port ?? null,
@@ -178,7 +178,7 @@ function LiveRuns({ runs, nodes, now, colors, t }: { runs: Deployment[]; nodes: 
 function RecentRuns({ runs, t }: { runs: Deployment[]; t: T }) {
   const { sorted, sortable } = useSort(runs, {
     run: (run) => run.name,
-    phase: (run) => run.status,
+    phase: (run) => run.phase ?? run.status,
     engine: (run) => run.engine || null,
     ended: (run) => msOf(run.stopped_at),
     lasted: (run) => {

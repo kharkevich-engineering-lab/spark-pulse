@@ -102,5 +102,16 @@ describe("RunsTable", () => {
     expect(ids()).toEqual(["deployment-a", "deployment-c", "deployment-b"]);
     expect(screen.getByRole("columnheader", { name: "Port" })).toHaveAttribute("aria-sort", "descending");
   });
+
+  /** The column shows the phase, so it sorts by it: two runs the store both
+   *  calls running are told apart by what the nodes say. */
+  it("sorts Phase by the phase shown, not by the stored status", () => {
+    table([
+      run({ id: "a", name: "Alpha", status: "running", phase: "stopping" }),
+      run({ id: "b", name: "Beta", status: "running", phase: "queued" }),
+    ] as never);
+    fireEvent.click(screen.getByRole("button", { name: "Phase" }));
+    expect(screen.getAllByTestId(/^deployment-/).map((r) => r.dataset.testid)).toEqual(["deployment-b", "deployment-a"]);
+  });
 });
 
