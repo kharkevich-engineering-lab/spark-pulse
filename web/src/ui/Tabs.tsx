@@ -12,12 +12,15 @@
 
 import { useRef } from "react";
 import { cn } from "@/lib/utils";
+import { Tip } from "./Tooltip";
 
 export interface TabItem {
   id: string;
   label: string;
   /** Shown as a quiet number after the label. `0` renders; `undefined` does not. */
   count?: number;
+  /** What the tab holds or narrows the list to, shown on hover and focus. */
+  tip?: string | null;
 }
 
 export interface TabsProps {
@@ -36,7 +39,14 @@ export interface TabsProps {
   variant?: "filter" | "sections";
 }
 
-export function Tabs({ tabs, value, onChange, label, className, variant = "filter" }: TabsProps) {
+export function Tabs({
+  tabs,
+  value,
+  onChange,
+  label,
+  className,
+  variant = "filter",
+}: TabsProps) {
   const sections = variant === "sections";
   const rowRef = useRef<HTMLDivElement>(null);
 
@@ -54,7 +64,8 @@ export function Tabs({ tabs, value, onChange, label, className, variant = "filte
     else return;
     e.preventDefault();
     onChange(tabs[next].id);
-    const el = rowRef.current?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next];
+    const el =
+      rowRef.current?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next];
     el?.focus();
   };
 
@@ -75,47 +86,53 @@ export function Tabs({ tabs, value, onChange, label, className, variant = "filte
       {tabs.map((tab) => {
         const active = tab.id === value;
         return (
-          <button
-            key={tab.id}
-            type="button"
-            role="tab"
-            aria-selected={active}
-            tabIndex={active ? 0 : -1}
-            onClick={() => onChange(tab.id)}
-            className={cn(
-              "inline-flex items-center gap-1.5 whitespace-nowrap text-[13px] font-medium transition-colors duration-150",
-              sections
-                ? cn(
-                    "-mb-px border-b-2 px-0.5 pb-2 pt-1",
-                    active ? "border-blue text-text" : "border-transparent text-muted hover:text-text",
-                  )
-                : cn(
-                    "rounded-[4px] px-3",
-                    active ? "bg-surface text-text shadow-[0_0_0_1px_var(--line)]" : "text-muted hover:text-text",
-                  ),
-            )}
-          >
-            {tab.label}
-            {tab.count !== undefined && (
-              <>
-                {/* A real space, not the flex gap: the accessible name is the
+          <Tip key={tab.id} text={tab.tip}>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={active}
+              tabIndex={active ? 0 : -1}
+              onClick={() => onChange(tab.id)}
+              className={cn(
+                "inline-flex items-center gap-1.5 whitespace-nowrap text-[13px] font-medium transition-colors duration-150",
+                sections
+                  ? cn(
+                      "-mb-px border-b-2 px-0.5 pb-2 pt-1",
+                      active
+                        ? "border-blue text-text"
+                        : "border-transparent text-muted hover:text-text",
+                    )
+                  : cn(
+                      "rounded-[4px] px-3",
+                      active
+                        ? "bg-surface text-text shadow-[0_0_0_1px_var(--line)]"
+                        : "text-muted hover:text-text",
+                    ),
+              )}
+            >
+              {tab.label}
+              {tab.count !== undefined && (
+                <>
+                  {/* A real space, not the flex gap: the accessible name is the
                     concatenation of the text nodes, and without this a screen
                     reader (and every by-name selector) reads "Recipes(1)". The
-                    count is read as "(1)" and drawn as a badge. */}
-                {" "}
-                <span className="sr-only">({tab.count})</span>
-                <span
-                  aria-hidden="true"
-                  className={cn(
-                    "min-w-[18px] rounded-full px-1.5 text-center text-[11px] leading-[18px] tabular-nums",
-                    active ? "bg-blue/15 text-blue2" : "bg-[color-mix(in_srgb,var(--text)_8%,transparent)] text-muted",
-                  )}
-                >
-                  {tab.count}
-                </span>
-              </>
-            )}
-          </button>
+                    count is read as "(1)" and drawn as a badge. */}{" "}
+                  <span className="sr-only">({tab.count})</span>
+                  <span
+                    aria-hidden="true"
+                    className={cn(
+                      "min-w-[18px] rounded-full px-1.5 text-center text-[11px] leading-[18px] tabular-nums",
+                      active
+                        ? "bg-blue/15 text-blue2"
+                        : "bg-[color-mix(in_srgb,var(--text)_8%,transparent)] text-muted",
+                    )}
+                  >
+                    {tab.count}
+                  </span>
+                </>
+              )}
+            </button>
+          </Tip>
         );
       })}
     </div>

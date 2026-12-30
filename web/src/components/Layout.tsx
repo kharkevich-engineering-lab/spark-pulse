@@ -30,7 +30,7 @@ import { UpdateMark } from "@/components/UpdateMark";
 import { fetchUpdate } from "@/lib/api";
 import type { UpdateStatus } from "@/lib/types";
 import { useMediaQuery, useWideLayout } from "@/hooks/useMediaQuery";
-import { ShellHeaderContext, type ShellHeaderSlot } from "@/ui";
+import { ShellHeaderContext, Tip, type ShellHeaderSlot } from "@/ui";
 import {
   BookOpen,
   Box,
@@ -68,6 +68,8 @@ import { useAssistant } from "@/lib/assistant";
 export interface NavGroup {
   href: string;
   labelKey: string;
+  /** What the page is for, shown on hover and focus of the entry. */
+  tipKey: string;
   routes: string[];
   icon: LucideIcon;
   section: "operate" | "library" | "system";
@@ -75,11 +77,12 @@ export interface NavGroup {
 }
 
 export const NAV_GROUPS: NavGroup[] = [
-  { href: "/", labelKey: "nav.overview", routes: ["/"], icon: LayoutDashboard, section: "operate" },
-  { href: "/jobs", labelKey: "nav.runs", routes: ["/jobs"], icon: Terminal, section: "operate" },
+  { href: "/", labelKey: "nav.overview", tipKey: "tips.nav.overview", routes: ["/"], icon: LayoutDashboard, section: "operate" },
+  { href: "/jobs", labelKey: "nav.runs", tipKey: "tips.nav.runs", routes: ["/jobs"], icon: Terminal, section: "operate" },
   {
     href: "/benchmarking",
     labelKey: "nav.benchmarks",
+    tipKey: "tips.nav.benchmarks",
     routes: ["/benchmarking"],
     icon: Gauge,
     section: "operate",
@@ -88,17 +91,18 @@ export const NAV_GROUPS: NavGroup[] = [
   {
     href: "/playground",
     labelKey: "nav.playground",
+    tipKey: "tips.nav.playground",
     routes: ["/playground"],
     icon: FlaskConical,
     section: "operate",
     flag: "playground_enabled",
   },
-  { href: "/cluster", labelKey: "nav.nodes", routes: ["/cluster", "/monitoring"], icon: Server, section: "operate" },
-  { href: "/recipes", labelKey: "nav.recipes", routes: ["/recipes", "/oci"], icon: BookOpen, section: "library" },
-  { href: "/models", labelKey: "nav.models", routes: ["/models", "/cache"], icon: Box, section: "library" },
-  { href: "/engines", labelKey: "nav.engines", routes: ["/engines"], icon: Cpu, section: "library" },
-  { href: "/mods", labelKey: "nav.mods", routes: ["/mods"], icon: Puzzle, section: "library" },
-  { href: "/settings", labelKey: "nav.settings", routes: ["/settings", "/mcp"], icon: Settings, section: "system" },
+  { href: "/cluster", labelKey: "nav.nodes", tipKey: "tips.nav.nodes", routes: ["/cluster", "/monitoring"], icon: Server, section: "operate" },
+  { href: "/recipes", labelKey: "nav.recipes", tipKey: "tips.nav.recipes", routes: ["/recipes", "/oci"], icon: BookOpen, section: "library" },
+  { href: "/models", labelKey: "nav.models", tipKey: "tips.nav.models", routes: ["/models", "/cache"], icon: Box, section: "library" },
+  { href: "/engines", labelKey: "nav.engines", tipKey: "tips.nav.engines", routes: ["/engines"], icon: Cpu, section: "library" },
+  { href: "/mods", labelKey: "nav.mods", tipKey: "tips.nav.mods", routes: ["/mods"], icon: Puzzle, section: "library" },
+  { href: "/settings", labelKey: "nav.settings", tipKey: "tips.nav.settings", routes: ["/settings", "/mcp"], icon: Settings, section: "system" },
 ];
 
 const SECTIONS: { id: NavGroup["section"]; labelKey: string }[] = [
@@ -269,10 +273,11 @@ export default function Layout({ children }: { children: React.ReactNode }) {
                 const active = current === group.href;
                 const Icon = group.icon;
                 return (
+                  // What the page is for, not its name again. Folded to icons, the
+                  // name is not in sight, so the tip gives it first.
+                  <Tip key={group.href} text={rail ? `${t(group.labelKey)}. ${t(group.tipKey)}` : t(group.tipKey)}>
                   <Link
-                    key={group.href}
                     to={group.href}
-                    title={t(group.labelKey)}
                     aria-current={active ? "page" : undefined}
                     className={cn(
                       "relative flex items-center gap-2.5 rounded-sm px-2.5 py-1.5 text-[13.5px] font-medium no-underline hover:no-underline transition-colors",
@@ -286,6 +291,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
                       <span role="status" aria-label={t("playground.running")} title={t("playground.running")} className={cn("h-2 w-2 shrink-0 animate-pulse rounded-full bg-blue", rail ? "absolute right-2 top-1.5" : "ml-auto")} data-testid="playground-running" />
                     )}
                   </Link>
+                  </Tip>
                 );
               })}
             </div>

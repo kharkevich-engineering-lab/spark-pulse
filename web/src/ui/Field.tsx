@@ -63,19 +63,26 @@ export interface SegmentedProps<T extends string> {
   label: string;
   disabled?: boolean;
   "aria-describedby"?: string;
+  /** What the choice decides, shown on hover and focus of the group. */
+  tip?: string | null;
 }
 
 /** One of two to four short choices, all in sight. More of them, or longer
  *  ones, are a `Select`. Real radio buttons, so the arrow keys work. */
-export function Segmented<T extends string>({ options, value, onChange, label, disabled, ...rest }: SegmentedProps<T>) {
+export function Segmented<T extends string>({ options, value, onChange, label, disabled, tip, ...rest }: SegmentedProps<T>) {
   const name = useId();
+  const explained = useTip(tip);
+  const described = [rest["aria-describedby"], explained.props["aria-describedby"]].filter(Boolean).join(" ");
   return (
     <div
       role="radiogroup"
       aria-label={label}
       className={cn("flex h-9 w-full items-stretch gap-0.5 rounded-sm border border-line bg-bg2 p-[3px]", disabled && "opacity-[0.55]")}
       {...rest}
+      {...explained.props}
+      aria-describedby={described || undefined}
     >
+      {explained.bubble}
       {options.map(({ id, label: text, icon: Icon }) => (
         <label
           key={id}

@@ -12,7 +12,7 @@
  * keyboard focus.
  */
 
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { cloneElement, useCallback, useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 /** Long enough that a pointer passing over a row of buttons shows nothing. */
@@ -107,3 +107,21 @@ export function useTip(text: string | null | undefined, own: Handlers = {}): Tip
       : null,
   };
 }
+
+type Tipped = Handlers & { "aria-describedby"?: string };
+
+/** A tip for an element that is not a kit control: a hand-written button, a
+ *  link that acts, an input. It draws nothing of its own around the element,
+ *  so the layout is the element's. `text={null}` says its words are all of it. */
+export function Tip({ text, children }: { text: string | null | undefined; children: React.ReactElement<Tipped> }) {
+  const own = children.props;
+  const tip = useTip(text, own);
+  const described = [own["aria-describedby"], tip.props["aria-describedby"]].filter(Boolean).join(" ");
+  return (
+    <>
+      {cloneElement(children, { ...tip.props, "aria-describedby": described || undefined })}
+      {tip.bubble}
+    </>
+  );
+}
+

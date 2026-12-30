@@ -3343,6 +3343,18 @@
     },
     "errorBoundary": {
       "tryAgain": "Redessine cette partie de la page sans la recharger. L'erreur revient si sa cause est toujours là."
+    },
+    "nav": {
+      "overview": "Le cluster d'un coup d'œil : la charge et la mémoire de chaque nœud, ce qui tourne, et ce qui demande votre attention.",
+      "runs": "Chaque modèle servi ou arrêté : son état, où il tourne, ses journaux et ses événements.",
+      "benchmarks": "Mesure un modèle en marche : jetons par seconde pour le chat, temps d'une image ou d'un clip. Les résultats sont conservés et se comparent.",
+      "playground": "Essayez un modèle en marche à la main : chat, images, parole, embeddings. Vérifie aussi qu'un modèle répond.",
+      "nodes": "Les machines du cluster : en ajouter une, vérifier sa santé, suivre sa charge, configurer le réseau rapide entre elles.",
+      "recipes": "Comment un modèle est servi : le moteur, ses réglages et le nombre de nœuds. Déployez-en une d'ici, ou écrivez la vôtre.",
+      "models": "Les poids des modèles sur les disques des nœuds : télécharger, copier entre nœuds, vérifier, supprimer, et vider les caches.",
+      "engines": "Les images serveur qui font tourner les modèles, comme vLLM, SGLang et llama.cpp : lesquelles sont présentes, leurs versions et leur origine.",
+      "mods": "Des scripts lancés dans le conteneur d'une exécution avant le moteur : correctifs et ajouts qu'une recette peut demander.",
+      "settings": "Le comportement de ce plan de contrôle : valeurs par défaut des exécutions et des nœuds, accès, mises à jour, et le serveur MCP pour les agents."
     }
   }
 }

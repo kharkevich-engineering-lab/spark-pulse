@@ -3343,6 +3343,18 @@
     },
     "errorBoundary": {
       "tryAgain": "Draws this part of the page again without reloading it. The error comes back if its cause is still there."
+    },
+    "nav": {
+      "overview": "The cluster at a glance: each node's load and memory, what is running, and what needs attention.",
+      "runs": "Every model being served or stopped: its state, where it runs, its logs and events.",
+      "benchmarks": "Measures a running model: tokens a second for chat, the time a picture or a clip takes. Results are kept and can be compared.",
+      "playground": "Try a running model by hand: chat, pictures, speech, embeddings. It also checks that a model answers at all.",
+      "nodes": "The machines of the cluster: add one, check its health, watch its load, set up the fabric between them.",
+      "recipes": "How a model is served: the engine, its settings and how many nodes. Deploy one from here, or write your own.",
+      "models": "Model weights on the nodes' disks: download, copy between nodes, verify, delete, and clear caches.",
+      "engines": "The server images that run models, such as vLLM, SGLang and llama.cpp: which are present, their versions and where they come from.",
+      "mods": "Scripts run inside a run's container before the engine starts: patches and add-ons a recipe can ask for.",
+      "settings": "How this control plane behaves: defaults for runs and nodes, access, updates, and the MCP server for agents."
     }
   }
 }

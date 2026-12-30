@@ -6,6 +6,7 @@
  */
 
 import { cn } from "@/lib/utils";
+import { useTip } from "./Tooltip";
 
 /** The type of a reading in a cell. */
 export const READING = "font-mono text-[18px] leading-snug tabular-nums";
@@ -31,13 +32,19 @@ export interface StatProps {
   width?: keyof typeof WIDTH;
   children: React.ReactNode;
   "data-testid"?: string;
+  /** What the reading is and where it comes from, shown on hover of its label. */
+  tip?: string | null;
 }
 
 /** One cell: a small label over a reading. */
-export function Stat({ label, width = "normal", children, ...rest }: StatProps) {
+export function Stat({ label, width = "normal", children, tip, ...rest }: StatProps) {
+  const explained = useTip(tip);
   return (
     <div data-testid={rest["data-testid"]} className={cn("min-w-0 border-l border-t border-line px-4 py-3", WIDTH[width])}>
-      <p className="mb-1 text-[10.5px] font-semibold uppercase tracking-[0.08em] text-muted">{label}</p>
+      <p className="mb-1 w-fit text-[10.5px] font-semibold uppercase tracking-[0.08em] text-muted" {...explained.props}>
+        {label}
+      </p>
+      {explained.bubble}
       {children}
     </div>
   );
