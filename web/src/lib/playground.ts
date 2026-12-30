@@ -2,8 +2,8 @@
  *  request to it is made.
  *
  * Every call names a run; the server decides the host, the port and the path.
- * Nothing here is stored (no localStorage, no cache): a conversation lives in
- * the page that holds it.
+ * Nothing is stored by the server. What a panel holds is kept by
+ * `playgroundStore`, in the page and in this browser's IndexedDB.
  */
 
 import { ApiError } from "@/lib/api";

@@ -2759,7 +2759,13 @@
     "runLabel": "{name} on {node} ({kind})",
     "later": "comes in a later release",
     "laterNote": "Video and music runs are long jobs. The Playground does not talk to them yet.",
-    "kept": "Nothing here is stored: a conversation stays in this page and is gone when you leave it.",
+    "kept": "What you do here is kept in this browser, on this computer, so it is here when you come back: {size} now. The server stores none of it.",
+    "keptNothing": "What you do here is kept in this browser, on this computer, so it is here when you come back. The server stores none of it.",
+    "clearKept": "Clear this history",
+    "clearKeptTitle": "Clear the Playground's history?",
+    "clearKeptMessage": "Every conversation, prompt, picture and recording the Playground has kept in this browser is forgotten, for every run, and requests still under way are ended. Nothing on the server changes.",
+    "stop": "Stop",
+    "running": "A request is under way",
     "failed": "Could not read the runs: {error}",
     "save": "Save",
     "copy": "Copy",
@@ -2880,7 +2886,9 @@
       "noLora": "None",
       "loraScale": "At its authors' strength, {value}.",
       "addTrigger": "Add \"{value}\" to the prompt",
-      "withLora": "LoRA {value}"
+      "withLora": "LoRA {value}",
+      "earlier": "Earlier pictures",
+      "remove": "Remove this picture"
     },
     "speech": {
       "text": "Text to speak",

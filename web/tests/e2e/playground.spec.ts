@@ -72,8 +72,22 @@ test("checks a model and talks to it, and Try it on the run opens this page", as
   expect(await log.evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight)).toBeLessThan(40);
   expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
 
-  await page.getByRole("button", { name: "Clear" }).click();
+  // The conversation is kept in this browser: it is there after another page
+  // and after a reload, and the page says how much it holds.
+  await page.goBack();
+  await expect(page.getByRole("button", { name: "Try it" })).toBeVisible();
+  await page.goForward();
+  await expect(page.getByTestId("chat-log")).toContainText("Hello there");
+  await expect(page.getByTestId("playground-kept")).toContainText(/kept in this browser.*now/);
+  await page.reload();
+  await expect(page.getByTestId("chat-log")).toContainText("Hello there");
+
+  // One button forgets it, after asking, and a reload does not bring it back.
+  await page.getByRole("button", { name: "Clear this history" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Clear this history" }).click();
+  await expect(page.getByRole("dialog")).toBeHidden();
   await expect(page.getByTestId("chat-log")).toBeEmpty();
-  await expect(page.getByText(/Nothing here is stored/)).toBeVisible();
+  await page.reload();
+  await expect(page.getByTestId("chat-log")).toBeEmpty();
   await expectNoCrash(page);
 });

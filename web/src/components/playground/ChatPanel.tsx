@@ -10,6 +10,8 @@ import AnswerText from "@/components/chat/AnswerText";
 import Composer from "@/components/chat/Composer";
 import ToEnd from "@/components/chat/ToEnd";
 import { useStickToEnd } from "@/hooks/useStickToEnd";
+import { useKept } from "@/hooks/useKept";
+import { CLEARED } from "@/lib/playgroundStore";
 import { usePlaygroundCalls, wasAborted } from "@/hooks/usePlaygroundCalls";
 import { ImagePlus, Trash2 } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
@@ -42,17 +44,16 @@ interface Message {
 
 export default function ChatPanel({ run }: { run: PlaygroundRun }) {
   const { t } = useI18n();
-  const [messages, setMessages] = useState<Message[]>([]);
-  const [input, setInput] = useState("");
-  const [system, setSystem] = useState("");
-  const [maxTokens, setMaxTokens] = useState(String(DEFAULT_MAX_TOKENS));
-  const [temperature, setTemperature] = useState("");
-  const [thinking, setThinking] = useState("default");
-  const [picture, setPicture] = useState<File | null>(null);
-  const [busy, setBusy] = useState(false);
-  const abort = useRef<AbortController | null>(null);
+  const [messages, setMessages] = useKept<Message[]>(run.id, "messages", []);
+  const [input, setInput] = useKept(run.id, "input", "");
+  const [system, setSystem] = useKept(run.id, "system", "");
+  const [maxTokens, setMaxTokens] = useKept(run.id, "maxTokens", String(DEFAULT_MAX_TOKENS));
+  const [temperature, setTemperature] = useKept(run.id, "temperature", "");
+  const [thinking, setThinking] = useKept(run.id, "thinking", "default");
+  const [picture, setPicture] = useKept<File | null>(run.id, "picture", null);
+  const [busy, setBusy] = useKept(run.id, "busy", false);
   const sending = useRef(false);
-  const begin = usePlaygroundCalls();
+  const { begin, done, stop } = usePlaygroundCalls(run.id);
   const [pictureError, setPictureError] = useState(false);
   const pictureInput = useRef<HTMLInputElement>(null);
 
@@ -90,7 +91,6 @@ export default function ChatPanel({ run }: { run: PlaygroundRun }) {
     if (pictureInput.current) pictureInput.current.value = "";
     setBusy(true);
     const controller = begin();
-    abort.current = controller;
     const thinkingOff = thinking === "off";
     const started = performance.now();
     let first: number | null = null;
@@ -118,11 +118,13 @@ export default function ChatPanel({ run }: { run: PlaygroundRun }) {
         controller.signal,
       ));
     } catch (e) {
-      if (wasAborted(e)) stopped = true;
+      // A call ended with a reason rejects with the reason, not an AbortError.
+      if (wasAborted(e) || controller.signal.aborted) stopped = true;
       else patchLast((m) => ({ ...m, error: e instanceof Error ? e.message : String(e) }));
     }
-    // The page is gone, or the conversation was cleared: nothing to finish.
-    if (abort.current !== controller) return;
+    done(controller);
+    // The conversation was cleared: there is no answer left to finish.
+    if (controller.signal.reason === CLEARED) return;
     patchLast((m) => ({
       ...m,
       stopped,
@@ -132,12 +134,10 @@ export default function ChatPanel({ run }: { run: PlaygroundRun }) {
     }));
     setBusy(false);
     sending.current = false;
-    abort.current = null;
   };
 
   const clear = () => {
-    abort.current?.abort();
-    abort.current = null;
+    stop(CLEARED);
     sending.current = false;
     setBusy(false);
     setMessages([]);
@@ -192,7 +192,7 @@ export default function ChatPanel({ run }: { run: PlaygroundRun }) {
               log.toEnd();
               void send();
             }}
-            onStop={() => abort.current?.abort()}
+            onStop={() => stop()}
             busy={busy}
             ready={picture !== null}
             label={t("playground.chat.message")}

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Download } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
+import { useKept } from "@/hooks/useKept";
 import { usePlaygroundCalls, wasAborted } from "@/hooks/usePlaygroundCalls";
 import { Button, ErrorLine, Field, Input, Select, Textarea } from "@/ui";
 import {
@@ -18,23 +19,26 @@ import {
 
 export default function SpeechPanel({ run }: { run: PlaygroundRun }) {
   const { t } = useI18n();
-  const [text, setText] = useState("");
+  const [text, setText] = useKept(run.id, "text", "");
   const [voices, setVoices] = useState<string[]>([]);
-  const [voice, setVoice] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [answer, setAnswer] = useState<SpeechAnswer | null>(null);
-  const [needsVoice, setNeedsVoice] = useState(false);
-  const [recording, setRecording] = useState<File | null>(null);
-  const [said, setSaid] = useState("");
-  const begin = usePlaygroundCalls();
+  const [voice, setVoice] = useKept(run.id, "voice", "");
+  const [busy, setBusy] = useKept(run.id, "busy", false);
+  const [error, setError] = useKept<string | null>(run.id, "error", null);
+  const [answer, setAnswer] = useKept<SpeechAnswer | null>(run.id, "answer", null);
+  const [needsVoice, setNeedsVoice] = useKept(run.id, "needsVoice", false);
+  const [recording, setRecording] = useKept<File | null>(run.id, "recording", null);
+  const [said, setSaid] = useKept(run.id, "said", "");
+  const { begin, done, stop } = usePlaygroundCalls(run.id);
 
   useEffect(() => {
     const call = begin();
     fetchVoices(run.id, call.signal)
       .then((v) => setVoices(v))
-      .catch(() => undefined);
-  }, [run.id, begin]);
+      .catch(() => undefined)
+      .finally(() => done(call));
+    // This one is the panel's own: nobody waits for a list of voices.
+    return () => call.abort();
+  }, [run.id, begin, done]);
 
   const blob = useMemo(() => (answer?.decodable ? blobOf(answer.audio_base64, "audio/wav") : null), [answer]);
   const [url, setUrl] = useState<string | null>(null);
@@ -64,7 +68,8 @@ export default function SpeechPanel({ run }: { run: PlaygroundRun }) {
       setNeedsVoice(asksForAVoiceToCopy(message));
       setError(message);
     } finally {
-      if (!call.signal.aborted) setBusy(false);
+      done(call);
+      setBusy(false);
     }
   };
 
@@ -96,9 +101,12 @@ export default function SpeechPanel({ run }: { run: PlaygroundRun }) {
           )}
         </Field>
       )}
-      <Button variant="primary" loading={busy} disabled={!text.trim()} onClick={() => void go()}>
-        {t("playground.speech.speak")}
-      </Button>
+      <div className="flex flex-wrap items-center gap-2">
+        <Button variant="primary" loading={busy} disabled={!text.trim()} onClick={() => void go()}>
+          {t("playground.speech.speak")}
+        </Button>
+        {busy && <Button onClick={() => stop()}>{t("playground.stop")}</Button>}
+      </div>
       {error && <ErrorLine>{error}</ErrorLine>}
       {needsVoice && (
         <div className="space-y-3 rounded-md border border-line bg-bg2 p-3" data-testid="speech-clone">
