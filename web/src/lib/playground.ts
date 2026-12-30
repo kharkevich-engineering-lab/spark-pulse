@@ -9,6 +9,12 @@
 import { ApiError } from "@/lib/api";
 import { formatNumber } from "@/lib/benchmarks";
 
+/** What a chat answer may run to unless the Options say otherwise: room for a
+ *  page of prose or a file of code. A recipe names no figure of its own. */
+export const DEFAULT_MAX_TOKENS = 4096;
+/** The most the server passes on (`tools/playground.py` MAX_TOKENS). */
+export const MAX_TOKENS = 8192;
+
 export interface PlaygroundRun {
   id: string;
   name: string;

@@ -24,7 +24,7 @@ import {
   type ChatUsage,
   type PlaygroundRun,
 } from "@/lib/playground";
-import { duration } from "@/lib/playground";
+import { DEFAULT_MAX_TOKENS, MAX_TOKENS, duration } from "@/lib/playground";
 import { cn } from "@/lib/utils";
 import Fold from "@/ui/Fold";
 
@@ -45,7 +45,7 @@ export default function ChatPanel({ run }: { run: PlaygroundRun }) {
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState("");
   const [system, setSystem] = useState("");
-  const [maxTokens, setMaxTokens] = useState("1024");
+  const [maxTokens, setMaxTokens] = useState(String(DEFAULT_MAX_TOKENS));
   const [temperature, setTemperature] = useState("");
   const [thinking, setThinking] = useState("default");
   const [picture, setPicture] = useState<File | null>(null);
@@ -59,7 +59,7 @@ export default function ChatPanel({ run }: { run: PlaygroundRun }) {
   const patchLast = (change: (m: Message) => Message) =>
     setMessages((all) => all.map((m, i) => (i === all.length - 1 ? change(m) : m)));
 
-  const changed = [system.trim() !== "", maxTokens !== "1024", temperature !== "", thinking !== "default"].filter(Boolean).length;
+  const changed = [system.trim() !== "", maxTokens !== String(DEFAULT_MAX_TOKENS), temperature !== "", thinking !== "default"].filter(Boolean).length;
 
   const send = async () => {
     const text = input.trim();
@@ -102,7 +102,7 @@ export default function ChatPanel({ run }: { run: PlaygroundRun }) {
         run.id,
         turns,
         {
-          max_tokens: Math.max(1, Math.min(Number(maxTokens) || 1024, 8192)),
+          max_tokens: Math.max(1, Math.min(Number(maxTokens) || DEFAULT_MAX_TOKENS, MAX_TOKENS)),
           temperature: temperature === "" ? null : Number(temperature),
           thinking: thinking === "off" ? false : null,
         },
@@ -228,7 +228,7 @@ export default function ChatPanel({ run }: { run: PlaygroundRun }) {
             {(p) => <Input {...p} value={system} onChange={(e) => setSystem(e.target.value)} />}
           </Field>
           <Field label={t("playground.chat.maxTokens")}>
-            {(p) => <Input {...p} type="number" min={1} max={8192} value={maxTokens} onChange={(e) => setMaxTokens(e.target.value)} />}
+            {(p) => <Input {...p} type="number" min={1} max={MAX_TOKENS} value={maxTokens} onChange={(e) => setMaxTokens(e.target.value)} />}
           </Field>
           <Field label={t("playground.chat.temperature")}>
             {(p) => (

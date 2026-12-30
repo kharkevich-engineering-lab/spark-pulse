@@ -312,6 +312,15 @@ describe("leaving, and what the screen says", () => {
     expect(signal?.aborted).toBe(true);
   });
 
+  it("starts a chat with room for a long answer unless the options say otherwise", async () => {
+    vi.mocked(api.streamChat).mockResolvedValue({ complete: true });
+    show([run()]);
+    await openOptions();
+    expect(screen.getByLabelText("Max tokens")).toHaveValue(4096);
+    await userEvent.type(screen.getByRole("textbox", { name: /message/i }), "hi{Enter}");
+    await waitFor(() => expect(vi.mocked(api.streamChat).mock.calls[0][2]).toMatchObject({ max_tokens: 4096 }));
+  });
+
   it("keeps the options behind one fold and says how many differ", async () => {
     show([run()]);
     const fold = await screen.findByTestId("chat-options");
