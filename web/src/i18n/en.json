@@ -1958,7 +1958,7 @@
     "tipEngines": "The engines this recipe can be started on; the first is its default.",
     "tipNodes": "How many nodes a run of it takes: one, or a cluster.",
     "tipServes": "What a run answers with: chat, pictures, video, speech and so on.",
-    "tipState": "Whether it would run here: it fits, it is tight, or why it will not."
+    "tipState": "Whether the recipe is installed here, and whether a run of it is going, waiting, or would not start on this cluster and why."
   },
   "recipeSources": {
     "colSource": "Source",
@@ -2945,13 +2945,13 @@
     "basisAll": "all zones"
   },
   "runsTable": {
-    "tipRun": "The run's name. Click a row for its logs, events and settings.",
+    "tipRun": "The run's name. Click a row for its overview, logs and events.",
     "tipPhase": "Where the run is now: starting, running, stopping, or why it stopped.",
     "tipEngine": "The engine serving the model, and its variant if one was chosen.",
     "tipModel": "The model the run serves, as clients name it.",
-    "tipNodes": "The nodes the run is on; the first one answers requests.",
-    "tipPort": "The port its API answers on, on the first node.",
-    "tipThroughput": "Tokens a second the engine reports now, across all requests.",
-    "tipUp": "How long since the run became ready."
+    "tipNodes": "The machines the run is on, by their names in the registry.",
+    "tipPort": "The port the run's API answers on.",
+    "tipThroughput": "What the last benchmark of this run measured, or that one is measuring now. Not a live reading.",
+    "tipUp": "How long since the run was started."
   }
 }
