@@ -345,7 +345,7 @@
     "reset": "Reset",
     "resetBody": "Reset \"{name}\" to its original recipe? Any customizations you made will be lost.",
     "resetTitle": "Reset customization",
-    "uninstallBody": "{name} is removed from disk. Reinstall it from the OCI Registry page if you need it again.",
+    "uninstallBody": "{name} is removed from disk. Reinstall it from Recipes → Sources if you need it again.",
     "uninstallFailed": "Could not uninstall {name}",
     "uninstallRecipeTitle": "Uninstall this recipe",
     "heading": "Recipes",
@@ -537,7 +537,10 @@
     "deleteFailed": "Failed to delete",
     "loadFailed": "Failed to load recipe",
     "readFailed": "Failed to read file",
-    "tooLarge1MB": "File too large (max 1MB)"
+    "tooLarge1MB": "File too large (max 1MB)",
+    "invalidTitle": "This recipe cannot be deployed as it is",
+    "invalidBody": "Save it anyway, to finish later?",
+    "saveAnyway": "Save anyway"
   },
   "newMod": {
     "title": "New mod",
@@ -579,7 +582,8 @@
       "save_failed": "The mod could not be saved: {reason}",
       "duplicate": "{path} is in the ZIP twice.",
       "mod_refused": "The mod is refused: {reasons}"
-    }
+    },
+    "replaceTypedBody": "A mod named {name} already exists. Replace it with the files typed here? Its own files are removed."
   },
   "eventStream": {
     "title": "Event stream",
@@ -831,7 +835,7 @@
     "model": "Model",
     "modelPlaceholder": "e.g. Intel/Qwen3.5-397B-INT4",
     "container": "Container",
-    "useTokens": "Use {model} tokens",
+    "useTokens": "Filled in for each run: {port}, {host}, {tensor_parallel}, {gpu_memory_utilization}, {max_model_len}",
     "defaults": "Default parameters",
     "editValues": "Edit values below",
     "env": "Environment variables",
@@ -846,11 +850,12 @@
     "modPlaceholder": "mod-name",
     "noMods": "No mods",
     "yaml": "Recipe YAML",
-    "yamlNote": "Edit the YAML directly. Changes are saved when you click Save.",
+    "yamlNote": "Changes are saved when you click Save. Deleting env, build_args or mods empties it; any other field you delete keeps its value.",
     "editAsYaml": "Edit as YAML",
     "form": "Form",
     "parseFailed": "Failed to parse YAML",
-    "command": "Command template"
+    "command": "Command template",
+    "wrongShape": "{field} does not have the form a recipe needs"
   },
   "deployOptions": {
     "extraArgsPlaceholder": "--enable-prefix-caching --max-num-seqs 16",
@@ -955,7 +960,10 @@
     "or": "or",
     "formatsNote": "Both recipe formats are accepted. Validation reports each problem against the field it belongs to.",
     "source": "Source: {filename}",
-    "yamlOnly": "Please upload a .yaml or .yml file"
+    "yamlOnly": "Please upload a .yaml or .yml file",
+    "replaceTitle": "Replace this recipe",
+    "replaceBody": "A custom recipe saved as {name} already exists. Replace it? What it holds now is lost.",
+    "replace": "Replace"
   },
   "settings": {
     "clearToken": "Clear token",
@@ -1080,8 +1088,10 @@
     "clientsFailed": "Could not read the connected clients.",
     "disconnect": "Disconnect",
     "disconnectFailed": "Could not disconnect the client.",
-    "clientLine": "{user} · last signed in {when}",
-    "stdioSignIn": "The first time, it opens your browser to sign in and approve it."
+    "clientLine": "{user} · access last renewed {when}",
+    "stdioSignIn": "The first time, it opens your browser to sign in and approve it.",
+    "disconnectTitle": "Disconnect this client",
+    "disconnectBody": "{name} loses its access as {user} at once. To come back it must sign in and be approved again."
   },
   "benchmarking": {
     "toolMissing": "llama-benchy, the tool that measures a run, is not installed on the control plane. Install it, then restart the control plane:",
@@ -1481,7 +1491,9 @@
       "music": "What the GPU drew to make one track, in watt-hours.",
       "decision": "What the GPU drew to answer one question, in watt-hours."
     },
-    "takesBasis": "Times are ceilings, judged by the last benchmark of this recipe."
+    "takesBasis": "Times are ceilings, judged by the last benchmark of this recipe.",
+    "runGone": "The run this measured is not serving now, so it cannot be measured again.",
+    "runGonePick": "Benchmark another run"
   },
   "oci": {
     "noRegistries": "No registries configured",
@@ -1527,8 +1539,6 @@
     "configure": "Configure fabric",
     "configureCount": "Configure {count} node(s)",
     "override": "Re-address nodes that are already configured",
-    "sudoPassword": "sudo password",
-    "sudoNote": "Writing /etc/netplan and applying it needs root on each node. Used for this call and kept nowhere; leave blank for passwordless sudo.",
     "applying": "Writing the files, applying them and reading each port back…",
     "applied": "{name}: applied and verified",
     "appliedUnverified": "{name}: applied, but not verified",
@@ -1695,7 +1705,11 @@
     "copyCurlSongJobTitle": "Copy a ready-to-run snippet: a 30 s song job released, polled until it is done and saved as song.wav (needs jq; the first song loads the models and takes longer)",
     "details": "Details",
     "tryIt": "Try it",
-    "notMeasured": "Not measured yet"
+    "notMeasured": "Not measured yet",
+    "cancelWaitingTitle": "Cancel this deploy",
+    "cancelWaitingBody": "{name} is not deployed when its model arrives.",
+    "cancelWaitingStopDownload": "Also stop downloading {model}",
+    "cancelWaitingConfirm": "Cancel the deploy"
   },
   "library": {
     "cacheUnreachable": "Could not ask",
@@ -1783,7 +1797,6 @@
     "fabricPorts": "Fabric ports",
     "fabricNone": "No agent has reported this node's ports.",
     "doctorSection": "Doctor",
-    "discover": "Find nodes on this network",
     "agentCurrent": "current",
     "forgetFor": "Forget {name}",
     "labelMtu": "MTU",
@@ -1793,7 +1806,8 @@
     "peerUnnamed": "unnamed",
     "killFailed": "PID {pid} was not killed",
     "killNoReason": "The backend refused to signal {name} (PID {pid}) and gave no reason.",
-    "killError": "Could not kill PID {pid}"
+    "killError": "Could not kill PID {pid}",
+    "hostNetwork": "This host's network"
   },
   "settingsPage": {
     "defaultEngineHint": "Used by a recipe that does not name one.",
@@ -1803,7 +1817,6 @@
     "autoUpdateHint": "Checks for newer collection versions in the background. When on, it installs them. It never replaces a recipe you have edited.",
     "autoUpdateToggleHint": "Check for newer collection versions in the background and install them.",
     "runNow": "Run now",
-    "autoUpdateSkipped": "Skipped.",
     "autoUpdateDone": "{count} recipe(s) updated.",
     "mcpDevServer": "This page is the Vite dev server on port {devPort}; MCP lives on the backend, at {endpoint}.",
     "mcpNotMountedBody": "Nothing is listening at /mcp — a client pointed there would be refused. No endpoint is shown until it is turned back on.",
@@ -2984,7 +2997,7 @@
     },
     "customRecipeDrawer": {
       "deleteRecipe": "Deletes this recipe's file from your custom recipes, after a confirmation. It cannot be undone.",
-      "saveRecipe": "Writes the YAML to the recipe's file. Only its syntax is checked here, not the recipe's fields.",
+      "saveRecipe": "Checks the YAML as a deploy does, then writes it to the recipe's file. If something is wrong it says what, and asks before saving.",
       "uploadYaml": "Replaces the editor's text with a .yaml file from your computer, 1 MB at most. Nothing is written until you save."
     },
     "deployOptions": {
@@ -3030,14 +3043,14 @@
     "newModModal": {
       "addFile": "Adds an empty file to the mod. A file left without a name or without content is not saved.",
       "modName": "Becomes the mod's folder name, in lowercase with spaces turned into hyphens. A dropped ZIP is saved under it too, else under its own file name.",
-      "createMod": "Saves the files below as a custom mod; run.sh is required. An existing mod of the same name has those files overwritten."
+      "createMod": "Saves the files below as a custom mod; run.sh is required. If the name is taken it asks before replacing that mod."
     },
     "newRecipeModal": {
       "yamlPreview": "The YAML exactly as it will be saved. It cannot be edited on this step.",
       "recipeFileName": "Becomes the file's name: lower case, spaces as dashes. Lists still show the name written in the YAML.",
       "validateRecipe": "Checks the YAML with the parser a deploy uses and lists each problem by field. Nothing is saved yet; saving is the next step.",
       "cancelOrBack": "Leaves without saving. From the preview of a recipe written by hand, it returns to the editor instead.",
-      "saveNewRecipe": "Writes the YAML to your custom recipes under the name above. A file of the same name is replaced.",
+      "saveNewRecipe": "Writes the YAML to your custom recipes under the name above. If the name is taken it asks before replacing that recipe.",
       "modeUpload": "Shows the drop zone. A file dropped or picked there is validated at once and, if valid, goes to the preview before anything is saved.",
       "modeManual": "Shows the YAML editor with whatever text is already there, empty at first. Nothing is checked until Validate recipe.",
       "browseYaml": "Opens the file picker for a .yaml or .yml file of 1 MB at most. The file is validated as soon as it is read.",
@@ -3099,7 +3112,7 @@
       "openRelease": "Opens the release notice: both versions, the release notes, and the upgrade itself or the commands to run by hand."
     },
     "waitingRunRow": {
-      "cancelWaiting": "Calls off this deploy and stops its model download too. It does not ask first."
+      "cancelWaiting": "Calls off this deploy, after asking whether its model download stops too."
     },
     "assistantKept": {
       "clearShelf": "Deletes everything on the open tab: every conversation, or everything the assistant keeps in mind. It asks first.",
@@ -3167,7 +3180,7 @@
       "registryUrl": "The OCI repository that publishes the collections: host, owner and repository. Its tags are the versions.",
       "registryName": "What the registry is called in this table. Adding one with a name already in use replaces that registry.",
       "addRegistry": "Adds the registry, enabled and without sign-in. A token or password is set afterwards with Edit.",
-      "runAutoUpdate": "Looks for newer versions of the installed collections now and installs them. Does nothing while auto-update is off.",
+      "runAutoUpdate": "Looks for newer versions of the installed collections now and installs them, whether or not auto-update is on.",
       "colInstalled": "How many recipes from this source are installed here. Bundled and custom ones always are.",
       "colRecipes": "How many recipes the source offers: for a registry, the total across its collections.",
       "colVersions": "How many version tags the registry holds. Hover the cell for the list.",
@@ -3450,7 +3463,7 @@
       "tidyMemory": "Drops the node's cached files and compacts its free memory. Asks first when a run is on the node."
     },
     "mcpPanel": {
-      "disconnectClient": "Revokes the tokens this client holds for that user, at once and without a confirmation. To come back it must sign in and be approved again.",
+      "disconnectClient": "Revokes the tokens this client holds for that user, after a confirmation. To come back it must sign in and be approved again.",
       "filterTools": "Narrows the list to tools whose name or description holds every word typed."
     },
     "errorBoundary": {
@@ -3536,6 +3549,9 @@
     },
     "form": {
       "resetRow": "Puts the default back in the form only. It is written with Save, like any other change."
+    },
+    "cancelWaitingDialog": {
+      "stopDownload": "Unticked, the model goes on downloading and stays on disk. A download another waiting deploy needs always goes on."
     }
   }
 }

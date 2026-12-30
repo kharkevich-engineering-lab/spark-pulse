@@ -27,6 +27,7 @@
     "react-router-dom": "^7.18.8",
     "remark-gfm": "^4.0.1",
     "tailwind-merge": "^3.0.2",
+    "yaml": "^2.9.1",
     "zustand": "^5.0.14"
   },
   "devDependencies": {

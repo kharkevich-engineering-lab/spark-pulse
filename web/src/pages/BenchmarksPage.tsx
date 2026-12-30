@@ -172,7 +172,9 @@ export default function BenchmarksPage() {
 
   const toggle = (id: string) =>
     setSelected((now) => (now.includes(id) ? now.filter((x) => x !== id) : [...now, id]));
-  const chosen = benchmarks.filter((b) => selected.includes(b.benchmark_id));
+  // Ticked and still in the list, in the order they were ticked: another
+  // person may have deleted one since.
+  const chosen = selected.flatMap((id) => benchmarks.find((b) => b.benchmark_id === id) ?? []);
   const sameKind = new Set(chosen.map((b) => b.view.kind)).size <= 1;
 
   return (
@@ -225,7 +227,7 @@ export default function BenchmarksPage() {
               size="sm"
               variant="primary"
               disabled={chosen.length < 2}
-              onClick={() => navigate(`/benchmarking/compare?ids=${selected.map(encodeURIComponent).join(",")}`)}
+              onClick={() => navigate(`/benchmarking/compare?ids=${chosen.map((b) => encodeURIComponent(b.benchmark_id)).join(",")}`)}
             >
               {t("benchmarking.compareSelected", { count: chosen.length })}
             </Button>

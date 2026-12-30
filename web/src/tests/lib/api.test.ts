@@ -831,10 +831,10 @@ const CASES: Case[] = [
   },
   {
     name: "applyFabric",
-    call: () => api.applyFabric({ sudo_password: "s3cret" }),
+    call: () => api.applyFabric({ override: true }),
     path: "/api/fabric/apply",
     method: "POST",
-    body: { sudo_password: "s3cret" },
+    body: { override: true },
   },
   {
     name: "applyFabric with nothing to say",

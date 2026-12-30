@@ -396,6 +396,37 @@ class TestModFiles:
 
         assert (mod / "run.sh").read_text() == "new\n"
 
+    def test_a_create_leaves_an_existing_mod_alone(self, sandbox):
+        _, mods_dir = sandbox
+        custom_files.save_custom_mod("custom/m", {"run.sh": "old"})
+
+        with pytest.raises(FileExistsError, match="m already exists"):
+            custom_files.save_custom_mod(
+                "custom/m", {"run.sh": "new"}, on_existing="refuse"
+            )
+
+        assert (mods_dir / "m" / "run.sh").read_text() == "old"
+        custom_files.save_custom_mod("custom/n", {"run.sh": "n"}, on_existing="refuse")
+        assert (mods_dir / "n" / "run.sh").read_text() == "n"
+
+    def test_replacing_a_mod_leaves_none_of_its_old_files(self, sandbox):
+        _, mods_dir = sandbox
+        custom_files.save_custom_mod("custom/m", {"run.sh": "old", "sub/x": "old"})
+
+        custom_files.save_custom_mod(
+            "custom/m", {"run.sh": "new"}, on_existing="replace"
+        )
+
+        files = [p for p in mods_dir.rglob("*") if p.is_file()]
+        assert files == [mods_dir / "m" / "run.sh"]
+        assert files[0].read_text() == "new"
+
+    def test_a_refused_path_writes_nothing_at_all(self, sandbox):
+        _, mods_dir = sandbox
+        with pytest.raises(ValueError, match="Invalid mod file path"):
+            custom_files.save_custom_mod("custom/m", {"run.sh": "x", "../out": "x"})
+        assert not (mods_dir / "m").exists()
+
     def test_saving_refuses_an_absolute_file_path(self, sandbox, tmp_path):
         outside = tmp_path / "outside.txt"
 

@@ -209,7 +209,8 @@ def save_customization(recipe_id: str, customization: dict) -> dict:
 
     Only keys in CUSTOMIZABLE_FIELDS are stored. Returns the complete
     customization dict for this recipe (all fields), or an empty one when the
-    merge left nothing and the row was dropped.
+    merge left nothing and the row was dropped. ``defaults`` merges by
+    parameter; every other field is replaced whole.
 
     The merge is against what is *stored now* — inside the mutex, in one
     transaction, on the single row being changed — rather than against a copy
@@ -231,7 +232,14 @@ def save_customization(recipe_id: str, customization: dict) -> dict:
         _migrate_from_json()
         with session_scope() as db:
             row = db.get(_CustomizationRow, recipe_id, with_for_update=True)
-            merged = {**(dict(row.overrides) if row is not None else {}), **filtered}
+            held = dict(row.overrides) if row is not None else {}
+            merged = {**held, **filtered}
+            # A caller names only the defaults it changed, so the ones changed
+            # before stay: replacing the map would undo them.
+            if isinstance(held.get("defaults"), dict) and isinstance(
+                filtered.get("defaults"), dict
+            ):
+                merged["defaults"] = {**held["defaults"], **filtered["defaults"]}
             if not merged:
                 if row is not None:
                     db.delete(row)

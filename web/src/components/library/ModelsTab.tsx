@@ -15,7 +15,6 @@ import { Boxes, ChevronRight, Copy, Download, Rocket, Trash2, X } from "lucide-r
 import { useI18n } from "@/lib/i18n";
 import {
   cancelModelDownload,
-  cancelScheduledDeploy,
   deleteModel,
   fetchModelDownloads,
   fetchModelPresence,
@@ -31,6 +30,7 @@ import { useSSEConnection } from "@/hooks/useSSEConnection";
 import { SSEConnectionState } from "@/lib/operations";
 import { cn, formatSize } from "@/lib/utils";
 import { ACTIVE_STATES, AlertModal, Button, DetailRow, EmptyState, ErrorLine, Field, IconButton, Input, KeyValues, Modal, NodeScopedDialog, NodeState, ProgressRow, SearchInput, Section, Select, Table, Td, Th, THead, Toolbar, Tr, matchesQuery, type NodeCondition, Skeleton, useSort, Tip } from "@/ui";
+import CancelWaitingDialog from "@/components/CancelWaitingDialog";
 import ServesChip from "@/components/ServesChip";
 import { countKinds, kindLabel } from "@/lib/serves";
 import type { AlertTone } from "@/ui";
@@ -212,6 +212,7 @@ export default function ModelsTab({
   const [starting, setStarting] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<string | null>(null);
   const [replicateTarget, setReplicateTarget] = useState<string | null>(null);
+  const [cancelTarget, setCancelTarget] = useState<ScheduledDeploy | null>(null);
   const [alert, setAlert] = useState<{ title: string; message: string; tone?: AlertTone } | null>(null);
   const [scheduled, setScheduled] = useState<ScheduledDeploy[]>([]);
   const [presence, setPresence] = useState<Record<string, ModelPresence>>({});
@@ -496,22 +497,6 @@ export default function ModelsTab({
     }
   };
 
-  const doCancelScheduled = async (entry: ScheduledDeploy) => {
-    try {
-      // The download goes too. Both wishes usually travel together, and the
-      // server keeps the bytes anyway if another deploy is still waiting on
-      // this same job.
-      await cancelScheduledDeploy(entry.id);
-      reloadScheduled();
-      reloadJobs();
-    } catch (err) {
-      setAlert({
-        title: t("models.cancelFailed"),
-        message: err instanceof Error ? err.message : t("common.unknownError"),
-      });
-    }
-  };
-
   /** The deploys attached to one download job.
    *
    *  Settled ones are shown too, and deliberately: a download that finished
@@ -667,7 +652,7 @@ export default function ModelsTab({
                   size="sm"
                   icon={X}
                   label={t("models.cancelScheduled", { name: entry.name })}
-                  onClick={() => doCancelScheduled(entry)}
+                  onClick={() => setCancelTarget(entry)}
                   className="border-transparent text-muted hover:text-bad hover:border-line"
                 />
               )}
@@ -907,6 +892,23 @@ export default function ModelsTab({
           model={replicateTarget}
           peers={peers}
           onClose={() => setReplicateTarget(null)}
+        />
+      )}
+
+      {cancelTarget && (
+        <CancelWaitingDialog
+          entry={cancelTarget}
+          onClose={() => setCancelTarget(null)}
+          onDone={() => {
+            reloadScheduled();
+            reloadJobs();
+          }}
+          onError={(err) =>
+            setAlert({
+              title: t("models.cancelFailed"),
+              message: err instanceof Error ? err.message : t("common.unknownError"),
+            })
+          }
         />
       )}
 

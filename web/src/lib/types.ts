@@ -2444,7 +2444,6 @@ export interface FabricResponse {
 export interface FabricApplyRequest {
   node_ids?: string[];
   override?: boolean;
-  sudo_password?: string;
 }
 
 /** One node's apply, as the machine answered it. */

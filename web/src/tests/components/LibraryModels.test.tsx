@@ -462,8 +462,21 @@ describe("Library — deployments waiting on a download", () => {
     renderPage();
 
     await user.click(await screen.findByLabelText("Cancel the scheduled deploy of big-serve"));
+    await user.click(await screen.findByRole("button", { name: "Cancel the deploy" }));
 
-    expect(cancelScheduledDeploy).toHaveBeenCalledWith("s-1");
+    expect(cancelScheduledDeploy).toHaveBeenCalledWith("s-1", false);
+  });
+
+  it("says when a scheduled deploy could not be called off", async () => {
+    vi.mocked(fetchScheduledDeploys).mockResolvedValue([schedule()] as never);
+    vi.mocked(cancelScheduledDeploy).mockRejectedValue(new Error("too late"));
+    const user = userEvent.setup();
+    renderPage();
+
+    await user.click(await screen.findByLabelText("Cancel the scheduled deploy of big-serve"));
+    await user.click(await screen.findByRole("button", { name: "Cancel the deploy" }));
+
+    expect(await screen.findByText("too late")).toBeInTheDocument();
   });
 
   it("does not offer to cancel one that is already deploying", async () => {

@@ -679,6 +679,7 @@ describe("RecipesPage", () => {
     });
 
     it("edits a custom recipe's YAML and writes it back", async () => {
+      vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: true, status: 200, json: async () => ({}) }));
       renderPage();
       await screen.findByText("Qwen3 8B");
       await enterCustomMode();
@@ -693,6 +694,7 @@ describe("RecipesPage", () => {
       await waitFor(() =>
         expect(saveCustomRecipe).toHaveBeenCalledWith("custom/mine", "name: Renamed"),
       );
+      vi.unstubAllGlobals();
     });
 
     it("deletes a custom recipe once the operator confirms", async () => {

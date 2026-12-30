@@ -35,7 +35,7 @@ const DISCOVERY: DiscoveryResponse = {
 async function open() {
   const user = userEvent.setup();
   await user.click(
-    await screen.findByRole("button", { name: "Find nodes on this network" }),
+    await screen.findByRole("button", { name: "This host's network" }),
   );
 }
 

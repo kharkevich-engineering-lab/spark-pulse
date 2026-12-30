@@ -1,14 +1,8 @@
-/** Network discovery and fabric validation, at the foot of the Fleet page.
+/** This host's own network, at the foot of the Fleet page: its interfaces, its
+ * RoCE devices and the NCCL variables a multi-node launch will be given.
  *
- * This used to be a card in Settings, under a "Cluster" tab whose only other
- * control was a toggle nothing read. It describes this host — its interfaces,
- * its RoCE devices, the NCCL variables a multi-node launch will be given —
- * and the machines are managed here, under the node registry.
- *
- * It is collapsed, and last. An operator reads the list of machines and what
- * their cables are doing; a scan of the LAN is what you reach for when a
- * machine you expected is not in that list, which is once, not every time the
- * page is opened.
+ * It looks for no other machine; Scan, in the node registry, does that. It is
+ * collapsed, and last: it is read when a link misbehaves, not on every visit.
  */
 
 import { useState } from "react";
@@ -49,7 +43,7 @@ export default function NetworkDiscovery() {
         className="flex w-full items-center gap-2 px-4 py-2.5 text-left text-[14px] font-semibold hover:text-blue2 transition-colors duration-200"
       >
         {open ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
-        {t("fleet.discover")}
+        {t("fleet.hostNetwork")}
       </button></Tip>
 
       {open && (

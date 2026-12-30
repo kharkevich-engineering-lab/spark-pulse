@@ -94,13 +94,33 @@ describe("NewModModal", () => {
 
     await waitFor(() => expect(onSave).toHaveBeenCalled());
     const [url, init] = fetchMock().mock.calls[0];
-    expect(url).toBe("/api/custom-files/mods/custom/kernel-patch");
+    expect(url).toBe("/api/custom-files/mods/custom/kernel-patch?on_existing=refuse");
     expect(init?.method).toBe("PUT");
     const written = JSON.parse(init?.body as string);
     expect(Object.keys(written)).toEqual(["run.sh", "notes.md"]);
     expect(written["notes.md"]).toBe("hello");
     expect(onSave).toHaveBeenCalledWith("custom/kernel-patch", "Kernel Patch");
     expect(onClose).toHaveBeenCalled();
+  });
+
+  it("asks before replacing a mod that has the typed name", async () => {
+    const { onSave } = renderModal();
+    fetchMock().mockReturnValueOnce(
+      Promise.resolve({
+        ok: false,
+        status: 409,
+        json: () => Promise.resolve({ detail: { code: "mod_exists", message: "a mod named mod already exists" } }),
+      } as Response),
+    );
+    await userEvent.type(screen.getByPlaceholderText("my-mod"), "mod");
+    await userEvent.click(screen.getByRole("button", { name: /Create mod/ }));
+
+    expect(await screen.findByText(/A mod named mod already exists. Replace it with the files typed here/)).toBeInTheDocument();
+    expect(onSave).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: "Replace" }));
+
+    await waitFor(() => expect(onSave).toHaveBeenCalledWith("custom/mod", "mod"));
+    expect(fetchMock().mock.calls[1][0]).toBe("/api/custom-files/mods/custom/mod?on_existing=replace");
   });
 
   it("drops a file the operator removed", async () => {

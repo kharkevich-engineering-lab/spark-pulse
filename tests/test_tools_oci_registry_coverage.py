@@ -1337,6 +1337,17 @@ class TestRunAutoUpdate:
             }
         check.assert_not_called()
 
+    def test_a_run_by_hand_updates_while_the_switch_is_off(self, env, monkeypatch):
+        monkeypatch.setattr(oci, "config", self._config(enabled=False))
+        done = [{"collection": "pack", "success": True, "installed": ["a"]}]
+        with (
+            patch.object(oci, "check_updates", return_value=[self._update()]),
+            patch.object(oci, "apply_updates", return_value=done) as apply,
+        ):
+            result = oci.run_auto_update(by_hand=True)
+        apply.assert_called_once()
+        assert result["success"] is True and result["updated"] == 1
+
     def test_dry_run_reports_and_changes_nothing(self, env, monkeypatch):
         monkeypatch.setattr(oci, "config", self._config())
         with (

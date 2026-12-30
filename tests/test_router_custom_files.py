@@ -103,6 +103,20 @@ class TestSaveCustomRecipe:
         )
         assert resp.status_code == 400
 
+    def test_a_create_is_refused_when_the_name_is_taken(self, app_client):
+        url = "/api/custom-files/recipes/custom/mine"
+        assert (
+            app_client.put(url + "?create=true", json={"content": "name: A"})
+        ).status_code == 200
+
+        resp = app_client.put(url + "?create=true", json={"content": "name: B"})
+
+        assert resp.status_code == 409
+        assert resp.json()["detail"]["code"] == "recipe_exists"
+        assert app_client.get(url).json()["content"] == "name: A"
+        assert app_client.put(url, json={"content": "name: B"}).status_code == 200
+        assert app_client.get(url).json()["content"] == "name: B"
+
 
 class TestDeleteCustomRecipe:
     """Test DELETE /api/custom-files/recipes/{recipe_id}."""
@@ -181,6 +195,22 @@ class TestSaveCustomMod:
         )
         assert resp.status_code == 200
         assert resp.json() == {"saved": True}
+
+    def test_a_taken_name_is_refused_then_replaced_when_told_to(self, app_client):
+        url = "/api/custom-files/mods/custom/m"
+        app_client.put(url, json={"run.sh": "old", "extra.txt": "old"})
+
+        resp = app_client.put(url + "?on_existing=refuse", json={"run.sh": "new"})
+        assert resp.status_code == 409
+        assert resp.json()["detail"]["code"] == "mod_exists"
+        assert app_client.get(url).json()["files"]["run.sh"] == "old"
+
+        resp = app_client.put(url + "?on_existing=replace", json={"run.sh": "new"})
+        assert resp.status_code == 200
+        assert app_client.get(url).json()["files"] == {"run.sh": "new"}
+        assert (
+            app_client.put(url + "?on_existing=maybe", json={"run.sh": "x"})
+        ).status_code == 422
 
 
 class TestDeleteCustomMod:

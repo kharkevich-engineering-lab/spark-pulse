@@ -204,8 +204,7 @@ export default function RecipeSources({ registries: registriesQuery, recipes, ad
     setAutoResult(null);
     try {
       const result = await runOciAutoUpdate();
-      if (result.skipped) setAutoResult(result.reason || t("settingsPage.autoUpdateSkipped"));
-      else if (result.success) {
+      if (result.success) {
         setAutoResult(t("settingsPage.autoUpdateDone", { count: result.updated ?? 0 }));
         onChanged?.();
       } else setAutoError(result.error || t("common.unknownError"));

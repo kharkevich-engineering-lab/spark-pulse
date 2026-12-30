@@ -142,7 +142,7 @@ describe("FabricCard", () => {
     await waitFor(() => expect(fetchFabric).toHaveBeenCalledTimes(2));
   });
 
-  it("shows each proposed file, applies with the sudo password, and reports the pings", async () => {
+  it("shows each proposed file, applies, and reports the pings", async () => {
     const user = userEvent.setup();
     vi.mocked(applyFabric).mockResolvedValue({
       mode: "direct",
@@ -158,10 +158,11 @@ describe("FabricCard", () => {
     // No node is already configured, so there is nothing to override.
     expect(within(dialog).queryByLabelText(/already configured/)).toBeNull();
 
-    await user.type(within(dialog).getByLabelText("sudo password"), "s3cret");
+    // The nodes' agents do it: there is no password to ask for.
+    expect(within(dialog).queryByLabelText(/password/i)).toBeNull();
     await user.click(within(dialog).getByRole("button", { name: "Configure 2 node(s)" }));
 
-    await waitFor(() => expect(applyFabric).toHaveBeenCalledWith({ override: false, sudo_password: "s3cret" }));
+    await waitFor(() => expect(applyFabric).toHaveBeenCalledWith({ override: false }));
     const outcome = await within(dialog).findByTestId("fabric-apply-report");
     expect(outcome).toHaveTextContent("gx10-ced2: applied and verified");
     expect(outcome).toHaveTextContent("gx10-b90f: applied and verified");

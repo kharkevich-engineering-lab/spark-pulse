@@ -34,7 +34,7 @@ import { useI18n } from "@/lib/i18n";
 import { useCopy } from "@/hooks/useCopy";
 import { useQuery } from "@/hooks/useQuery";
 import { fetchMcpGrants, fetchMcpTools, revokeMcpGrant, type McpGrant } from "@/lib/api";
-import { Button, Code, EmptyState, ErrorLine, SearchInput, Spinner, matchesQuery } from "@/ui";
+import { Button, Code, ConfirmModal, EmptyState, ErrorLine, SearchInput, Spinner, matchesQuery } from "@/ui";
 import Fold from "@/ui/Fold";
 
 /** The ports `vite.config.ts` and `config.cors_allowed_origins` both name.
@@ -70,6 +70,7 @@ function ConnectedClients() {
   const { data, loading, error, refetch } = useQuery(fetchMcpGrants);
   const [busy, setBusy] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
+  const [asking, setAsking] = useState<McpGrant | null>(null);
   const disconnect = async (grant: McpGrant) => {
     setBusy(grant.client_id);
     setFailed(false);
@@ -107,7 +108,7 @@ function ConnectedClients() {
             <p className="truncate text-[12.5px] text-muted">
               {t("mcp.clientLine", {
                 user: grant.user,
-                when: new Date(grant.last_used * 1000).toLocaleString(),
+                when: new Date(grant.renewed_at * 1000).toLocaleString(),
               })}
             </p>
           </div>
@@ -115,12 +116,26 @@ function ConnectedClients() {
             size="sm"
             variant="danger"
             disabled={busy === grant.client_id}
-            onClick={() => void disconnect(grant)}
+            onClick={() => setAsking(grant)}
           >
             {t("mcp.disconnect")}
           </Button>
         </div>
       ))}
+      {asking && (
+        <ConfirmModal
+          open
+          onClose={() => setAsking(null)}
+          onConfirm={() => {
+            setAsking(null);
+            void disconnect(asking);
+          }}
+          title={t("mcp.disconnectTitle")}
+          message={t("mcp.disconnectBody", { name: asking.client_name || asking.client_id, user: asking.user })}
+          confirmLabel={t("mcp.disconnect")}
+          confirmVariant="danger"
+        />
+      )}
     </div>
   );
 }

@@ -16,7 +16,7 @@ import { useI18n } from "@/lib/i18n";
 import { fabricLinks, formatGbps, liveTraffic } from "@/lib/fabricLinks";
 import { useUsageHistory } from "@/hooks/useUsageHistory";
 import { FabricLinks } from "@/components/FabricLinks";
-import { Button, ErrorLine, Field, IconButton, Input, Modal, NodeState, Spinner, type NodeCondition, InfoTip, Section, Tip } from "@/ui";
+import { Button, ErrorLine, IconButton, Modal, NodeState, Spinner, type NodeCondition, InfoTip, Section, Tip } from "@/ui";
 import type {
   FabricApplyReport,
   FabricNode,
@@ -47,7 +47,6 @@ interface ApplyDialogProps {
 
 function ApplyDialog({ plan, onClose, onApplied }: ApplyDialogProps) {
   const { t } = useI18n();
-  const [sudoPassword, setSudoPassword] = useState("");
   const [override, setOverride] = useState(false);
   const [running, setRunning] = useState(false);
   const [reports, setReports] = useState<FabricApplyReport[] | null>(null);
@@ -61,10 +60,7 @@ function ApplyDialog({ plan, onClose, onApplied }: ApplyDialogProps) {
     setRunning(true);
     setError(null);
     try {
-      const result = await applyFabric({
-        override,
-        ...(sudoPassword ? { sudo_password: sudoPassword } : {}),
-      });
+      const result = await applyFabric({ override });
       setReports(result.reports);
       onApplied();
     } catch (e) {
@@ -198,19 +194,6 @@ function ApplyDialog({ plan, onClose, onApplied }: ApplyDialogProps) {
                 {t("fabric.override")}
               </label>
             )}
-
-            <Field label={t("fabric.sudoPassword")} hint={t("fabric.sudoNote")}>
-              {(control) => (
-                <Input
-                  {...control}
-                  type="password"
-                  autoComplete="off"
-                  value={sudoPassword}
-                  onChange={(e) => setSudoPassword(e.target.value)}
-                  disabled={running}
-                />
-              )}
-            </Field>
 
             {running && (
               <p className="flex items-center gap-2 text-[13px] text-muted" role="status">

@@ -4,7 +4,7 @@
  *  long it takes and that the run's real users will notice. While it runs the
  *  setting alternates (A B A B); if it is cancelled, fails or the control plane
  *  restarts the setting goes back, and the answer says so. A finished one offers
- *  keep or undo, and the four benchmarks to compare. */
+ *  keep or undo, and the eight benchmarks to compare. */
 
 import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";

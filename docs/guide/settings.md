@@ -76,7 +76,7 @@ Who can reach this control plane, and how a client drives it.
 - **Sign-in.** Whether the interface and the API ask who you are. With it off, anyone who can reach the address can use it. A browser on another site is still refused. It is fixed by the environment. See [Authentication](../authentication.md).
 - **External address.** Pins the sign-in redirect. Empty means it is worked out from the request.
 - **Allowed origins.** The browser origins that may call the API. Never a wildcard.
-- **MCP.** The endpoint with a copy button, the command that points Claude Code at it, snippets for other clients, the connected clients while sign-in is on, and the tools in a searchable list. `/mcp` redirects here. [MCP](../reference/mcp.md) is the reference.
+- **MCP.** The endpoint with a copy button, the command that points Claude Code at it, snippets for other clients, the connected clients while sign-in is on, each with when its access was last renewed and a **Disconnect** that asks first, and the tools in a searchable list. `/mcp` redirects here. [MCP](../reference/mcp.md) is the reference.
 
 ## About
 
