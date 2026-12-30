@@ -409,29 +409,28 @@ def save_custom_mod(
 
 @library_store.synced(library_store.CUSTOM_MODS)
 def _save_mod_files(mod_path: Path, files: dict[str, str], on_existing: str) -> None:
-    if on_existing == "merge":
-        mod_path.mkdir(parents=True, exist_ok=True)
-        _write_mod_files(mod_path, files)
-        return
-    _recover_mods_dir()
-    if on_existing == "refuse" and mod_path.exists():
-        raise FileExistsError(f"a mod named {mod_path.name} already exists")
-    # Written beside the mods and moved into place in one step, as an upload
-    # is: a replaced mod is never half old and half new.
-    staging = Path(tempfile.mkdtemp(prefix=".upload-", dir=_CUSTOM_MODS_DIR))
+    # Anything but a merge is written beside the mods and moved into place in
+    # one step, as an upload is: a replaced mod is never half old and half new.
+    staging: Path | None = None
+    if on_existing != "merge":
+        _recover_mods_dir()
+        if on_existing == "refuse" and mod_path.exists():
+            raise FileExistsError(f"a mod named {mod_path.name} already exists")
+        staging = Path(tempfile.mkdtemp(prefix=".upload-", dir=_CUSTOM_MODS_DIR))
+    root = staging or mod_path
     try:
-        _write_mod_files(staging, files)
-        staging.chmod(0o755)  # mkdtemp makes it private; a mod's folder is not
-        _put_in_place(staging, mod_path)
+        root.mkdir(parents=True, exist_ok=True)
+        for filepath, content in files.items():
+            full_path = root / filepath
+            full_path.parent.mkdir(parents=True, exist_ok=True)
+            full_path.write_text(content, encoding="utf-8")
+        if staging is not None:
+            # mkdtemp makes it private; a mod's folder is not.
+            staging.chmod(0o755)
+            _put_in_place(staging, mod_path)
     finally:
-        shutil.rmtree(staging, ignore_errors=True)
-
-
-def _write_mod_files(root: Path, files: dict[str, str]) -> None:
-    for filepath, content in files.items():
-        full_path = root / filepath
-        full_path.parent.mkdir(parents=True, exist_ok=True)
-        full_path.write_text(content, encoding="utf-8")
+        if staging is not None:
+            shutil.rmtree(staging, ignore_errors=True)
 
 
 @library_store.synced(library_store.CUSTOM_MODS)
