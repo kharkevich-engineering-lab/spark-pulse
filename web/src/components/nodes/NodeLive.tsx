@@ -1,5 +1,5 @@
 /** What one node is doing now, in the pieces its page lays out: a strip of
- *  readings, the GPU history since the page opened, the processes holding the
+ *  readings, the history of its GPU and memory, the processes holding the
  *  GPU, and its disks.
  *
  * This was the Monitoring page, then a panel beside the node list, then five
@@ -14,9 +14,12 @@ import { translate, useI18n, type Language } from "@/lib/i18n";
 import { killGpuProcess } from "@/lib/api";
 import { cn, formatSize } from "@/lib/utils";
 import { formatMb, type MemoryLayout } from "@/lib/memoryLayout";
-import { AlertModal, ConfirmModal, IconButton, InfoTip, NodeState, READING, Section, Spinner, Stat, StatStrip, Table, Tabs, THead, Th, Tr, Td, tabTips } from "@/ui";
+import { AlertModal, ConfirmModal, ErrorLine, IconButton, InfoTip, NodeState, READING, Section, Spinner, Stat, StatStrip, Table, THead, Th, Tr, Td } from "@/ui";
 import TidyMemory from "@/components/TidyMemory";
 import { HealthHistoryChart } from "@/components/HealthHistoryChart";
+import HistoryRange from "@/components/HistoryRange";
+import { useUsageHistory } from "@/hooks/useUsageHistory";
+import { LIVE_WINDOW } from "@/lib/metricHistory";
 import { reasonText } from "@/components/nodes/NodePressure";
 import { MemoryBar } from "@/components/overview/NodeCard";
 import { usageCharts } from "@/lib/usageCharts";
@@ -300,22 +303,66 @@ export function NodeAgentLine({ node }: { node: ClusterNode }) {
   );
 }
 
-/** The windows the history can be read over, in minutes. */
-const RANGES = [5, 15, 60] as const;
+interface HistoryProps {
+  stats?: NodeStats;
+  usage?: NodeUsage;
+  now: number;
+}
 
-/** What the node's GPU and memory did, over a window the reader picks. A node
- *  that stopped answering keeps its lines, with the silence since shaded. */
-export function NodeHistory({ stats, usage, now }: { stats?: NodeStats; usage?: NodeUsage; now: number }) {
+/** The lines of one window. A node that stopped answering keeps its own, with
+ *  the silence since shaded. */
+function HistoryCharts({ stats, usage, now }: HistoryProps) {
   const { t } = useI18n();
-  const [minutes, setMinutes] = useState<number>(15);
-  if (!usage) return null;
-  const from = now - minutes * 60;
-  const series = usage.series.filter((r) => r.t >= from);
-  const groups = usageCharts({ ...usage, series }, now, t);
+  if (!usage) return <p className="text-[12.5px] text-muted">{t("history.reading")}</p>;
+  const groups = usageCharts(usage, now, t);
   const nameOf = (uuid: string) => {
     const gpu = stats?.gpu.find((g) => g.uuid === uuid);
     return gpu ? gpu.name || gpu.gpu : uuid;
   };
+  return (
+    <div className="space-y-5" data-testid={`node-history-${usage.id}`}>
+      {!usage.available && (
+        <p className="text-[12.5px] text-muted">
+          {/* What a read that failed says is the agent's own sentence. */}
+          {usage.reason === "no_data"
+            ? usage.detail ?? t("nodesPage.historyEmpty")
+            : [reasonText(usage.reason, t), usage.detail].filter(Boolean).join(": ")}
+        </p>
+      )}
+      {groups.map((group) => (
+        <div key={group.gpu ?? "node"}>
+          {groups.length > 1 && (
+            <h3 className="mb-2 text-[13px]">{group.gpu === null ? t("nodesPage.wholeNode") : nameOf(group.gpu)}</h3>
+          )}
+          <HealthHistoryChart tall series={group.series} />
+        </div>
+      ))}
+      {usage.available && groups.length === 0 && (
+        <p className="text-[12.5px] text-muted">{t("nodesPage.historyEmpty")}</p>
+      )}
+    </div>
+  );
+}
+
+/** A window longer than the live hour the page holds, read for itself. */
+function StoredHistory({ nodeId, range, stats }: { nodeId: string; range: number; stats?: NodeStats }) {
+  const { nodes, now, error } = useUsageHistory(range, nodeId);
+  const usage = nodes.get(nodeId);
+  return (
+    <>
+      <ErrorLine>{error}</ErrorLine>
+      {(usage || !error) && <HistoryCharts stats={stats} usage={usage} now={now} />}
+    </>
+  );
+}
+
+/** What the node's GPU and memory did, over a window the reader picks. `usage`
+ *  is the hour the page already follows. */
+export function NodeHistory({ nodeId, stats, usage, now }: HistoryProps & { nodeId: string }) {
+  const { t } = useI18n();
+  const [range, setRange] = useState<number>(LIVE_WINDOW);
+  if (!usage) return null;
+  const live = range <= LIVE_WINDOW && { ...usage, series: usage.series.filter((r) => r.t >= now - range) };
   return (
     <Section
       title={t("nodesPage.history")}
@@ -323,36 +370,11 @@ export function NodeHistory({ stats, usage, now }: { stats?: NodeStats; usage?: 
       actions={
         <>
           <InfoTip label={t("nodesPage.historyAbout")}>{t("nodesPage.historyCaption")}</InfoTip>
-          <Tabs
-            label={t("nodesPage.historyRange")}
-            tabs={tabTips(RANGES.map((n) => ({ id: String(n), label: t("nodesPage.minutes", { count: n }) })), { "5": t("tips.nodeLive.range5"), "15": t("tips.nodeLive.range15"), "60": t("tips.nodeLive.range60") })}
-            value={String(minutes)}
-            onChange={(id) => setMinutes(Number(id))}
-          />
+          <HistoryRange value={range} onChange={setRange} />
         </>
       }
     >
-      <div className="space-y-5" data-testid={`node-history-${usage.id}`}>
-        {!usage.available && (
-          <p className="text-[12.5px] text-muted">
-            {/* What a read that failed says is the agent's own sentence. */}
-            {usage.reason === "no_data"
-              ? usage.detail ?? t("nodesPage.historyEmpty")
-              : [reasonText(usage.reason, t), usage.detail].filter(Boolean).join(": ")}
-          </p>
-        )}
-        {groups.map((group) => (
-          <div key={group.gpu ?? "node"}>
-            {groups.length > 1 && (
-              <h3 className="mb-2 text-[13px]">{group.gpu === null ? t("nodesPage.wholeNode") : nameOf(group.gpu)}</h3>
-            )}
-            <HealthHistoryChart tall series={group.series} />
-          </div>
-        ))}
-        {usage.available && groups.length === 0 && (
-          <p className="text-[12.5px] text-muted">{t("nodesPage.historyEmpty")}</p>
-        )}
-      </div>
+      {live ? <HistoryCharts stats={stats} usage={live} now={now} /> : <StoredHistory nodeId={nodeId} range={range} stats={stats} />}
     </Section>
   );
 }

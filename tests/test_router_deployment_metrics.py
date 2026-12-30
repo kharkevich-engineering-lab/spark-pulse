@@ -124,17 +124,14 @@ class TestEndpoint:
         assert latest["kv_fraction"] is not None
         assert latest["generation_tokens_per_second"] is not None
 
-    def test_the_window_is_declared_volatile_so_the_ui_can_say_so(
-        self, client, store, sampler
-    ):
+    def test_the_live_hour_is_the_readings_themselves(self, client, store, sampler):
         write(store, record())
         sampler.sample_once()
 
         body = client.get("/api/deployments/dep-1/metrics").json()
 
-        assert body["volatile"] is True
         assert body["sample_interval_seconds"] > 0
-        assert body["window_seconds"] > 0
+        assert body["step_seconds"] is None
 
     def test_a_stopped_deployment_says_there_is_no_engine_to_ask(
         self, client, store, sampler

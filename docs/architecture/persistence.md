@@ -5,7 +5,7 @@ description: What the control plane stores and where, how the schema is versione
 
 ## One database
 
-Structured state lives in a single SQLAlchemy-backed database: deployments and their event history, nodes, the enrolment ledger, benchmark results, recipe customizations, scheduled deploys, run footprints, node events, the health sweep and the doctor's history, browser sessions, OAuth grants and the pending OIDC and OAuth states, MCP tasks, and in HA the leader lease and the shared settings, secrets, CA and library (see [HA](control-plane-ha.md#shared-state)).
+Structured state lives in a single SQLAlchemy-backed database: deployments and their event history, nodes, the enrolment ledger, benchmark results, recipe customizations, scheduled deploys, run footprints, metric history, node events, the health sweep and the doctor's history, browser sessions, OAuth grants and the pending OIDC and OAuth states, MCP tasks, and in HA the leader lease and the shared settings, secrets, CA and library (see [HA](control-plane-ha.md#shared-state)).
 
 SQLite in WAL mode by default — `~/.config/spark-pulse/spark-pulse.db`, mode `0600` because it holds OIDC tokens. SQLAlchemy is there so the scale case is a URL rather than a rewrite:
 
@@ -56,8 +56,19 @@ Every write is checked against the run state machine ([Reconciliation](reconcili
 
 Finished records, finished download and image pull jobs and settled scheduled deploys are purged by `job_retention_days`, and the purge writes back only the rows it decided about, for the same reason.
 
+## Metric history
+
+The three samplers (GPU and memory, host pressure, engine metrics) hold their last hour of readings in memory. Every reading is also folded into the `metric_points` table, one row per node or run, kind and step:
+
+| Points | Kept for | Rows at most, per kind and per node or run |
+|---|---|---|
+| One a minute | 2 days | 2,880 |
+| One every 15 minutes | 30 days | 2,688 |
+
+A point holds the mean, the low and the peak of its readings, so folding minutes into quarters of an hour loses no extreme. Deleting the run or removing the node deletes its rows. The minute being filled is in memory: a clean stop writes it, a crash loses at most that minute.
+
 ## What is not persisted, deliberately
 
-The engine-metrics window — one hour of five-second readings per deployment — and the host-pressure window per node are in memory only and lost on restart. Retention is Prometheus's job; the windows exist so you can see the last hour without deploying one, and pretending they survive a restart would be worse than saying they do not.
+The single readings behind the points are gone after an hour. Queries, alerts, percentiles and anything past 30 days are Prometheus's job.
 
 What is kept is bounded on write: a run's events and a node's events at most 1000 rows each and nothing older than 30 days.

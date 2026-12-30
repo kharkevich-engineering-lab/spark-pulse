@@ -9,8 +9,8 @@ import type { ClusterNode, NodeStats, NodeUsage, UsageReading } from "@/lib/type
 
 const NODE = { id: "n", name: "n", address: "", is_control_plane: true, state: "healthy" } as ClusterNode;
 
-vi.mock("@/lib/api", () => ({ killGpuProcess: vi.fn() }));
-import { killGpuProcess } from "@/lib/api";
+vi.mock("@/lib/api", () => ({ fetchUsageHistory: vi.fn(), killGpuProcess: vi.fn() }));
+import { fetchUsageHistory, killGpuProcess } from "@/lib/api";
 
 function stats(over: Partial<NodeStats> = {}): NodeStats {
   return {
@@ -174,7 +174,7 @@ describe("NodeLive pieces", () => {
     render(
       <>
         <NodeStatStrip node={NODE} stats={two} layout={null} loading={false} />
-        <NodeHistory stats={two} usage={usage([10, 20, 30, 40].map(reading))} now={41} />
+        <NodeHistory nodeId="n1" stats={two} usage={usage([10, 20, 30, 40].map(reading))} now={41} />
       </>,
     );
     expect(screen.getByText("10% · 20%")).toBeInTheDocument();
@@ -242,16 +242,38 @@ describe("NodeLive pieces", () => {
     });
     const old = [10, 20, 30, 40].map((t) => reading(t, 90));
     const late = [3000, 3010, 3020, 3030].map((t) => reading(t, 7));
-    render(<NodeHistory usage={usage([...old, ...late])} now={3035} />);
-    expect(screen.getByText("low 7% · peak 7%")).toBeInTheDocument();
-    await user.click(screen.getByRole("tab", { name: "60 min" }));
+    render(<NodeHistory nodeId="n1" usage={usage([...old, ...late])} now={3035} />);
     expect(screen.getByText("low 7% · peak 90%")).toBeInTheDocument();
+    await user.click(screen.getByRole("tab", { name: "15 min" }));
+    expect(screen.getByText("low 7% · peak 7%")).toBeInTheDocument();
+  });
+
+  it("reads a window longer than the hour from the control plane, with the peak each mean hides", async () => {
+    const user = userEvent.setup();
+    const gpu = (utilization: number) => [{ uuid: "u", utilization, temperature: null, power: null, memory_used: null, memory_total: null }];
+    const point = (t: number, mean: number, peak: number): UsageReading => {
+      const at = (value: number) => ({ t, memory_used: null, memory_total: null, gpus: gpu(value) });
+      return { ...at(mean), low: at(1), peak: at(peak) };
+    };
+    const stored = usage([300, 600, 900, 1200].map((t) => point(t, 20, t === 600 ? 98 : 30)));
+    vi.mocked(fetchUsageHistory).mockResolvedValueOnce({
+      now: 1300, sample_interval_seconds: 10, step_seconds: 300, started_at: 0, nodes: [stored],
+    });
+    render(<NodeHistory nodeId={stored.id} usage={usage([])} now={1300} />);
+    await user.click(screen.getByRole("tab", { name: "24 h" }));
+    expect(await screen.findByText("low 1% · peak 98%")).toBeInTheDocument();
+    expect(screen.getByTestId("sparkline-range")).toBeInTheDocument();
+    expect(fetchUsageHistory).toHaveBeenLastCalledWith(86400, stored.id, undefined);
+
+    vi.mocked(fetchUsageHistory).mockRejectedValueOnce(new Error("offline"));
+    await user.click(screen.getByRole("tab", { name: "7 d" }));
+    expect(await screen.findByText("offline")).toBeInTheDocument();
   });
 
   it("keeps the lines of a node that stopped answering, and says why", () => {
     const reading = (t: number): UsageReading => ({ t, memory_used: 1024, memory_total: 2048, gpus: [] });
     const { rerender } = render(
-      <NodeHistory
+      <NodeHistory nodeId="n1"
         usage={usage([10, 20, 30, 40].map(reading), { available: false, reason: "unreachable", detail: "agent gone" })}
         now={400}
       />,
@@ -260,18 +282,18 @@ describe("NodeLive pieces", () => {
     expect(screen.getByTestId("sparkline-value")).toHaveTextContent("—");
     expect(screen.getByTestId("sparkline-gap")).toBeInTheDocument();
     const failed = { available: false, reason: "no_data" };
-    rerender(<NodeHistory usage={usage([], { ...failed, detail: "GPUs: timed out" })} now={400} />);
+    rerender(<NodeHistory nodeId="n1" usage={usage([], { ...failed, detail: "GPUs: timed out" })} now={400} />);
     expect(screen.getByText("GPUs: timed out")).toBeInTheDocument();
-    rerender(<NodeHistory usage={usage([], failed)} now={400} />);
+    rerender(<NodeHistory nodeId="n1" usage={usage([], failed)} now={400} />);
     expect(screen.getByText("Nothing was read in this window.")).toBeInTheDocument();
-    rerender(<NodeHistory usage={usage([])} now={400} />);
+    rerender(<NodeHistory nodeId="n1" usage={usage([])} now={400} />);
     expect(screen.getByText("Nothing was read in this window.")).toBeInTheDocument();
   });
 
   it("renders nothing for an unreachable node's charts, processes and storage", () => {
     const { container } = render(
       <>
-        <NodeHistory stats={stats({ reachable: false })} now={0} />
+        <NodeHistory nodeId="n1" stats={stats({ reachable: false })} now={0} />
         <NodeProcesses stats={stats({ reachable: false })} onChanged={() => {}} />
         <NodeStorage stats={stats({ reachable: false })} />
       </>,

@@ -450,7 +450,7 @@ test("a node's page has the last minutes of its GPU and memory before anybody lo
   for (const name of [/^GPU utilization/, /^Temperature/, /^Power/, /^Memory/]) {
     await expect(history.getByRole("img", { name })).toBeVisible();
   }
-  await page.getByRole("tab", { name: "60 min" }).click();
+  await page.getByRole("tab", { name: "15 min" }).click();
   await expect(history.getByRole("img", { name: /^GPU utilization/ })).toBeVisible();
   await gotoPage(page, "/");
   await expect(page.getByTestId(`node-card-${node.id}`).getByRole("img", { name: /^GPU utilization/ })).toBeVisible();

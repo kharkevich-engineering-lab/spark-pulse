@@ -13,6 +13,7 @@ plane happens to be installed on.
 from fastapi import APIRouter, HTTPException, Path, Query
 
 from spark_pulse import tools
+from spark_pulse.tools.metric_history import RETENTION_SECONDS
 
 router = APIRouter(prefix="/api/memory", tags=["memory"])
 
@@ -26,17 +27,22 @@ def get_all_memory():
 @router.get("/history")
 def get_usage_history(
     window: int = Query(
-        3600, ge=10, le=3600, description="Seconds of history, at most an hour"
+        3600,
+        ge=10,
+        le=RETENTION_SECONDS,
+        description="Seconds of history, at most 30 days",
     ),
     since: float | None = Query(
         None, description="Unix seconds: return only readings newer than this"
     ),
     node_id: str = Query("", description="Only this node"),
 ):
-    """GPU use, temperature, power and memory of every node over the last hour.
+    """GPU use, temperature, power and memory of every node over ``window``.
 
-    In this process's memory and empty after a restart; ``started_at`` says when
-    it began. ``since`` returns only what is newer, so a page loads the window
+    Up to an hour is the readings themselves, one every ten seconds. A longer
+    window, or one that reaches back past a restart, is points of
+    ``step_seconds``: each a mean, with the ``low`` and the ``peak`` beside it.
+    ``since`` returns only what is newer, so a page loads the window
     once and then polls for the difference. A node that stopped answering keeps
     the readings it gave: ``available`` is false and ``reason`` says why.
     """

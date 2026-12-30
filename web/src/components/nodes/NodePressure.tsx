@@ -1,39 +1,35 @@
 import { HealthHistoryChart, type HealthSeries } from "@/components/HealthHistoryChart";
+import { chartPoints } from "@/lib/metricHistory";
 import { useI18n, type Translator } from "@/lib/i18n";
-import type { NodeSignalSample, NodeSignalsWindow } from "@/lib/types";
+import type { NodeSignalsWindow } from "@/lib/types";
 
 /**
  * Memory pressure on one node, from the kernel's own counters.
  *
  * PSI says what share of the time tasks were stalled on memory; the reclaim
  * stalls per minute say the node was in direct reclaim. Both come from /proc
- * through the node's agent, every five seconds, and live in the control plane's
- * memory. A node that publishes no PSI says why instead of drawing an empty
+ * through the node's agent, every five seconds. A node that publishes no PSI says why instead of drawing an empty
  * chart, and a counter reset (a reboot) breaks the line rather than drawing a
  * negative or a spike.
  */
 
-function points(samples: NodeSignalSample[], pick: (s: NodeSignalSample) => number | null) {
-  return samples
-    .filter((s) => pick(s) !== null)
-    .map((s) => ({ t: s.t * 1000, value: pick(s) as number }));
-}
-
 /** Fold an incremental answer (`?since=`) into the window already held.
  *
  * The status fields come from the newest answer; the readings are appended and
- * capped at what the control plane keeps. A different `started_at` means the
+ * the ones that left the window dropped. A different `started_at` means the
  * control plane restarted, so the old readings are not this window's: the
  * caller is told to load it afresh (`null`). */
 export function mergeSignals(
   prev: NodeSignalsWindow,
   next: NodeSignalsWindow,
+  windowSeconds: number,
 ): NodeSignalsWindow | null {
   if (prev.started_at !== next.started_at) return null;
-  const cap = Math.max(1, Math.round(next.window_seconds / next.sample_interval_seconds));
   const lastT = prev.series.length ? prev.series[prev.series.length - 1].t : -Infinity;
   const fresh = next.series.filter((s) => s.t > lastT);
-  return { ...next, series: [...prev.series, ...fresh].slice(-cap) };
+  const series = [...prev.series, ...fresh];
+  const floor = series.length ? series[series.length - 1].t - windowSeconds : 0;
+  return { ...next, series: series.filter((s) => s.t >= floor) };
 }
 
 /** The codes the server answers instead of a sentence. */
@@ -53,30 +49,30 @@ export function pressureSeries(w: NodeSignalsWindow, t: Translator["t"]): Health
       label: t("pressure.someAvg10"),
       unit: "%",
       max: 100,
-      samples: points(s, (x) => x.psi_some_avg10),
+      samples: chartPoints(s, (x) => x.psi_some_avg10),
     },
     {
       label: t("pressure.fullAvg10"),
       unit: "%",
       max: 100,
-      samples: points(s, (x) => x.psi_full_avg10),
+      samples: chartPoints(s, (x) => x.psi_full_avg10),
     },
     {
       label: t("pressure.reclaimStalls"),
       unit: "",
-      samples: points(s, (x) => x.reclaim_stalls_per_minute),
+      samples: chartPoints(s, (x) => x.reclaim_stalls_per_minute),
       breaks,
     },
     {
       label: t("pressure.reclaimStallMs"),
       unit: "",
-      samples: points(s, (x) => x.reclaim_stall_ms_per_min ?? null),
+      samples: chartPoints(s, (x) => x.reclaim_stall_ms_per_min ?? null),
       breaks,
     },
     {
       label: t("pressure.compactionStallMs"),
       unit: "",
-      samples: points(s, (x) => x.compaction_stall_ms_per_min ?? null),
+      samples: chartPoints(s, (x) => x.compaction_stall_ms_per_min ?? null),
       breaks,
     },
   ].filter((series) => series.samples.length > 0);

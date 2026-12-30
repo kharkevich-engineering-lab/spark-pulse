@@ -183,8 +183,7 @@ class MetricsSampler(_RealSampler):
                 tick, model, running=running_requests(dep_id)
             )
         reading = read_families(parse_prometheus_text(body), engine)
-        self._set_status(dep_id, AVAILABLE)
-        return self._ring(dep_id).append(reading)
+        return self._keep(dep_id, reading)
 
     def _forget_all_but(self, keep: set[str]) -> None:
         super()._forget_all_but(keep)
@@ -239,9 +238,9 @@ def stop_sampler() -> None:
         sampler.stop()
 
 
-def snapshot(deployment_id: str) -> dict[str, Any]:
+def snapshot(deployment_id: str, window: float | None = None) -> dict[str, Any]:
     """The simulated metrics window for one deployment."""
-    return get_sampler().snapshot(deployment_id)
+    return get_sampler().snapshot(deployment_id, window)
 
 
 def forget(deployment_id: str) -> None:

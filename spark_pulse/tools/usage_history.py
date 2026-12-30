@@ -1,7 +1,8 @@
-"""What each node's GPU and memory were doing, as a one hour series.
+"""What each node's GPU and memory were doing, now and over the last month.
 
 The live stats (:mod:`node_stats`) answer "now", and only while a page is open.
-This keeps the last hour on the control plane, so an operator who opens a page
+This keeps the last hour in memory at full detail and hands every reading to
+:mod:`metric_history` for the days before it, so an operator who opens a page
 after something happened still sees it: per GPU the utilization, temperature,
 power and (on a card with memory of its own) memory, and per node the memory in
 use.
@@ -20,7 +21,8 @@ make an agent read the GPU: on a node without the NVML sensor that starts
   network stack, so the HCA's count and the interface's are added; when either is
   unread, the total is unknown rather than half of it. A counter that went
   backwards (a reboot), or a silence, gives no rate for that interval.
-* In memory only: a restart empties it, and ``started_at`` says when it began.
+* A restart empties the memory, and ``started_at`` says when it began; the points
+  in the database stay.
 
 Real-only, like :mod:`host_signals`: it reaches every node through the switch.
 """
@@ -34,7 +36,7 @@ from dataclasses import asdict, dataclass, field
 from typing import Any
 
 from spark_pulse import tools
-from spark_pulse.tools import host_signals
+from spark_pulse.tools import host_signals, metric_history
 
 logger = logging.getLogger(__name__)
 
@@ -196,6 +198,7 @@ class UsageSampler(host_signals.SignalSampler):
     """One thread asking every registered node what its GPU and memory do."""
 
     thread_name = "usage-history"
+    history_kind = "usage"
 
     def __init__(
         self,
@@ -233,12 +236,18 @@ class UsageSampler(host_signals.SignalSampler):
             return None
         with self._lock:
             ring.append(reading)
+        self.history.add(node_id, reading.to_dict())
         return reading
 
     def snapshot(  # type: ignore[override]
-        self, node_id: str, window: float | None = None, since: float | None = None
+        self,
+        node_id: str,
+        window: float | None = None,
+        since: float | None = None,
+        step: int | None = None,
     ) -> dict[str, Any]:
-        """One node's readings, and whether it is being read now."""
+        """One node's readings, and whether it is being read now. With ``step``
+        they are the stored points of ``window``."""
         with self._lock:
             readings = list(self._rings.get(node_id, ()))
             known = node_id in self._status
@@ -259,8 +268,18 @@ class UsageSampler(host_signals.SignalSampler):
             "available": reason is None,
             "reason": reason,
             "detail": detail,
-            "series": [r.to_dict() for r in readings],
+            "series": (
+                self.history.series(node_id, window, step)
+                if window is not None and step is not None
+                else [r.to_dict() for r in readings]
+            ),
         }
+
+    def oldest(self, node_id: str) -> float | None:
+        """When the first reading in memory was taken."""
+        with self._lock:
+            ring = self._rings.get(node_id)
+            return ring[0].t if ring else None
 
 
 # ── Module singleton ─────────────────────────────────────────────────────────
@@ -298,19 +317,24 @@ def snapshot(
     """Every registered node's series, or one node's when ``node_id`` names it."""
     sampler = get_sampler()
     ids = [
-        str(getattr(record, "id", "") or "")
+        i
         for record in tools.node_stats._registry_nodes()
+        if (i := str(getattr(record, "id", "") or "")) and node_id in ("", i)
     ]
+    # ``since`` is asked by a page that holds the live readings already.
+    step = (
+        sampler.history.stored_step(window, [(i, sampler.oldest(i)) for i in ids])
+        if window is not None and since is None
+        else None
+    )
     return {
         # The control plane's clock, which the readings are stamped with: how
         # long ago the last one was, whatever the browser's clock says.
         "now": host_signals._now(),
         "sample_interval_seconds": sampler._interval,
-        "window_seconds": sampler._interval * sampler._ring_size,
+        # Seconds one point covers, or null for the readings themselves.
+        "step_seconds": step,
+        "retention_seconds": metric_history.RETENTION_SECONDS,
         "started_at": sampler.started_at,
-        "nodes": [
-            sampler.snapshot(i, window, since)
-            for i in ids
-            if i and (not node_id or i == node_id)
-        ],
+        "nodes": [sampler.snapshot(i, window, since, step) for i in ids],
     }

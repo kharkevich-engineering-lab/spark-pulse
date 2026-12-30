@@ -5,6 +5,7 @@
  */
 
 import { carried } from "@/lib/fabricLinks";
+import { chartPoints } from "@/lib/metricHistory";
 import type { Translator } from "@/lib/i18n";
 import type { HealthSeries } from "@/components/HealthHistoryChart";
 import type { NodeUsage, UsageReading } from "@/lib/types";
@@ -12,13 +13,6 @@ import type { NodeUsage, UsageReading } from "@/lib/types";
 type T = Translator["t"];
 
 const GB = 1024;
-
-function points(series: UsageReading[], pick: (r: UsageReading) => number | null | undefined) {
-  return series.flatMap((r) => {
-    const value = pick(r);
-    return value == null ? [] : [{ t: r.t * 1000, value }];
-  });
-}
 
 /** The memory axis reaches all there is, so a half-full pool is drawn half full. */
 function memory(
@@ -29,7 +23,7 @@ function memory(
 ): HealthSeries {
   const inGb = (mb: number | null | undefined) => (mb == null ? null : mb / GB);
   const total = Math.max(0, ...series.map((r) => pick(r)?.memory_total ?? 0));
-  return { label, unit: " GB", max: total / GB, until, samples: points(series, (r) => inGb(pick(r)?.memory_used)) };
+  return { label, unit: " GB", max: total / GB, until, samples: chartPoints(series, (r) => inGb(pick(r)?.memory_used)) };
 }
 
 export interface UsageGroup {
@@ -49,16 +43,16 @@ export function usageCharts(usage: NodeUsage, now: number, t: T): UsageGroup[] {
     return {
       gpu: uuid,
       series: [
-        { label: t("monitoring.gpuUtilization"), unit: "%", max: 100, until, samples: points(series, (r) => of(r)?.utilization) },
-        { label: t("monitoring.temperature"), unit: "°C", max: 100, until, samples: points(series, (r) => of(r)?.temperature) },
-        { label: t("nodesPage.power"), unit: " W", until, samples: points(series, (r) => of(r)?.power) },
+        { label: t("monitoring.gpuUtilization"), unit: "%", max: 100, until, samples: chartPoints(series, (r) => of(r)?.utilization) },
+        { label: t("monitoring.temperature"), unit: "°C", max: 100, until, samples: chartPoints(series, (r) => of(r)?.temperature) },
+        { label: t("nodesPage.power"), unit: " W", until, samples: chartPoints(series, (r) => of(r)?.power) },
         memory(t("nodesPage.gpuMemory"), series, until, of),
       ],
     };
   });
   const own = memory(t("nodesPage.memory"), series, until, (r) => r);
   const cpu = cpuSeries(usage, now, t);
-  const hottest = { label: t("nodesPage.hottestSensor"), unit: "°C", until, samples: points(series, (r) => r.hottest_sensor) };
+  const hottest = { label: t("nodesPage.hottestSensor"), unit: "°C", until, samples: chartPoints(series, (r) => r.hottest_sensor) };
   if (groups.length === 1) groups[0].series.push(own, ...cpu, hottest);
   else groups.push({ gpu: null, series: [own, ...cpu, hottest] });
   return groups
@@ -70,8 +64,8 @@ export function usageCharts(usage: NodeUsage, now: number, t: T): UsageGroup[] {
  *  The second is the busiest single core over the same interval. */
 export function cpuSeries(usage: NodeUsage, now: number, t: T): HealthSeries[] {
   return [
-    { label: t("nodesPage.cpuUse"), unit: "%", max: 100, until: now * 1000, samples: points(usage.series, (r) => r.cpu) },
-    { label: t("nodesPage.cpuBusiestCoreSeries"), unit: "%", max: 100, until: now * 1000, samples: points(usage.series, (r) => r.cpu_busiest_core) },
+    { label: t("nodesPage.cpuUse"), unit: "%", max: 100, until: now * 1000, samples: chartPoints(usage.series, (r) => r.cpu) },
+    { label: t("nodesPage.cpuBusiestCoreSeries"), unit: "%", max: 100, until: now * 1000, samples: chartPoints(usage.series, (r) => r.cpu_busiest_core) },
   ];
 }
 
@@ -82,7 +76,7 @@ export function gpuUseSeries(usage: NodeUsage, now: number, t: T): HealthSeries 
     unit: "%",
     max: 100,
     until: now * 1000,
-    samples: points(usage.series, (r) => {
+    samples: chartPoints(usage.series, (r) => {
       const used = r.gpus.flatMap((g) => (g.utilization == null ? [] : [g.utilization]));
       return used.length > 0 ? Math.max(...used) : null;
     }),
@@ -92,7 +86,7 @@ export function gpuUseSeries(usage: NodeUsage, now: number, t: T): HealthSeries 
 /** What the node sent and received over its RoCE ports, all of them together. */
 export function fabricSeries(usage: NodeUsage, now: number, t: T): HealthSeries[] {
   const total = (way: "tx" | "rx") =>
-    points(usage.series, (r) =>
+    chartPoints(usage.series, (r) =>
       r.fabric?.length ? carried(new Map(r.fabric.map((p) => [p.netdev, p])), r.fabric.map((p) => p.netdev), way) : null,
     );
   const unit = ` ${t("fabric.gbpsUnit")}`;

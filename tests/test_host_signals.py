@@ -142,7 +142,7 @@ def test_a_node_with_psi_is_available_and_carries_both_lines(sampler, monkeypatc
     assert shown["available"] is True and shown["reason"] is None
     assert shown["series"][0]["psi_some_avg10"] == 2.5
     assert shown["series"][0]["psi_full_avg10"] == 0.5
-    assert shown["volatile"] is True and shown["started_at"] == sampler.started_at
+    assert shown["step_seconds"] is None and shown["started_at"] == sampler.started_at
 
 
 def test_the_ring_holds_an_hour_and_no_more(monkeypatch):
@@ -326,9 +326,9 @@ def test_the_route_404s_an_unknown_node(client):
     assert client.get("/api/nodes/nope/signals").status_code == 404
 
 
-def test_the_route_refuses_a_window_over_an_hour(client):
+def test_the_route_refuses_a_window_over_thirty_days(client):
     node_id = client.get("/api/nodes").json()[0]["id"]
-    assert client.get(f"/api/nodes/{node_id}/signals?window=99999").status_code == 422
+    assert client.get(f"/api/nodes/{node_id}/signals?window=2592001").status_code == 422
 
 
 def test_the_route_returns_only_what_is_newer_than_since(client):

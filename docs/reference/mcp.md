@@ -191,7 +191,7 @@ Generated from `spark_pulse/mcp_tools.py` by `scripts/generate-reference.py`. *K
 | `remove_deployment` | destructive | `DELETE /api/deployments/{id}` | Delete a run's record and history, stopping its containers first when it is still live. |
 | `get_deployment_logs` | read | `GET /api/deployments/{id}/logs` | The last lines of a run's engine log |
 | `get_deployment_events` | read | `GET /api/deployments/{id}/events` | A run's timeline, newest first: pulls, launches, readiness, errors |
-| `get_deployment_metrics` | read | `GET /api/deployments/{id}/metrics` | The engine's own metrics for the last hour: token throughput, requests, KV cache. |
+| `get_deployment_metrics` | read | `GET /api/deployments/{id}/metrics` | The engine's own metrics: token throughput, requests, KV cache. |
 | `list_scheduled_deploys` | read | `GET /api/scheduled-deploys` | Runs waiting for their model download to finish |
 | `get_scheduled_deploy` | read | `GET /api/scheduled-deploys/{entry_id}` | One scheduled run and its download |
 | `schedule_deployment` | write | `POST /api/scheduled-deploys` | Start the model's download and deploy this request when it finishes. |
@@ -236,7 +236,7 @@ Generated from `spark_pulse/mcp_tools.py` by `scripts/generate-reference.py`. *K
 | `get_node_host_key` | read | `GET /api/nodes/{node_id}/host-key` | The node's SSH host key fingerprint. Show it to the operator and have them confirm it before install_node_agent. |
 | `install_node_agent` | write | `POST /api/nodes/{node_id}/install` | Install, enrol and start the agent on a registered node over SSH. auth control_plane_key needs no secret; password and key pass their secret through this conversation |
 | `update_node_agent` | write | `POST /api/nodes/{node_id}/update` | Push the shipped agent to a peer over its agent stream |
-| `get_node_signals` | read | `GET /api/nodes/{node_id}/signals` | Memory pressure (PSI) and reclaim, compaction, OOM and swap rates for a node over the last hour, sampled every 5 seconds from its agent. |
+| `get_node_signals` | read | `GET /api/nodes/{node_id}/signals` | Memory pressure (PSI) and reclaim, compaction, OOM and swap rates for a node, sampled every 5 seconds from its agent. |
 | `get_node_health` | read | `GET /api/nodes/{node_id}/health` | The doctor's light checks as the background sweep last read them through the node's agent: findings (check, status, detail, remedy), when the node last answered, and `stale` with a reason when it could not be asked at the last sweep (the findings are then its previous ones, never a clean bill). |
 | `get_node_doctor_history` | read | `GET /api/nodes/{node_id}/doctor/history` | The doctor's kept history for a node, newest first: reads that found something or whose statuses changed (`diagnose`), each `treat`, one `repair` row per step (`via` helper, ssh or human, and whether it `applied`) and the sweep's `transition`s, with who ran it and how it was triggered. |
 | `get_node_events` | read | `GET /api/nodes/{node_id}/events` | The durable timeline of what a node's host reported, newest first: GPU Xid errors, OOM kills, reclaim stalls, RDMA registration failures, each with the process and container where there is one. |

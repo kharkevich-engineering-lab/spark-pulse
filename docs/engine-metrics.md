@@ -4,9 +4,8 @@ description: What Spark Pulse reads from a running engine's Prometheus endpoint,
 ---
 
 Spark Pulse reads each running deployment's engine from the engine's own
-Prometheus endpoint and keeps a short window of it in memory. This page says
-what that window contains, what it deliberately does not contain, and where to
-go when a short window is not enough.
+Prometheus endpoint and keeps 30 days of it. This page says what is kept, what
+is deliberately left out, and where to go when that is not enough.
 
 Why it was built this way is the design record [Health history](design/health-history.md).
 
@@ -19,7 +18,9 @@ the head rank runs on its node's host network, so it is the same address the
 readiness probe already uses: `127.0.0.1:{port}` when rank zero is on the
 control node, `<node address>:{port}` when it is on a peer — fetches the Prometheus text body, and
 appends one reading to a `collections.deque` holding **720 readings**: one hour
-per deployment, tens of kilobytes.
+per deployment, tens of kilobytes. Every reading also goes into the database, as
+a point a minute for two days and one every 15 minutes for 30 days, each with its
+mean, low and peak ([Metric history](architecture/persistence.md#metric-history)).
 
 Each reading carries only what the engine published directly, plus rates
 differenced from its counters:
@@ -89,19 +90,12 @@ The audio kinds are read the same way, by engine:
 The hint on "running" names pictures, clips, phrases and songs: an engine
 that makes one at a time may count the ones waiting their turn.
 
-`GET /api/deployments/{id}/metrics` returns the window (MCP
+`GET /api/deployments/{id}/metrics` returns the last hour, or up to 30 days with `window` in seconds (MCP
 `get_deployment_metrics`). A run's page, on its Overview tab, shows one small chart per reading, headed by the newest value (the one under
 the pointer while a chart is hovered), and under them the counters since the engine started. A window nobody asked
-anything in is one sentence, *Idle: no requests in the last 60 minutes*, not five lines at zero.
+anything in is one sentence, *Idle: no requests in the last 1 h*, not five lines at zero.
 
 ## What is deliberately not collected
-
-**No persistence.** The window lives in one process and nowhere else.
-Restarting Spark Pulse loses it, and the UI says so behind the panel's tip rather than
-implying a history that survives. There is no database, no file, no retention
-policy, no migration and no corruption-recovery path — because there is nothing
-on disk to recover. If you want to know what happened last Tuesday, see
-[Longer than an hour](#longer-than-an-hour).
 
 **No percentiles.** No mapped engine exposes a pre-computed percentile. Every
 latency they publish is a cumulative histogram (`_bucket`/`_sum`/`_count`), and
@@ -169,9 +163,9 @@ omits the flag on purpose, so that path stays exercised.
 vLLM needs no such flag: its Prometheus endpoint is mounted on the same app as
 the API and is on by default (`--disable-log-stats` turns it off).
 
-## Longer than an hour
+## More than this
 
-Run Prometheus. Both engines speak it natively and both ship a compose file, a
+Run Prometheus. For queries, alerts, percentiles or more than 30 days: both engines speak it natively and both ship a compose file, a
 `prometheus.yaml` and a Grafana dashboard for exactly this; reimplementing that
 here would be a worse Prometheus. A minimal scrape config:
 

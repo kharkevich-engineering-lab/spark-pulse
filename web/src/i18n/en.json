@@ -284,7 +284,9 @@
     "ago": "{span} ago",
     "nowLabel": "now",
     "lastSpan": "{label}, last {span}",
-    "peak": "peak {peak}"
+    "peak": "peak {peak}",
+    "days": "{count} d",
+    "average": "avg {value}"
   },
   "cluster": {
     "heading": "Nodes"
@@ -442,16 +444,13 @@
       "one": "The engine's counters restarted {count} time in this window. Token rates across those intervals are unknown rather than zero, so the lines break there.",
       "other": "The engine's counters restarted {count} times in this window. Token rates across those intervals are unknown rather than zero, so the lines break there."
     },
-    "volatileCaption": "Read from the engine's own /metrics endpoint and held in the control plane's memory only. Restarting Spark Pulse loses this window; nothing here is written to disk.",
     "noPercentiles": "Latency percentiles are not shown: both engines publish histograms and no pre-computed percentile, so an honest p95 needs Prometheus querying this same endpoint.",
     "promptTotal": "Prompt tokens",
     "outputTotal": "Output tokens",
     "sinceStart": "Since the engine started",
     "about": "About these figures",
-    "idle": {
-      "one": "Idle: no requests in the last minute.",
-      "other": "Idle: no requests in the last {count} minutes."
-    }
+    "idle": "Idle: no requests in the last {span}.",
+    "caption": "Read from the engine's own /metrics endpoint every five seconds. The last hour is in full detail; older points are averages with their low and peak, kept for 30 days or until the run is deleted."
   },
   "pressure": {
     "heading": "Pressure",
@@ -483,11 +482,11 @@
       "no_data": "The node answered with no pressure data."
     },
     "about": "About these figures",
-    "volatileCaption": "Read from the node's /proc and held in the control plane's memory only. Restarting Spark Pulse loses this window.",
     "guardNotRunning": "Memory guard is not running: {reason}",
     "guardMore": "{count} more since, the last at {time}.",
     "guardDropped": "The guard dropped {count} records because its writer could not keep up.",
-    "guardWatchingStop": "Memory guard: watching this node, and it will stop a run that is its own and is clearly the cause, to keep the node up."
+    "guardWatchingStop": "Memory guard: watching this node, and it will stop a run that is its own and is clearly the cause, to keep the node up.",
+    "caption": "Read from the node's /proc every five seconds. The last hour is in full detail; older points are averages with their low and peak, kept for 30 days."
   },
   "nodeEvents": {
     "heading": "Events",
@@ -2069,13 +2068,11 @@
     "schedulableHelp": "When on, new runs may be placed on this node. Runs already on it are left alone.",
     "schedulableFailed": "Could not change this node: {error}",
     "history": "History",
-    "historyRange": "Time range",
-    "minutes": "{count} min",
     "wholeNode": "Whole node",
     "historyEmpty": "Nothing was read in this window.",
     "gpuMemory": "GPU memory",
     "historyAbout": "About the history",
-    "historyCaption": "Read from the node every ten seconds and held in the control plane's memory only. Restarting Spark Pulse empties it.",
+    "historyCaption": "Read from the node every ten seconds. The last hour is in full detail; older points are averages with their low and peak, kept for 30 days.",
     "tabs": {
       "label": "Parts of this node",
       "overview": "Overview",
@@ -3242,10 +3239,7 @@
       "macMemoryPressure": "The level macOS reports for its memory: normal, warning or critical, with what is wired, compressed and swapped.",
       "contiguousFree": "Share of the node's free memory that lies in blocks of 2 MiB or more. A low share can stop a large model from loading.",
       "cpuBusy": "How busy all the cores together were between the last two readings. Waiting for disk or network does not count.",
-      "noGpu": "The node answered but reported no GPU, so there is nothing to measure here.",
-      "range5": "Charts show the node's readings from the last 5 minutes.",
-      "range15": "Charts show the node's readings from the last quarter of an hour.",
-      "range60": "Charts show the node's readings from the last hour."
+      "noGpu": "The node answered but reported no GPU, so there is nothing to measure here."
     },
     "nodeSweep": {
       "openDoctor": "Runs the doctor's checks on this node now and opens the Health tab, where a fix can be applied."
@@ -3552,6 +3546,26 @@
     },
     "cancelWaitingDialog": {
       "stopDownload": "Unticked, the model goes on downloading and stays on disk. A download another waiting deploy needs always goes on."
+    }
+  },
+  "history": {
+    "range": "Time range",
+    "reading": "Reading the history…",
+    "ranges": {
+      "900": "15 min",
+      "3600": "1 h",
+      "21600": "6 h",
+      "86400": "24 h",
+      "604800": "7 d",
+      "2592000": "30 d"
+    },
+    "tips": {
+      "900": "The last quarter of an hour, every reading.",
+      "3600": "The last hour, every reading.",
+      "21600": "The last six hours, a point a minute.",
+      "86400": "The last day, a point every five minutes.",
+      "604800": "The last week, a point every half hour.",
+      "2592000": "The last 30 days, a point every two hours."
     }
   }
 }

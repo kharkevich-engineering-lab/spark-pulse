@@ -53,6 +53,7 @@ from spark_pulse.agent.errors import (
     agent_too_old,
 )
 from spark_pulse.config import config
+from spark_pulse.tools.metric_history import RETENTION_SECONDS
 from spark_pulse.agent.bootstrap_transport import (
     AuthFailed,
     BootstrapError,
@@ -743,8 +744,8 @@ def get_node_signals(
     window: int = Query(
         3600,
         ge=10,
-        le=3600,
-        description="Seconds of history to return, at most an hour",
+        le=RETENTION_SECONDS,
+        description="Seconds of history, at most 30 days",
     ),
     since: float | None = Query(
         None, description="Unix seconds: return only readings newer than this"
@@ -753,10 +754,11 @@ def get_node_signals(
     """Memory pressure on one node: PSI and the reclaim counters.
 
     ``{available, reason, detail, series}`` — the shape of the engine metrics
-    route. The series is in this process's memory and is empty after a
-    restart; ``started_at`` says when it began. ``since`` returns only the
-    readings newer than it, so a page loads the window once and then polls
-    for the difference.
+    route. Up to an hour is the readings themselves, one every five seconds; a
+    longer window, or one that reaches back past a restart, is points of
+    ``step_seconds``: each a mean, with the ``low`` and the ``peak`` beside it.
+    ``since`` returns only the readings newer than it, so a page loads the hour
+    once and then polls for the difference.
     """
     node = tools.node_registry.get_node(node_id)
     if node is None:
@@ -1838,6 +1840,8 @@ def remove_node(node_id: str):
         tools.node_events.forget(node_id)
         tools.node_health.forget(node_id)
         tools.doctor_history.forget(node_id)
+        tools.host_signals.get_sampler().history.forget(node_id)
+        tools.usage_history.get_sampler().history.forget(node_id)
     except Exception:  # noqa: BLE001 — forgetting history must not undo the removal
         logger.exception("could not forget the events of node %s", node_id)
     return {"removed": True, "node": _node_payload(node)}

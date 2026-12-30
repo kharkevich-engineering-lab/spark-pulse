@@ -1,4 +1,6 @@
-import { DRAW_MIN_SAMPLES, HealthHistoryChart, type HealthSeries } from "@/components/HealthHistoryChart";
+import { DRAW_MIN_SAMPLES, HealthHistoryChart, formatSpan, type HealthSeries } from "@/components/HealthHistoryChart";
+import HistoryRange from "@/components/HistoryRange";
+import { chartPoints } from "@/lib/metricHistory";
 import { useI18n, type Translator } from "@/lib/i18n";
 import { InfoTip, Section } from "@/ui";
 import type { EngineMetricsWindow, EngineMetricSample } from "@/lib/types";
@@ -27,17 +29,9 @@ import type { EngineMetricsWindow, EngineMetricSample } from "@/lib/types";
 interface EngineMetricsPanelProps {
   window: EngineMetricsWindow | null;
   loading?: boolean;
-}
-
-/** Epoch seconds from the backend; the chart's axis is milliseconds. */
-function points(
-  samples: EngineMetricSample[],
-  pick: (s: EngineMetricSample) => number | null,
-  scale = 1,
-) {
-  return samples
-    .filter((s) => pick(s) !== null)
-    .map((s) => ({ t: s.t * 1000, value: (pick(s) as number) * scale }));
+  /** Seconds back, and what the reader picks instead. */
+  range: number;
+  onRange: (seconds: number) => void;
 }
 
 /** The instants a line must not be drawn into, in chart milliseconds.
@@ -82,13 +76,13 @@ export function engineSeries(window: EngineMetricsWindow, t: Translator["t"]): H
       // A request counter is not decoding anything, and vLLM-Omni's gauge is
       // every job it has accepted: the hint says what the figure can mean.
       hint: t(countsTokens(s[s.length - 1]) ? "engineMetrics.runningHint" : "engineMetrics.runningRequestsHint"),
-      samples: points(s, (x) => x.running),
+      samples: chartPoints(s, (x) => x.running),
     },
     {
       label: t("engineMetrics.queueDepth"),
       unit: "",
       hint: t("engineMetrics.queuedHint"),
-      samples: points(s, (x) => x.waiting),
+      samples: chartPoints(s, (x) => x.waiting),
     },
     {
       // A fraction from 0 to 1 at the wire; shown as a percentage, which is a
@@ -97,18 +91,18 @@ export function engineSeries(window: EngineMetricsWindow, t: Translator["t"]): H
       unit: "%",
       max: 100,
       hint: t("engineMetrics.kvCacheHint"),
-      samples: points(s, (x) => x.kv_fraction, 100),
+      samples: chartPoints(s, (x) => x.kv_fraction, 100),
     },
     {
       label: t("engineMetrics.outputTokens"),
       unit: "",
-      samples: points(s, (x) => x.generation_tokens_per_second),
+      samples: chartPoints(s, (x) => x.generation_tokens_per_second),
       breaks,
     },
     {
       label: t("engineMetrics.promptTokens"),
       unit: "",
-      samples: points(s, (x) => x.prompt_tokens_per_second),
+      samples: chartPoints(s, (x) => x.prompt_tokens_per_second),
       breaks,
     },
   ].filter((series) => series.samples.length > 0);
@@ -153,7 +147,7 @@ function Unavailable({ window: w }: { window: EngineMetricsWindow }) {
   );
 }
 
-export default function EngineMetricsPanel({ window: w, loading = false }: EngineMetricsPanelProps) {
+export default function EngineMetricsPanel({ window: w, loading = false, range, onRange }: EngineMetricsPanelProps) {
   const { t, plural } = useI18n();
   const samples = w?.available ? w.samples : [];
   const latest = samples[samples.length - 1];
@@ -161,17 +155,20 @@ export default function EngineMetricsPanel({ window: w, loading = false }: Engin
   // A window with no request in it is one sentence, not five flat lines.
   // It is said only of an engine that reports its requests, and of a minute or
   // more: a missing reading is unknown, and twenty quiet seconds are not idle.
-  const minutes = latest ? Math.floor((latest.t - samples[0].t) / 60) : 0;
-  const idle = samples.length >= DRAW_MIN_SAMPLES && minutes >= 1 && reportsRequests(samples) && !wasBusy(samples);
+  const covered = latest ? (latest.t - samples[0].t) * 1000 : 0;
+  const idle = samples.length >= DRAW_MIN_SAMPLES && covered >= 60_000 && reportsRequests(samples) && !wasBusy(samples);
 
   return (
     <Section
       title={t("engineMetrics.heading")}
       actions={
-        <InfoTip label={t("engineMetrics.about")}>
-          <span className="block">{t("engineMetrics.volatileCaption")}</span>
-          <span className="mt-2 block">{t("engineMetrics.noPercentiles")}</span>
-        </InfoTip>
+        <>
+          <InfoTip label={t("engineMetrics.about")}>
+            <span className="block">{t("engineMetrics.caption")}</span>
+            <span className="mt-2 block">{t("engineMetrics.noPercentiles")}</span>
+          </InfoTip>
+          <HistoryRange value={range} onChange={onRange} />
+        </>
       }
       className="overflow-visible"
       data-testid="engine-metrics"
@@ -189,7 +186,7 @@ export default function EngineMetricsPanel({ window: w, loading = false }: Engin
           )}
           {idle ? (
             <p data-testid="engine-metrics-idle" className="text-[14px]">
-              {plural("engineMetrics.idle", minutes)}
+              {t("engineMetrics.idle", { span: formatSpan(covered, t) })}
             </p>
           ) : (
             <HealthHistoryChart series={engineSeries(w, t)} />

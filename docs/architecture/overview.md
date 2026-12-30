@@ -48,7 +48,8 @@ Simulation swaps the transport and keeps the logic. Each simulated node has its 
 | `tools/preflight` | The `ready`, `slow` or `blocked` verdict before a run, from each node's `CheckNode`. |
 | `agent/doctor.py`, `agent/doctor_checks/` | The doctor: checks read through the agent, repairs through the helper or SSH. |
 | `tools/leadership` | The leader lease in HA ([HA](control-plane-ha.md)). |
-| `tools/node_stats`, `tools/usage_history`, `tools/host_signals`, `tools/node_events` | A node's live GPU, memory and disk; the last hour of its GPU and memory; its pressure series; its host events. |
+| `tools/node_stats`, `tools/usage_history`, `tools/host_signals`, `tools/node_events` | A node's live GPU, memory and disk; the history of its GPU and memory; its pressure series; its host events. |
+| `tools/metric_history` | The points those two series and the engine metrics are kept in, for 30 days ([State](persistence.md#metric-history)). |
 | `tools/models`, `tools/hub_cache` | The model cache, its manifests and its verdicts ([Model transfer](model-transfer.md)). |
 | `engines/` | Engine specs, the index and the registry ([Engines](engines.md)). |
 | `tools/oci_registry` | Recipe collections published as OCI artifacts. |

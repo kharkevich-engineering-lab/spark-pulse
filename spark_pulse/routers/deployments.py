@@ -14,10 +14,11 @@ operator who has judged the report wrong.
 import logging
 from typing import Any
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from spark_pulse import tools
+from spark_pulse.tools.metric_history import RETENTION_SECONDS
 from spark_pulse.tools.native_runtime import MissingModelError, NativeRuntimeError
 from spark_pulse.tools.runtime_errors import MemoryFitError
 
@@ -413,11 +414,21 @@ def get_deployment_events(
 
 
 @router.get("/{deployment_id}/metrics")
-def get_engine_metrics(deployment_id: str) -> dict[str, Any]:
-    """The engine's own metrics for this deployment, as a bounded window.
+def get_engine_metrics(
+    deployment_id: str,
+    window: int = Query(
+        3600,
+        ge=10,
+        le=RETENTION_SECONDS,
+        description="Seconds of history, at most 30 days",
+    ),
+) -> dict[str, Any]:
+    """The engine's own metrics for this deployment over ``window``.
 
-    Read from the engine's Prometheus endpoint by a background sampler, kept in
-    memory only. ``available`` is false whenever there is nothing honest to
+    Read from the engine's Prometheus endpoint by a background sampler. Up to an
+    hour is the readings themselves, one every five seconds; a longer window, or
+    one that reaches back past a restart, is points of ``step_seconds``: each a
+    mean, with the ``low`` and the ``peak`` beside it. ``available`` is false whenever there is nothing honest to
     draw — the deployment is not running, the engine publishes no endpoint, it
     was started with metrics turned off, it did not answer, or it answered with
     nothing this build recognises — and ``detail`` says which, so the UI can
@@ -428,4 +439,4 @@ def get_engine_metrics(deployment_id: str) -> dict[str, Any]:
         raise HTTPException(
             status_code=404, detail=f"Deployment '{deployment_id}' not found"
         )
-    return tools.engine_metrics.snapshot(deployment_id)
+    return tools.engine_metrics.snapshot(deployment_id, float(window))
