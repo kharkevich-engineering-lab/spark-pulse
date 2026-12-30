@@ -67,7 +67,7 @@ After you press Deploy, what a node lacks is fetched first: the engine image is 
 
 ## When the model is not downloaded
 
-The deploy is not refused. It offers **Download and deploy**: the download runs as a tracked job, and the run starts by itself when it finishes. The run waits under **Runs** with the download's progress. A restart of Spark Pulse in the middle does not lose it. **Cancel** on the waiting run calls it off.
+The deploy is not refused. It offers **Download and deploy**: the download runs as a tracked job, and the run starts by itself when it finishes. The run waits under **Runs** with the download's progress. A restart of Spark Pulse in the middle does not lose it. **Cancel** on the waiting run calls it off, after asking whether the download stops too. A download another waiting run needs goes on either way.
 
 Where the download runs follows **Download on**, a setting on [Models](models.md#sources). A recipe can also name extra repositories it needs. They are downloaded and copied in the same way.
 

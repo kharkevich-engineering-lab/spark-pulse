@@ -2381,17 +2381,18 @@ def _write_collection_recipes(
 # ── Auto-update ──────────────────────────────────────────────────────────────
 
 
-def run_auto_update(dry_run: bool = False) -> dict:
+def run_auto_update(dry_run: bool = False, *, by_hand: bool = False) -> dict:
     """Run the auto-update check and apply updates.
 
     With ``dry_run`` it reports what would be updated and changes nothing; it
     does so whether or not auto-update is enabled, since a report harms
-    nothing. Returns a summary dict with results; ``failed`` names the
+    nothing. ``by_hand`` is a person asking for one run: it updates whether or
+    not the background switch is on. Returns a summary dict with results; ``failed`` names the
     collections that could not be updated, and ``success`` is false when every
     one of them failed.
     """
     global _last_run_log
-    result = _run_auto_update(dry_run)
+    result = _run_auto_update(dry_run, by_hand)
     # The background loop runs this every few minutes. A run that says what the
     # last one said (a collection skipped for its local edits, again) is not news.
     lines = result.get("log", [])
@@ -2406,13 +2407,13 @@ def run_auto_update(dry_run: bool = False) -> dict:
 _last_run_log: list[str] = []
 
 
-def _run_auto_update(dry_run: bool) -> dict:
+def _run_auto_update(dry_run: bool, by_hand: bool) -> dict:
     settings = (
         config.oci_auto_update_enabled
         if hasattr(config, "oci_auto_update_enabled")
         else False
     )
-    if not settings and not dry_run:
+    if not settings and not dry_run and not by_hand:
         return {"skipped": True, "reason": "Auto-update disabled"}
 
     overwrite = (

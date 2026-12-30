@@ -153,7 +153,7 @@ Generated from `spark_pulse/mcp_tools.py` by `scripts/generate-reference.py`. *K
 | `get_mod` | read | `GET /api/mods/{mod_id}` | One mod and its files |
 | `list_custom_mods` | read | `GET /api/custom-files/mods/list` | The mods written on this control plane |
 | `get_custom_mod` | read | `GET /api/custom-files/mods/{mod_id:path}` | A custom mod's files |
-| `save_custom_mod` | write | `PUT /api/custom-files/mods/{mod_id:path}` | Create or replace a custom mod from its files |
+| `save_custom_mod` | write | `PUT /api/custom-files/mods/{mod_id:path}` | Create a custom mod from its files, or write them into one that exists; on_existing says what happens to its other files |
 | `delete_custom_mod` | destructive | `DELETE /api/custom-files/mods/{mod_id:path}` | Remove a custom mod |
 | `list_oci_registries` | read | `GET /api/oci/registries` | The registries recipe collections come from (credentials masked) |
 | `add_oci_registry` | write | `POST /api/oci/registries` | Add a registry to fetch recipe collections from |
@@ -175,7 +175,7 @@ Generated from `spark_pulse/mcp_tools.py` by `scripts/generate-reference.py`. *K
 | `get_oci_recipe_meta` | read | `GET /api/oci/recipes/meta/{recipe_name}` | Where one installed OCI recipe came from |
 | `get_oci_auto_update` | read | `GET /api/oci/auto-update/settings` | Whether recipe auto-update is on, and whether it replaces local edits |
 | `set_oci_auto_update` | write | `PUT /api/oci/auto-update/settings` | Turn recipe auto-update on or off |
-| `run_oci_auto_update` | write | `POST /api/oci/auto-update/run` | Run the recipe auto-update once, now |
+| `run_oci_auto_update` | write | `POST /api/oci/auto-update/run` | Run the recipe auto-update once, now, whether or not it is switched on |
 | `clear_oci_cache` | write | `POST /api/oci/cache/clear` | Drop cached collection pulls, so the next read fetches again |
 | `list_engines` | read | `GET /api/engines` | Serving engines and their variants: capabilities, image ref and digest, platforms, enabled or not |
 | `get_engine` | read | `GET /api/engines/{engine}`, `GET /api/engines/{engine}/{variant}` | One engine variant's spec in full |

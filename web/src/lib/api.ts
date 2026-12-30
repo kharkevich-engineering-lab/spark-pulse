@@ -253,7 +253,7 @@ export interface McpTool {
  *  with the session, because `/mcp` takes only an OAuth token while sign-in is
  *  on. */
 export async function fetchMcpTools(signal?: AbortSignal): Promise<McpTool[]> { return (await json<{ tools?: McpTool[] }>("/mcp/tools", { signal })).tools ?? []; }
-export interface McpGrant { client_id: string; client_name: string; user: string; subject?: string; last_used: number; scope: string }
+export interface McpGrant { client_id: string; client_name: string; user: string; subject?: string; renewed_at: number; scope: string }
 export async function fetchMcpGrants(signal?: AbortSignal): Promise<{ enabled: boolean; grants: McpGrant[] }> { return json("/oauth/grants", { signal }); }
 /** Disconnect one user's grant of a client — a metadata-document client is
  *  one id shared by every user of it. */
@@ -430,7 +430,7 @@ export async function updateOciAutoUpdateSettings(partial: Partial<OciAutoUpdate
   });
 }
 
-export async function runOciAutoUpdate(): Promise<{ success?: boolean; skipped?: boolean; reason?: string; updated?: number; log?: string[]; error?: string }> {
+export async function runOciAutoUpdate(): Promise<{ success?: boolean; updated?: number; log?: string[]; error?: string }> {
   return json("/oci/auto-update/run", { method: "POST" });
 }
 
@@ -802,8 +802,7 @@ export async function fetchFabric(override = false): Promise<FabricResponse> {
   return json<FabricResponse>(`/fabric${override ? "?override=true" : ""}`);
 }
 
-/** Write and apply the plan on the proposed nodes, then read each back. The
- * sudo password, if any, is used for this call and kept nowhere. */
+/** Write and apply the plan on the proposed nodes, then read each back. */
 export async function applyFabric(body: FabricApplyRequest = {}): Promise<FabricApplyResponse> {
   return json<FabricApplyResponse>("/fabric/apply", { method: "POST", body: JSON.stringify(body) });
 }

@@ -52,6 +52,7 @@ import {
   deleteSecret,
   fetchMcpGrants,
   fetchMcpTools,
+  revokeMcpGrant,
   fetchModelSources,
   fetchNodes,
   fetchOciAutoUpdateSettings,
@@ -961,12 +962,36 @@ describe("SettingsPage Access", () => {
   it("says a client signs in through OAuth when sign-in is on, and lists the connected clients", async () => {
     vi.mocked(fetchSettings).mockResolvedValue({ ...SETTINGS, webui_port: 3000 });
     vi.mocked(fetchMcpGrants).mockResolvedValue({
-      grants: [{ client_id: "c1", client_name: "Claude Code", subject: "s", user: "alex", last_used: 1_700_000_000 }],
+      grants: [{ client_id: "c1", client_name: "Claude Code", subject: "s", user: "alex", renewed_at: 1_700_000_000 }],
     } as never);
     renderPage("/settings#access");
 
     expect(await screen.findByText("Clients sign in through OAuth.")).toBeInTheDocument();
     expect(await screen.findByText("Claude Code")).toBeInTheDocument();
+    expect(screen.getByText(/alex · access last renewed/)).toBeInTheDocument();
+
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Disconnect" }));
+    const dialog = await screen.findByRole("dialog", { name: "Disconnect this client" });
+    expect(dialog).toHaveTextContent("Claude Code loses its access as alex at once.");
+    expect(revokeMcpGrant).not.toHaveBeenCalled();
+    await user.click(within(dialog).getByRole("button", { name: "Disconnect" }));
+    await waitFor(() => expect(revokeMcpGrant).toHaveBeenCalledWith("c1", "s"));
+  });
+
+  it("disconnects nobody when the question is declined", async () => {
+    vi.mocked(fetchSettings).mockResolvedValue({ ...SETTINGS, webui_port: 3000 });
+    vi.mocked(fetchMcpGrants).mockResolvedValue({
+      grants: [{ client_id: "c1", client_name: "", subject: "s", user: "alex", renewed_at: 1_700_000_000 }],
+    } as never);
+    renderPage("/settings#access");
+
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Disconnect" }));
+    const dialog = await screen.findByRole("dialog", { name: "Disconnect this client" });
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(revokeMcpGrant).not.toHaveBeenCalled();
   });
 
   it("says the endpoint is open while sign-in is off", async () => {

@@ -248,11 +248,14 @@ def get_custom_recipe_content(recipe_id: str) -> dict | None:
 
 
 @library_store.synced(library_store.CUSTOM_RECIPES)
-def save_custom_recipe(recipe_id: str, yaml_content: str) -> bool:
+def save_custom_recipe(
+    recipe_id: str, yaml_content: str, *, create: bool = False
+) -> bool:
     """Save a custom recipe's YAML content.
 
     recipe_id: "custom/my-recipe"
     yaml_content: the full YAML string
+    create: only write a new recipe; one that exists raises ``FileExistsError``
 
     Returns True on success.
     """
@@ -278,7 +281,10 @@ def save_custom_recipe(recipe_id: str, yaml_content: str) -> bool:
         raise ValueError("Invalid YAML content")
 
     fpath.parent.mkdir(parents=True, exist_ok=True)
-    fpath.write_text(yaml_content, encoding="utf-8")
+    # "x" refuses an existing file in the same step that makes a new one, so
+    # two creates of one name cannot both succeed.
+    with fpath.open("x" if create else "w", encoding="utf-8") as out:
+        out.write(yaml_content)
     return True
 
 
@@ -373,11 +379,16 @@ def get_custom_mod_files(mod_id: str) -> dict | None:
     return {"files": files, "id": mod_id}
 
 
-@library_store.synced(library_store.CUSTOM_MODS)
-def save_custom_mod(mod_id: str, files: dict[str, str]) -> bool:
+def save_custom_mod(
+    mod_id: str, files: dict[str, str], *, on_existing: str = "merge"
+) -> bool:
     """Save files for a custom mod.
 
     files: {"run.sh": "...", "template.jinja": "..."}
+    on_existing: what to do with a mod of that name. ``merge`` writes these
+    files into it and keeps its others (the editor, which does not hold a
+    binary file, saves this way). ``refuse`` raises ``FileExistsError``.
+    ``replace`` leaves the mod with these files only.
 
     Returns True on success.
     """
@@ -386,17 +397,40 @@ def save_custom_mod(mod_id: str, files: dict[str, str]) -> bool:
     if len(parts) != 1 or not _is_safe_path_part(parts[0]):
         raise ValueError("Invalid mod id")
 
-    mod_path = _CUSTOM_MODS_DIR / parts[0]
-    mod_path.mkdir(parents=True, exist_ok=True)
-
-    for filepath, content in files.items():
+    for filepath in files:
         if not _is_safe_rel_path(filepath):
             raise ValueError(f"Invalid mod file path: {filepath}")
-        full_path = mod_path / filepath
-        full_path.parent.mkdir(parents=True, exist_ok=True)
-        full_path.write_text(content, encoding="utf-8")
 
+    # The upload lock first and the library's second, the order an upload takes.
+    with _UPLOAD_LOCK:
+        _save_mod_files(_CUSTOM_MODS_DIR / parts[0], files, on_existing)
     return True
+
+
+@library_store.synced(library_store.CUSTOM_MODS)
+def _save_mod_files(mod_path: Path, files: dict[str, str], on_existing: str) -> None:
+    # Anything but a merge is written beside the mods and moved into place in
+    # one step, as an upload is: a replaced mod is never half old and half new.
+    staging: Path | None = None
+    if on_existing != "merge":
+        _recover_mods_dir()
+        if on_existing == "refuse" and mod_path.exists():
+            raise FileExistsError(f"a mod named {mod_path.name} already exists")
+        staging = Path(tempfile.mkdtemp(prefix=".upload-", dir=_CUSTOM_MODS_DIR))
+    root = staging or mod_path
+    try:
+        root.mkdir(parents=True, exist_ok=True)
+        for filepath, content in files.items():
+            full_path = root / filepath
+            full_path.parent.mkdir(parents=True, exist_ok=True)
+            full_path.write_text(content, encoding="utf-8")
+        if staging is not None:
+            # mkdtemp makes it private; a mod's folder is not.
+            staging.chmod(0o755)
+            _put_in_place(staging, mod_path)
+    finally:
+        if staging is not None:
+            shutil.rmtree(staging, ignore_errors=True)
 
 
 @library_store.synced(library_store.CUSTOM_MODS)

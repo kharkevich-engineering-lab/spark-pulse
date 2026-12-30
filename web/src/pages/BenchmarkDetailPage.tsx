@@ -15,6 +15,7 @@ import { Link, useNavigate, useParams } from "react-router-dom";
 import { Flame, Trash2 } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 import { deleteBenchmark, fetchBenchmark, fetchBenchmarks, runBenchmark } from "@/lib/api";
+import { useDeployments } from "@/hooks/useDeployments";
 import { useQuery } from "@/hooks/useQuery";
 import {
   Button,
@@ -35,6 +36,7 @@ import {
   Tr,
   READING,
 } from "@/ui";
+import { measurable } from "@/components/NewBenchmarkDialog";
 import BenchmarkChart from "@/components/BenchmarkChart";
 import {
   benchmarkName,
@@ -93,6 +95,7 @@ export default function BenchmarkDetailPage() {
   const { data: bench, loading, error, refetch } = useQuery(read);
   const readAll = useCallback((signal?: AbortSignal) => fetchBenchmarks(signal), []);
   const { data: all } = useQuery(readAll); // silent-read: only the optional comparison list; the benchmark itself shows its failure
+  const { deployments } = useDeployments();
   const [confirm, setConfirm] = useState(false);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
@@ -137,6 +140,10 @@ export default function BenchmarkDetailPage() {
   const nodeFigures = view.figures.filter((f) => f.group === "node");
   const series = view.series ?? {};
   const where = [view.engine, view.nodes ? plural("benchmarking.nodes", view.nodes) : null];
+
+  // Until the runs have been read nothing is known against this one, so the
+  // button stays and the server answers.
+  const runGone = deployments !== null && !measurable(deployments).some((run) => run.id === bench.deployment_id);
 
   const again = async (record: BenchmarkResult) => {
     setBusy(true);
@@ -195,13 +202,18 @@ export default function BenchmarkDetailPage() {
             <Button tip={t("tips.benchmarkDetailPage.delete")} variant="danger" icon={Trash2} onClick={() => setConfirm(true)} disabled={measuring}>
               {t("benchmarking.delete")}
             </Button>
-            <Button tip={t("tips.benchmarkDetailPage.runAgain")} variant="primary" icon={Flame} loading={busy} disabled={measuring} onClick={() => void again(bench)}>
+            <Button tip={t("tips.benchmarkDetailPage.runAgain")} variant="primary" icon={Flame} loading={busy} disabled={measuring || runGone} onClick={() => void again(bench)}>
               {t("benchmarking.runAgain")}
             </Button>
           </>
         }
       />
 
+      {runGone && !measuring && (
+        <p className="text-[13px] text-muted" data-testid="run-again-reason">
+          {t("benchmarking.runGone")} <Link to="/benchmarking">{t("benchmarking.runGonePick")}</Link>
+        </p>
+      )}
       <ErrorLine>{problem}</ErrorLine>
 
       {view.state === "measured" && (

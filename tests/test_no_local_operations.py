@@ -137,7 +137,7 @@ MAY_TOUCH_THE_FILESYSTEM: dict[str, str] = {
         "_unpack",
         "delete_custom_mod",
         "delete_custom_recipe",
-        "save_custom_mod",
+        "_save_mod_files",
         "save_custom_recipe",
         "_store_mod",
         "upload_custom_recipe",

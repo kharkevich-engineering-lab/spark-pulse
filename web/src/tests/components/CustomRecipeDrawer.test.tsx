@@ -5,7 +5,7 @@
  * before offering to overwrite it, and that Delete asks first.
  */
 
-import { describe, expect, it, vi, beforeEach } from "vitest";
+import { afterEach, describe, expect, it, vi, beforeEach } from "vitest";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import CustomRecipeDrawer from "@/components/CustomRecipeDrawer";
@@ -62,8 +62,13 @@ function renderDrawer(props: Partial<React.ComponentProps<typeof CustomRecipeDra
   return { ...result, onClose, onSave, onDelete, onError };
 }
 
+const answer = (status: number, body: unknown) =>
+  Promise.resolve({ ok: status < 400, status, json: () => Promise.resolve(body) } as Response);
+
 describe("CustomRecipeDrawer", () => {
+  afterEach(() => vi.unstubAllGlobals());
   beforeEach(() => {
+    vi.stubGlobal("fetch", vi.fn(() => answer(200, { valid: true, name: "My Recipe" })));
     vi.mocked(getCustomRecipeContent).mockResolvedValue({ content: YAML, id: RECIPE.id });
   });
 
@@ -110,6 +115,25 @@ describe("CustomRecipeDrawer", () => {
     await userEvent.click(screen.getByRole("button", { name: /Save/ }));
 
     await waitFor(() => expect(onSave).toHaveBeenCalledWith(RECIPE.id, "name: Edited"));
+    expect(onClose).toHaveBeenCalled();
+  });
+
+  it("says what a deploy would refuse, and saves a draft only when told to", async () => {
+    vi.mocked(fetch).mockReturnValue(
+      answer(400, { detail: { message: "bad", errors: [{ path: "model", message: "is required" }] } }),
+    );
+    const { onSave, onClose } = renderDrawer();
+    await waitFor(() => expect(screen.getByLabelText("Recipe YAML")).toHaveValue(YAML));
+
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(await screen.findByText("model: is required")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(onSave).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Save anyway" }));
+    await waitFor(() => expect(onSave).toHaveBeenCalledWith(RECIPE.id, YAML));
     expect(onClose).toHaveBeenCalled();
   });
 

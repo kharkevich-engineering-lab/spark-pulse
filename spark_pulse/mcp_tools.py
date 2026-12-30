@@ -404,7 +404,9 @@ TOOLS: list[Tool] = [
         properties={
             "recipe_id": _s("Custom recipe id, e.g. custom/my-recipe"),
             "content": _s("The recipe as YAML"),
+            "create": _b("Refuse, with 409, when a recipe of that id exists"),
         },
+        query=("create",),
         required=("recipe_id", "content"),
         idempotent=True,
     ),
@@ -497,13 +499,19 @@ TOOLS: list[Tool] = [
     Tool(
         "save_custom_mod",
         "Write a custom mod",
-        "Create or replace a custom mod from its files",
+        "Create a custom mod from its files, or write them into one that exists; "
+        "on_existing says what happens to its other files",
         "PUT",
         "/custom-files/mods/{mod_id:path}",
         properties={
             "mod_id": _s("Custom mod id, e.g. custom/my-mod"),
             "files": _o('File name to content, e.g. {"run.sh": "#!/bin/sh\\n…"}'),
+            "on_existing": _s(
+                "A mod of that name: merge (default) keeps its other files, "
+                "replace drops them, refuse answers 409"
+            ),
         },
+        query=("on_existing",),
         required=("mod_id", "files"),
         body="files",
         idempotent=True,
@@ -772,7 +780,7 @@ TOOLS: list[Tool] = [
     Tool(
         "run_oci_auto_update",
         "Run recipe auto-update now",
-        "Run the recipe auto-update once, now",
+        "Run the recipe auto-update once, now, whether or not it is switched on",
         "POST",
         "/oci/auto-update/run",
         body=None,

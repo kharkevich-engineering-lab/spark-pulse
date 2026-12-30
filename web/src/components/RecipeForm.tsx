@@ -2,10 +2,11 @@
  *  and calls it through the ref. */
 
 import { Tip } from "@/ui";
-import { useState, useEffect, useImperativeHandle, forwardRef, useRef } from "react";
+import { useState, useEffect, useImperativeHandle, forwardRef } from "react";
 import { useI18n } from "@/lib/i18n";
 import type { RecipeDetail, RecipeCustomization, RecipeFormRef } from "@/lib/types";
 import { X, Code2 } from "lucide-react";
+import { recipeToYaml, yamlToRecipe, type RecipeFields } from "@/lib/recipeYaml";
 import LazyCodeEditor from "./LazyCodeEditor";
 
 const RecipeForm = forwardRef<RecipeFormRef, {
@@ -32,112 +33,55 @@ const RecipeForm = forwardRef<RecipeFormRef, {
   const [newBuildArg, setNewBuildArg] = useState("");
   const [modsList, setModsList] = useState<string[]>(recipe.mods || []);
   const [newMod, setNewMod] = useState("");
-  const formChangeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const updateRawYaml = () => {
-    const fields: Record<string, unknown> = {
-      name: recipe.name, model, container,
-      ...(command && { command }),
-      ...(JSON.stringify(editDefaults) !== "{}" && { defaults: editDefaults }),
-      ...(envEntries.length > 0 && { env: Object.fromEntries(envEntries) }),
-      ...(buildArgs.length > 0 && { build_args: buildArgs }),
-      ...(modsList.length > 0 && { mods: modsList }),
-    };
-    const serialize = (obj: unknown, indent: number = 0): string => {
-      const pad = "  ".repeat(indent);
-      if (typeof obj === "string") return `${pad}${obj}`;
-      if (typeof obj === "number") return `${pad}${obj}`;
-      if (typeof obj === "boolean") return `${pad}${obj}`;
-      if (obj === null || obj === undefined) return `${pad}null`;
-      if (Array.isArray(obj)) return obj.map(item => `${pad}- ${serialize(item, indent + 1)}`).join("\n");
-      if (typeof obj === "object" && obj !== null) {
-        return Object.entries(obj as Record<string, unknown>).map(([k, v]) => {
-          if (typeof v === "object" && v !== null) return `${pad}${k}:\n${serialize(v, indent + 1)}`;
-          return `${pad}${k}: ${serialize(v, indent + 1)}`;
-        }).join("\n");
-      }
-      return `${pad}${String(obj)}`;
-    };
-    setRawYaml(`---\n${serialize(fields)}`);
-  };
+  // The text follows the form's fields until it is edited itself.
+  useEffect(() => {
+    setRawYaml(recipeToYaml(recipe.name, {
+      model, container, command, defaults: editDefaults,
+      env: Object.fromEntries(envEntries), build_args: buildArgs, mods: modsList,
+    }));
+    setYamlError(null);
+  }, [recipe.name, model, container, command, editDefaults, envEntries, buildArgs, modsList]);
 
-  // Sync form state -> rawYaml whenever a form field changes (but not during render)
-  // eslint-disable-next-line react-hooks/exhaustive-deps -- updateRawYaml is rebuilt every render and reads exactly the fields listed
-  useEffect(() => { updateRawYaml(); }, [recipe.name, model, container, command, editDefaults, envEntries, buildArgs, modsList]);
-
-  const watchFormChanges = () => {
-    if (formChangeTimer.current) clearTimeout(formChangeTimer.current);
-    formChangeTimer.current = setTimeout(() => { updateRawYaml(); setYamlError(null); }, 300);
-  };
-
-  const parseYaml = (yaml: string): Record<string, unknown> | null => {
-    try {
-      const result: Record<string, unknown> = {};
-      const lines = yaml.split("\n");
-      let currentKey: string | null = null;
-      let currentList: string[] | null = null;
-      let currentMap: Record<string, string> | null = null;
-      for (const line of lines) {
-        const match = line.match(/^(\w+):\s*(.*)$/);
-        if (match) {
-          if (currentKey === "build_args" && currentList) result[currentKey] = currentList;
-          else if (currentKey === "env" && currentMap) result[currentKey] = currentMap;
-          else if (currentKey === "mods" && currentList) result[currentKey] = currentList;
-          currentKey = match[1];
-          const value = match[2].trim();
-          if (value === "") currentList = [];
-          else if (currentKey === "defaults") currentMap = {};
-          else { result[currentKey] = value; currentKey = null; }
-        } else {
-          const listMatch = line.match(/^\s*-\s*(.+)$/);
-          if (listMatch && (currentKey === "build_args" || currentKey === "mods")) {
-            if (!currentList) currentList = [];
-            currentList.push(listMatch[1].trim());
-          }
-        }
-      }
-      if (currentKey === "build_args" && currentList) result[currentKey] = currentList;
-      if (currentKey === "env" && currentMap) result[currentKey] = currentMap;
-      if (currentKey === "mods" && currentList) result[currentKey] = currentList;
-      return result;
-    } catch { return null; }
+  /** Only what differs from the recipe: a field that is saved is pinned, and
+   *  stops following the recipe's own updates. */
+  const changedFrom = (now: Partial<RecipeFields>): Partial<RecipeCustomization> => {
+    const fields: Partial<RecipeCustomization> = {};
+    const differs = (a: unknown, b: unknown) => JSON.stringify(a) !== JSON.stringify(b);
+    if (now.model !== undefined && now.model !== (recipe.model || "")) fields.model = now.model;
+    if (now.container !== undefined && now.container !== (recipe.container || "")) fields.container = now.container;
+    if (now.command !== undefined && now.command !== (recipe.command || "")) fields.command = now.command;
+    const moved = Object.entries(now.defaults ?? {}).filter(([k, v]) => differs(v, recipe.defaults?.[k]));
+    if (moved.length > 0) fields.defaults = Object.fromEntries(moved);
+    if (now.env && differs(now.env, recipe.env || {})) fields.env = now.env;
+    if (now.build_args && differs(now.build_args, recipe.build_args || [])) fields.build_args = now.build_args;
+    if (now.mods && differs(now.mods, recipe.mods || [])) fields.mods = now.mods;
+    return fields;
   };
 
   useImperativeHandle(ref, () => ({
     save: () => {
       if (!onSaveCustomization) return;
       if (editAsYaml && rawYaml.trim()) {
-        const parsed = parseYaml(rawYaml);
-        if (!parsed) { setYamlError(t("recipeForm.parseFailed")); return; }
-        onSaveCustomization({
-          model: parsed.model as string, container: parsed.container as string,
-          command: parsed.command as string, defaults: parsed.defaults as Record<string, unknown>,
-          env: parsed.env as Record<string, string>, build_args: parsed.build_args as string[],
-          mods: parsed.mods as string[],
-        });
+        const read = yamlToRecipe(rawYaml);
+        if (!read.ok) {
+          setYamlError(
+            read.field
+              ? t("recipeForm.wrongShape", { field: read.field })
+              : [t("recipeForm.parseFailed"), read.reason].filter(Boolean).join(": "),
+          );
+          return;
+        }
+        setYamlError(null);
+        onSaveCustomization(changedFrom(read.fields));
         return;
       }
-      const fields: Partial<RecipeCustomization> = {};
-      if (model !== recipe.model) fields.model = model;
-      if (container !== recipe.container) fields.container = container;
-      if (command !== recipe.command) fields.command = command;
-      if (JSON.stringify(editDefaults) !== JSON.stringify(recipe.defaults)) {
-        const diff: Record<string, unknown> = {};
-        for (const [k, v] of Object.entries(editDefaults)) {
-          if (v !== recipe.defaults?.[k]) diff[k] = v;
-        }
-        if (JSON.stringify(diff) !== "{}") fields.defaults = diff;
-      }
-      const envObj = Object.fromEntries(envEntries.filter(e => e[0] || e[1]).map(e => [e[0], e[1]]));
-      if (JSON.stringify(envObj) !== JSON.stringify(recipe.env || {})) fields.env = envObj;
-      if (JSON.stringify(buildArgs) !== JSON.stringify(recipe.build_args || [])) fields.build_args = buildArgs;
-      if (JSON.stringify(modsList) !== JSON.stringify(recipe.mods || [])) fields.mods = modsList;
-      if (Object.keys(fields).length > 0) {
-        onSaveCustomization(fields);
-      } else {
-        // Allow parent to treat Save as a completed action even with no diffs.
-        onSaveCustomization({});
-      }
+      // With nothing changed this is empty, and the page still closes the form.
+      onSaveCustomization(changedFrom({
+        model, container, command, defaults: editDefaults,
+        env: Object.fromEntries(envEntries.filter(([k, v]) => k || v)),
+        build_args: buildArgs, mods: modsList,
+      }));
     },
     cancel: () => {
       setModel(recipe.model || ""); setContainer(recipe.container || "");
@@ -162,13 +106,13 @@ const RecipeForm = forwardRef<RecipeFormRef, {
     <div className="space-y-5">
       <div>
         <label className="block text-sm font-medium mb-1">{t("recipeForm.model")}</label>
-        <Tip text={t("tips.recipeForm.modelOverride")}><input type="text" value={model} onChange={(e) => { setModel(e.target.value); watchFormChanges(); }}
+        <Tip text={t("tips.recipeForm.modelOverride")}><input type="text" value={model} onChange={(e) => { setModel(e.target.value); }}
           placeholder={t("recipeForm.modelPlaceholder")}
           className="w-full px-3 py-2 rounded-sm bg-bg border border-border focus:border-primary focus:outline-none font-mono text-sm text-text-muted disabled:opacity-60" /></Tip>
       </div>
       <div>
         <label className="block text-sm font-medium mb-1">{t("recipeForm.container")}</label>
-        <Tip text={t("tips.recipeForm.containerOverride")}><input type="text" value={container} onChange={(e) => { setContainer(e.target.value); watchFormChanges(); }}
+        <Tip text={t("tips.recipeForm.containerOverride")}><input type="text" value={container} onChange={(e) => { setContainer(e.target.value); }}
           className="w-full px-3 py-2 rounded-sm bg-bg border border-border focus:border-primary focus:outline-none font-mono text-sm disabled:opacity-60" /></Tip>
       </div>
       {command && (
@@ -176,7 +120,7 @@ const RecipeForm = forwardRef<RecipeFormRef, {
           <label className="block text-sm font-medium mb-1">{t("recipeForm.command")}
             <span className="text-xs text-text-muted ml-2 font-normal">{t("recipeForm.useTokens")}</span>
           </label>
-          <Tip text={t("tips.recipeForm.commandTemplate")}><textarea value={command} onChange={(e) => { setCommand(e.target.value); watchFormChanges(); }}
+          <Tip text={t("tips.recipeForm.commandTemplate")}><textarea value={command} onChange={(e) => { setCommand(e.target.value); }}
             rows={3}
             className="w-full px-3 py-2 rounded-sm bg-bg border border-border focus:border-primary focus:outline-none font-mono text-xs disabled:opacity-60 resize-y" /></Tip>
         </div>
@@ -193,7 +137,7 @@ const RecipeForm = forwardRef<RecipeFormRef, {
                 <span className="font-mono text-text-muted shrink-0">{k}</span>
                                   <Tip text={t("tips.recipeForm.defaultValue")}><input type={typeof v === "number" ? "number" : "text"} value={String(v)}
                     onChange={(e) => { const val = typeof v === "number" ? parseFloat(e.target.value) : e.target.value;
-                      setEditDefaults(prev => ({ ...prev, [k]: val })); watchFormChanges(); }}
+                      setEditDefaults(prev => ({ ...prev, [k]: val })); }}
                     className="w-32 px-2 py-0.5 rounded border border-border focus:border-primary focus:outline-none font-mono text-sm" /></Tip>
               </div>
             ))}
@@ -272,7 +216,7 @@ const RecipeForm = forwardRef<RecipeFormRef, {
     <div className="flex-1 flex flex-col min-h-0">
       <div className="flex items-center justify-between mb-2">
         <label className="text-sm font-medium">{t("recipeForm.yaml")}</label>
-        {yamlError && (<span className="text-xs text-danger">{yamlError}</span>)}
+        {yamlError && (<span role="alert" className="text-xs text-danger">{yamlError}</span>)}
       </div>
       <LazyCodeEditor
         value={rawYaml}

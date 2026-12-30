@@ -13,8 +13,10 @@ vi.mock("@/lib/api", () => ({
   fetchBenchmarks: vi.fn(),
   runBenchmark: vi.fn(),
   deleteBenchmark: vi.fn(),
+  fetchDeployments: vi.fn(),
+  connectLogStream: vi.fn(() => () => {}),
 }));
-import { deleteBenchmark, fetchBenchmark, fetchBenchmarks, runBenchmark } from "@/lib/api";
+import { deleteBenchmark, fetchBenchmark, fetchBenchmarks, fetchDeployments, runBenchmark } from "@/lib/api";
 
 function Where() {
   const at = useLocation();
@@ -65,6 +67,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(fetchBenchmark).mockResolvedValue(FULL);
   vi.mocked(fetchBenchmarks).mockResolvedValue([FULL]);
+  vi.mocked(fetchDeployments).mockResolvedValue([{ id: "solo", status: "running", serves: "chat" }] as never);
 });
 
 describe("BenchmarkDetailPage", () => {
@@ -253,6 +256,26 @@ describe("BenchmarkDetailPage", () => {
     );
     // The address it opened is the new benchmark's own page.
     await waitFor(() => expect(fetchBenchmark).toHaveBeenCalledWith("again", expect.anything()));
+  });
+
+  it.each([
+    ["is gone", []],
+    ["has stopped", [{ id: "solo", status: "stopped", serves: "chat" }]],
+  ])("does not offer to run again when the run %s, and says why", async (_when, runs) => {
+    vi.mocked(fetchDeployments).mockResolvedValue(runs as never);
+    show();
+
+    expect(await screen.findByTestId("run-again-reason")).toHaveTextContent("is not serving now");
+    expect(screen.getByRole("button", { name: "Run again" })).toBeDisabled();
+    expect(screen.getByRole("link", { name: "Benchmark another run" })).toHaveAttribute("href", "/benchmarking");
+  });
+
+  it("still offers it when the runs could not be read", async () => {
+    vi.mocked(fetchDeployments).mockRejectedValue(new Error("down"));
+    show();
+
+    expect(await screen.findByRole("button", { name: "Run again" })).toBeEnabled();
+    expect(screen.queryByTestId("run-again-reason")).toBeNull();
   });
 
   it("says why it could not run again and stays", async () => {

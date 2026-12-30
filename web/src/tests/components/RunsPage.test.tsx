@@ -194,7 +194,25 @@ describe("RunsPage — a deploy waiting on its model", () => {
     const user = userEvent.setup();
     await user.click(await screen.findByRole("button", { name: "Cancel the deploy of qwen gguf" }));
 
-    expect(cancelScheduledDeploy).toHaveBeenCalledWith("s-1");
+    const dialog = await screen.findByRole("dialog", { name: "Cancel this deploy" });
+    expect(within(dialog).getByRole("checkbox", { name: /Also stop downloading/ })).toBeChecked();
+    expect(cancelScheduledDeploy).not.toHaveBeenCalled();
+    await user.click(within(dialog).getByRole("button", { name: "Cancel the deploy" }));
+
+    expect(cancelScheduledDeploy).toHaveBeenCalledWith("s-1", false);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("can keep the download when the deploy is called off, and says when it could not be", async () => {
+    vi.mocked(cancelScheduledDeploy).mockRejectedValueOnce(new Error("already being created"));
+    show();
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Cancel the deploy of qwen gguf" }));
+    await user.click(await screen.findByRole("checkbox", { name: /Also stop downloading/ }));
+    await user.click(screen.getByRole("button", { name: "Cancel the deploy" }));
+
+    expect(cancelScheduledDeploy).toHaveBeenCalledWith("s-1", true);
+    expect(await screen.findByText("already being created")).toBeInTheDocument();
   });
 
   it("says the run is being created once the model has landed", async () => {

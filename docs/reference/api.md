@@ -304,7 +304,7 @@ Generated from the app's OpenAPI schema by `scripts/generate-reference.py`. The 
 | `GET` | `/api/oci/recipes/meta/{recipe_name}` | Get metadata for a specific OCI-installed recipe. | `get_oci_recipe_meta` |
 | `GET` | `/api/oci/auto-update/settings` | Get auto-update configuration. | `get_oci_auto_update` |
 | `PUT` | `/api/oci/auto-update/settings` | Update auto-update configuration. | `set_oci_auto_update` |
-| `POST` | `/api/oci/auto-update/run` | Manually trigger an auto-update run. | `run_oci_auto_update` |
+| `POST` | `/api/oci/auto-update/run` | Run the recipe auto-update once, whether or not the switch is on. | `run_oci_auto_update` |
 | `POST` | `/api/oci/cache/clear` | Clear OCI meta cache. Optionally clear a specific cache entry. | `clear_oci_cache` |
 | `POST` | `/api/oci/background/start` | Start the background update checker. |  |
 | `POST` | `/api/oci/background/stop` | Stop the background update checker. |  |

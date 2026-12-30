@@ -6,6 +6,7 @@ import { Save, Upload, Trash2, X } from "lucide-react";
 import { Button, ConfirmModal, IconButton, Tip } from "@/ui";
 import type { CustomRecipeInfo } from "@/lib/types";
 import { getCustomRecipeContent } from "@/lib/api";
+import { validateRecipeYaml, type ValidationIssue } from "@/lib/recipeValidation";
 import LazyCodeEditor from "./LazyCodeEditor";
 import SlideDrawer from "./SlideDrawer";
 
@@ -29,6 +30,8 @@ export default function CustomRecipeDrawer({
   const [loadingContent, setLoadingContent] = useState(false);
   const [saving, setSaving] = useState(false);
   const [showDelete, setShowDelete] = useState(false);
+  /** What a deploy would refuse in the text: waits for "save it anyway?". */
+  const [issues, setIssues] = useState<ValidationIssue[]>([]);
   const [uploading, setUploading] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const onErrorRef = useRef(onError);
@@ -67,10 +70,19 @@ export default function CustomRecipeDrawer({
     return () => { cancelled = true; };
   }, [open, recipeId]);
 
-  const handleSave = useCallback(async () => {
+  // A recipe that cannot be deployed yet may still be kept as a draft, but
+  // never without a word.
+  const handleSave = useCallback(async (anyway: boolean) => {
     if (!recipe || !content.trim()) return;
     setSaving(true);
-    try { await onSave(recipe.id, content); onClose(); }
+    try {
+      if (!anyway) {
+        const checked = await validateRecipeYaml(content, t("newRecipe.validationFailed"));
+        if (checked.issues.length > 0) { setIssues(checked.issues); return; }
+      }
+      await onSave(recipe.id, content);
+      onClose();
+    }
     catch (e) { onError(e instanceof Error ? e.message : t("customFiles.saveFailed")); }
     finally { setSaving(false); }
   }, [recipe, content, onSave, onClose, onError, t]);
@@ -124,7 +136,7 @@ export default function CustomRecipeDrawer({
             icon={Save}
             loading={saving}
             disabled={!content.trim() || loadingContent}
-            onClick={handleSave}
+            onClick={() => void handleSave(false)}
           >
             {saving ? t("common.saving") : t("common.save")}
           </Button>
@@ -145,6 +157,29 @@ export default function CustomRecipeDrawer({
           spellCheck={false}
         />
       </div>
+
+      {issues.length > 0 && (
+        <ConfirmModal
+          open
+          onClose={() => setIssues([])}
+          onConfirm={async () => {
+            setIssues([]);
+            await handleSave(true);
+          }}
+          title={t("customFiles.invalidTitle")}
+          message={
+            <>
+              {t("customFiles.invalidBody")}
+              {issues.map((issue, i) => (
+                <span key={i} className="mt-1 block text-[13px] text-bad">
+                  {issue.message}
+                </span>
+              ))}
+            </>
+          }
+          confirmLabel={t("customFiles.saveAnyway")}
+        />
+      )}
 
       {/* Delete confirmation modal */}
       {showDelete && recipe && (

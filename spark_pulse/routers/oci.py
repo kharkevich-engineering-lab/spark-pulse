@@ -543,9 +543,9 @@ def update_auto_update_settings(body: dict):
 
 @router.post("/auto-update/run")
 def run_auto_update_endpoint():
-    """Manually trigger an auto-update run."""
+    """Run the recipe auto-update once, whether or not the switch is on."""
     try:
-        result = run_auto_update()
+        result = run_auto_update(by_hand=True)
         save_auto_update_log()
         return result
     except Exception as exc:

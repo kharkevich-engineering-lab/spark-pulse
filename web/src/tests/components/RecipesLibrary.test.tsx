@@ -668,31 +668,16 @@ describe("RecipesPage as a library", () => {
       await waitFor(() => expect(fetchRecipes).toHaveBeenCalledTimes(2));
     });
 
-    it("says a check was skipped, and why a failed one failed", async () => {
+    it("says why a failed check failed", async () => {
       const user = userEvent.setup();
-      vi.mocked(runOciAutoUpdate).mockResolvedValueOnce({ skipped: true, reason: "disabled" });
-      renderPage("/recipes#sources");
-
-      await user.click(await screen.findByRole("button", { name: "Run now" }));
-      expect(await screen.findByText("disabled")).toBeInTheDocument();
-
       vi.mocked(runOciAutoUpdate).mockResolvedValueOnce({ success: false, error: "registry down" });
-      await user.click(screen.getByRole("button", { name: "Run now" }));
+      renderPage("/recipes#sources");
+      await user.click(await screen.findByRole("button", { name: "Run now" }));
       expect(await screen.findByText("registry down")).toBeInTheDocument();
 
       vi.mocked(runOciAutoUpdate).mockRejectedValueOnce(new Error("lost"));
       await user.click(screen.getByRole("button", { name: "Run now" }));
       expect(await screen.findByText("lost")).toBeInTheDocument();
-    });
-
-    it("says a skip with no reason in its own words", async () => {
-      const user = userEvent.setup();
-      vi.mocked(runOciAutoUpdate).mockResolvedValue({ skipped: true });
-      renderPage("/recipes#sources");
-
-      await user.click(await screen.findByRole("button", { name: "Run now" }));
-
-      expect(await screen.findByText("Skipped.")).toBeInTheDocument();
     });
 
     it("shows the header's Add source only on the sources", async () => {

@@ -345,7 +345,7 @@
     "reset": "Réinitialiser",
     "resetBody": "Réinitialiser « {name} » à sa recette d'origine ? Vos personnalisations seront perdues.",
     "resetTitle": "Réinitialiser la personnalisation",
-    "uninstallBody": "{name} est retiré du disque. Réinstallez-le depuis la page Registre OCI si besoin.",
+    "uninstallBody": "{name} est retiré du disque. Réinstallez-le depuis Recettes → Sources si besoin.",
     "uninstallFailed": "Désinstallation de {name} impossible",
     "uninstallRecipeTitle": "Désinstaller cette recette",
     "heading": "Recettes",
@@ -537,7 +537,10 @@
     "deleteFailed": "Échec de la suppression",
     "loadFailed": "Échec du chargement de la recette",
     "readFailed": "Échec de la lecture du fichier",
-    "tooLarge1MB": "Fichier trop volumineux (1 Mo maximum)"
+    "tooLarge1MB": "Fichier trop volumineux (1 Mo maximum)",
+    "invalidTitle": "Cette recette ne peut pas être déployée telle quelle",
+    "invalidBody": "L'enregistrer quand même, pour la terminer plus tard ?",
+    "saveAnyway": "Enregistrer quand même"
   },
   "newMod": {
     "title": "Nouveau mod",
@@ -579,7 +582,8 @@
       "save_failed": "Le mod n'a pas pu être enregistré : {reason}",
       "duplicate": "{path} figure deux fois dans le ZIP.",
       "mod_refused": "Le mod est refusé : {reasons}"
-    }
+    },
+    "replaceTypedBody": "Un mod nommé {name} existe déjà. Le remplacer par les fichiers saisis ici ? Ses propres fichiers sont supprimés."
   },
   "eventStream": {
     "title": "Flux d'événements",
@@ -831,7 +835,7 @@
     "model": "Modèle",
     "modelPlaceholder": "ex. Intel/Qwen3.5-397B-INT4",
     "container": "Conteneur",
-    "useTokens": "Utilisez les jetons {model}",
+    "useTokens": "Remplis à chaque exécution : {port}, {host}, {tensor_parallel}, {gpu_memory_utilization}, {max_model_len}",
     "defaults": "Paramètres par défaut",
     "editValues": "Modifiez les valeurs ci-dessous",
     "env": "Variables d'environnement",
@@ -846,11 +850,12 @@
     "modPlaceholder": "nom-du-mod",
     "noMods": "Aucun mod",
     "yaml": "YAML de la recette",
-    "yamlNote": "Modifiez le YAML directement. Les changements sont enregistrés avec Enregistrer.",
+    "yamlNote": "Les changements sont enregistrés avec Enregistrer. Supprimer env, build_args ou mods le vide ; tout autre champ supprimé garde sa valeur.",
     "editAsYaml": "Modifier en YAML",
     "form": "Formulaire",
     "parseFailed": "Échec de l'analyse du YAML",
-    "command": "Modèle de commande"
+    "command": "Modèle de commande",
+    "wrongShape": "{field} n'a pas la forme attendue dans une recette"
   },
   "deployOptions": {
     "extraArgsPlaceholder": "--enable-prefix-caching --max-num-seqs 16",
@@ -955,7 +960,10 @@
     "or": "ou",
     "formatsNote": "Les deux formats de recette sont acceptés. La validation signale chaque problème sur le champ concerné.",
     "source": "Source : {filename}",
-    "yamlOnly": "Veuillez envoyer un fichier .yaml ou .yml"
+    "yamlOnly": "Veuillez envoyer un fichier .yaml ou .yml",
+    "replaceTitle": "Remplacer cette recette",
+    "replaceBody": "Une recette personnelle enregistrée sous {name} existe déjà. La remplacer ? Son contenu actuel est perdu.",
+    "replace": "Remplacer"
   },
   "settings": {
     "clearToken": "Effacer le jeton",
@@ -1080,8 +1088,10 @@
     "clientsFailed": "Impossible de lire les clients connectés.",
     "disconnect": "Déconnecter",
     "disconnectFailed": "Impossible de déconnecter le client.",
-    "clientLine": "{user} · dernière connexion {when}",
-    "stdioSignIn": "La première fois, il ouvre votre navigateur pour vous connecter et l'autoriser."
+    "clientLine": "{user} · accès renouvelé le {when}",
+    "stdioSignIn": "La première fois, il ouvre votre navigateur pour vous connecter et l'autoriser.",
+    "disconnectTitle": "Déconnecter ce client",
+    "disconnectBody": "{name} perd aussitôt son accès en tant que {user}. Pour revenir, il doit se reconnecter et être approuvé de nouveau."
   },
   "benchmarking": {
     "toolMissing": "llama-benchy, l'outil qui mesure une exécution, n'est pas installé sur le plan de contrôle. Installez-le, puis redémarrez le plan de contrôle :",
@@ -1481,7 +1491,9 @@
       "music": "Ce que le GPU a consommé pour produire un morceau, en wattheures.",
       "decision": "Ce que le GPU a consommé pour répondre à une question, en wattheures."
     },
-    "takesBasis": "Les durées sont des plafonds, estimés d'après le dernier benchmark de cette recette."
+    "takesBasis": "Les durées sont des plafonds, estimés d'après le dernier benchmark de cette recette.",
+    "runGone": "L'exécution mesurée ici n'est pas en service, elle ne peut donc pas être mesurée de nouveau.",
+    "runGonePick": "Mesurer une autre exécution"
   },
   "oci": {
     "noRegistries": "Aucun registre configuré",
@@ -1527,8 +1539,6 @@
     "configure": "Configurer la fabric",
     "configureCount": "Configurer {count} nœud(s)",
     "override": "Réadresser aussi les nœuds déjà configurés",
-    "sudoPassword": "Mot de passe sudo",
-    "sudoNote": "Écrire /etc/netplan et l'appliquer demande root sur chaque nœud. Utilisé pour cet appel et conservé nulle part ; laisser vide si sudo n'en demande pas.",
     "applying": "Écriture des fichiers, application, puis relecture de chaque port…",
     "applied": "{name} : appliqué et vérifié",
     "appliedUnverified": "{name} : appliqué, mais non vérifié",
@@ -1695,7 +1705,11 @@
     "copyCurlSongJobTitle": "Copier un extrait prêt à lancer : une tâche de chanson de 30 s lancée, suivie jusqu'à la fin et enregistrée dans song.wav (nécessite jq ; la première chanson charge les modèles et prend plus de temps)",
     "details": "Détails",
     "tryIt": "Essayer",
-    "notMeasured": "Pas encore mesuré"
+    "notMeasured": "Pas encore mesuré",
+    "cancelWaitingTitle": "Annuler ce déploiement",
+    "cancelWaitingBody": "{name} n'est pas déployé à l'arrivée de son modèle.",
+    "cancelWaitingStopDownload": "Arrêter aussi le téléchargement de {model}",
+    "cancelWaitingConfirm": "Annuler le déploiement"
   },
   "library": {
     "cacheUnreachable": "Injoignable",
@@ -1783,7 +1797,6 @@
     "fabricPorts": "Ports du fabric",
     "fabricNone": "Aucun agent n'a signalé les ports de ce nœud.",
     "doctorSection": "Diagnostic",
-    "discover": "Trouver des nœuds sur ce réseau",
     "agentCurrent": "à jour",
     "forgetFor": "Oublier {name}",
     "labelMtu": "MTU",
@@ -1793,7 +1806,8 @@
     "peerUnnamed": "sans nom",
     "killFailed": "Le PID {pid} n'a pas été arrêté",
     "killNoReason": "Le backend a refusé de signaler {name} (PID {pid}) sans donner de raison.",
-    "killError": "Impossible d'arrêter le PID {pid}"
+    "killError": "Impossible d'arrêter le PID {pid}",
+    "hostNetwork": "Réseau de cet hôte"
   },
   "settingsPage": {
     "defaultEngineHint": "Utilisé par une recette qui n'en nomme aucun.",
@@ -1803,7 +1817,6 @@
     "autoUpdateHint": "Vérifie en arrière-plan les nouvelles versions de collections. Activée, elle les installe. Elle ne remplace jamais une recette que vous avez modifiée.",
     "autoUpdateToggleHint": "Vérifier en arrière-plan les nouvelles versions de collections et les installer.",
     "runNow": "Lancer maintenant",
-    "autoUpdateSkipped": "Ignoré.",
     "autoUpdateDone": "{count} recette(s) mise(s) à jour.",
     "mcpDevServer": "Cette page est le serveur de développement Vite sur le port {devPort} ; MCP réside sur le serveur dorsal, à {endpoint}.",
     "mcpNotMountedBody": "Rien n'écoute à /mcp — un client pointé là serait refusé. Aucun point de terminaison n'est affiché tant qu'il n'est pas réactivé.",
@@ -2984,7 +2997,7 @@
     },
     "customRecipeDrawer": {
       "deleteRecipe": "Supprime le fichier de cette recette de vos recettes personnelles, après confirmation. Irréversible.",
-      "saveRecipe": "Écrit le YAML dans le fichier de la recette. Seule la syntaxe est vérifiée ici, pas les champs de la recette.",
+      "saveRecipe": "Vérifie le YAML comme le fait un déploiement, puis l'écrit dans le fichier de la recette. En cas de problème, dit lequel et demande avant d'enregistrer.",
       "uploadYaml": "Remplace le texte de l'éditeur par un fichier .yaml de votre ordinateur, 1 Mo au plus. Rien n'est écrit avant l'enregistrement."
     },
     "deployOptions": {
@@ -3030,14 +3043,14 @@
     "newModModal": {
       "addFile": "Ajoute un fichier vide au mod. Un fichier laissé sans nom ou sans contenu n'est pas enregistré.",
       "modName": "Devient le nom du dossier du mod, en minuscules, les espaces remplacés par des tirets. Un ZIP déposé le prend aussi, sinon garde son propre nom.",
-      "createMod": "Enregistre les fichiers ci-dessous comme mod personnalisé ; run.sh est obligatoire. Un mod du même nom voit ces fichiers écrasés."
+      "createMod": "Enregistre les fichiers ci-dessous comme mod personnalisé ; run.sh est obligatoire. Si le nom est pris, demande avant de remplacer ce mod."
     },
     "newRecipeModal": {
       "yamlPreview": "Le YAML tel qu'il sera enregistré. Il ne peut pas être modifié à cette étape.",
       "recipeFileName": "Devient le nom du fichier : en minuscules, les espaces en tirets. Les listes affichent toujours le nom écrit dans le YAML.",
       "validateRecipe": "Vérifie le YAML avec l'analyseur qu'utilise un déploiement et liste chaque problème par champ. Rien n'est encore enregistré : c'est l'étape suivante.",
       "cancelOrBack": "Quitte sans enregistrer. Depuis l'aperçu d'une recette écrite à la main, revient plutôt à l'éditeur.",
-      "saveNewRecipe": "Écrit le YAML dans vos recettes personnelles sous le nom ci-dessus. Un fichier du même nom est remplacé.",
+      "saveNewRecipe": "Écrit le YAML dans vos recettes personnelles sous le nom ci-dessus. Si le nom est pris, demande avant de remplacer cette recette.",
       "modeUpload": "Affiche la zone de dépôt. Un fichier déposé ou choisi y est validé aussitôt et, s'il est valide, passe à l'aperçu avant tout enregistrement.",
       "modeManual": "Affiche l'éditeur YAML avec le texte déjà présent, vide au départ. Rien n'est vérifié avant Valider la recette.",
       "browseYaml": "Ouvre le sélecteur de fichiers pour un .yaml ou .yml de 1 Mo au plus. Le fichier est validé dès qu'il est lu.",
@@ -3099,7 +3112,7 @@
       "openRelease": "Ouvre l'avis de version : les deux versions, les notes de version, et la mise à niveau elle-même ou les commandes à lancer à la main."
     },
     "waitingRunRow": {
-      "cancelWaiting": "Annule ce déploiement et arrête aussi le téléchargement de son modèle. Aucune confirmation n'est demandée."
+      "cancelWaiting": "Annule ce déploiement, après avoir demandé si le téléchargement de son modèle s'arrête aussi."
     },
     "assistantKept": {
       "clearShelf": "Supprime tout le contenu de l'onglet ouvert : toutes les conversations, ou tout ce que l'assistant garde en mémoire. Une confirmation est demandée.",
@@ -3167,7 +3180,7 @@
       "registryUrl": "Le dépôt OCI qui publie les collections : hôte, propriétaire et dépôt. Ses tags sont les versions.",
       "registryName": "Le nom du registre dans ce tableau. En ajouter un sous un nom déjà utilisé remplace ce registre.",
       "addRegistry": "Ajoute le registre, activé et sans authentification. Un jeton ou un mot de passe se règle ensuite avec Modifier.",
-      "runAutoUpdate": "Cherche maintenant des versions plus récentes des collections installées et les installe. Ne fait rien tant que la mise à jour automatique est désactivée.",
+      "runAutoUpdate": "Cherche maintenant des versions plus récentes des collections installées et les installe, que la mise à jour automatique soit activée ou non.",
       "colInstalled": "Combien de recettes de cette origine sont installées ici. Les recettes fournies et personnelles le sont toujours.",
       "colRecipes": "Combien de recettes propose l'origine : pour un registre, le total de ses collections.",
       "colVersions": "Combien de tags de version contient le registre. Survolez la cellule pour en voir la liste.",
@@ -3450,7 +3463,7 @@
       "tidyMemory": "Vide les fichiers en cache du nœud et compacte sa mémoire libre. Une confirmation est demandée si une exécution s'y trouve."
     },
     "mcpPanel": {
-      "disconnectClient": "Révoque aussitôt, sans confirmation, les jetons que ce client détient pour cet utilisateur. Pour revenir, il doit se reconnecter et être approuvé de nouveau.",
+      "disconnectClient": "Révoque, après confirmation, les jetons que ce client détient pour cet utilisateur. Pour revenir, il doit se reconnecter et être approuvé de nouveau.",
       "filterTools": "Réduit la liste aux outils dont le nom ou la description contient chaque mot saisi."
     },
     "errorBoundary": {
@@ -3536,6 +3549,9 @@
     },
     "form": {
       "resetRow": "Remet la valeur par défaut dans le formulaire seulement. Elle est écrite avec Enregistrer, comme toute autre modification."
+    },
+    "cancelWaitingDialog": {
+      "stopDownload": "Décochée, le modèle continue de se télécharger et reste sur le disque. Un téléchargement dont un autre déploiement en attente a besoin continue toujours."
     }
   }
 }

@@ -10,7 +10,7 @@
 
 import { useRef } from "react";
 import { describe, expect, it, vi } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import RecipeForm from "@/components/RecipeForm";
 import type { RecipeCustomization, RecipeDetail, RecipeFormRef } from "@/lib/types";
@@ -294,6 +294,68 @@ describe("RecipeForm YAML mode", () => {
     expect(onSave).toHaveBeenCalledWith(
       expect.objectContaining({ model: "Qwen/Qwen3-32B", container: "sglang-node" }),
     );
+  });
+
+  const V1 = {
+    ...RECIPE,
+    command: "vllm serve org/m \\\n  --port {port} \\\n  --max-model-len {max_model_len}",
+    env: { HF_HOME: "/models", FLAG: "on", VERSION: "1.10" },
+  } as RecipeDetail;
+
+  const editYaml = async (change: (text: string) => string) => {
+    await userEvent.click(screen.getByRole("button", { name: "Edit as YAML" }));
+    const editor = screen.getByLabelText("Recipe YAML") as HTMLTextAreaElement;
+    fireEvent.change(editor, { target: { value: change(editor.value) } });
+  };
+
+  it("changes nothing when the text is saved as it was opened", async () => {
+    const onSave = vi.fn();
+    render(<Harness recipe={V1} onSaveCustomization={onSave} />);
+    await editYaml((text) => text);
+    await save();
+    expect(onSave).toHaveBeenCalledWith({});
+  });
+
+  it("saves env, defaults and every line of the command from the text", async () => {
+    const onSave = vi.fn();
+    render(<Harness recipe={V1} onSaveCustomization={onSave} />);
+    await editYaml((text) =>
+      text
+        .replace("--port {port}", "--port {port} --trust-remote-code")
+        .replace("tensor_parallel: 1", "tensor_parallel: 2")
+        .replace("env:\n", "env:\n  BUILD: 2.50\n"),
+    );
+    await save();
+    expect(onSave).toHaveBeenCalledWith({
+      command: V1.command!.replace("--port {port}", "--port {port} --trust-remote-code"),
+      defaults: { tensor_parallel: 2 },
+      env: { BUILD: "2.50", HF_HOME: "/models", FLAG: "on", VERSION: "1.10" },
+    });
+  });
+
+  it("empties a list whose block is deleted", async () => {
+    const onSave = vi.fn();
+    render(<Harness onSaveCustomization={onSave} />);
+    await editYaml(() => "model: Qwen/Qwen3-8B\ncontainer: vllm-node\n");
+    await save();
+    expect(onSave).toHaveBeenCalledWith({ env: {}, build_args: [], mods: [] });
+  });
+
+  it.each([
+    ["model: [unclosed", /Failed to parse YAML/],
+    ["just a sentence", /Failed to parse YAML/],
+    ["model: [a, b]", /model does not have the form/],
+    ["defaults: 5", /defaults does not have the form/],
+    ["env: [A]", /env does not have the form/],
+    ["env:\n  A:\n    B: c", /env does not have the form/],
+    ["mods: paged", /mods does not have the form/],
+  ])("saves nothing and says why for %j", async (text, reason) => {
+    const onSave = vi.fn();
+    render(<Harness onSaveCustomization={onSave} />);
+    await editYaml(() => text);
+    await save();
+    expect(screen.getByRole("alert")).toHaveTextContent(reason);
+    expect(onSave).not.toHaveBeenCalled();
   });
 
   it("goes back to the form fields when the operator switches back", async () => {
