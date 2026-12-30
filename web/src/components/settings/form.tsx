@@ -26,7 +26,7 @@ import {
   SECTION_APPLIES,
 } from "@/lib/settingsModel";
 import { NODE_TUNING_IDS, type ClusterNode, type Settings } from "@/lib/types";
-import { matchesQuery } from "@/ui";
+import { matchesQuery, Tip } from "@/ui";
 import Fold from "@/ui/Fold";
 import { SettingRow } from "@/components/SettingsSection";
 
@@ -170,14 +170,14 @@ export function SettingRowView({ row, children, end, note, untagged }: SettingRo
           {changed && (
             <>
               {meta.length > 0 && " · "}
-              <button
+              <Tip text={t("tips.form.resetRow")}><button
                 type="button"
                 aria-label={t("settingsForm.resetRow", { name })}
                 onClick={() => reset(row)}
                 className="font-medium text-blue2 hover:underline"
               >
                 {t("settingsForm.reset")}
-              </button>
+              </button></Tip>
             </>
           )}
         </span>

@@ -16,19 +16,7 @@ import { useI18n } from "@/lib/i18n";
 import { fabricLinks, formatGbps, liveTraffic } from "@/lib/fabricLinks";
 import { useUsageHistory } from "@/hooks/useUsageHistory";
 import { FabricLinks } from "@/components/FabricLinks";
-import {
-  Button,
-  ErrorLine,
-  Field,
-  IconButton,
-  Input,
-  Modal,
-  NodeState,
-  Spinner,
-  type NodeCondition,
-  InfoTip,
-  Section,
-} from "@/ui";
+import { Button, ErrorLine, Field, IconButton, Input, Modal, NodeState, Spinner, type NodeCondition, InfoTip, Section, Tip } from "@/ui";
 import type {
   FabricApplyReport,
   FabricNode,
@@ -200,13 +188,13 @@ function ApplyDialog({ plan, onClose, onApplied }: ApplyDialogProps) {
 
             {configured.length > 0 && (
               <label className="flex items-center gap-2 text-[14px]">
-                <input
+                <Tip text={t("tips.fabricCard.readdressConfigured")}><input
                   type="checkbox"
                   className="accent-[var(--blue)]"
                   checked={override}
                   onChange={(e) => setOverride(e.target.checked)}
                   disabled={running}
-                />
+                /></Tip>
                 {t("fabric.override")}
               </label>
             )}

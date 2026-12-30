@@ -19,7 +19,7 @@ import AnswerText from "@/components/chat/AnswerText";
 import Composer from "@/components/chat/Composer";
 import ToEnd from "@/components/chat/ToEnd";
 import ReadError from "@/components/ReadError";
-import { Button, ErrorLine, IconButton, Select, Spinner } from "@/ui";
+import { Button, ErrorLine, IconButton, Select, Spinner, Tip } from "@/ui";
 import AssistantKept from "./AssistantKept";
 import { Approval, Step } from "./AssistantParts";
 
@@ -140,13 +140,13 @@ export default function AssistantPanel() {
               <ul className="space-y-2">
                 {suggestionsFor(pathname).map((id) => (
                   <li key={id}>
-                    <button
+                    <Tip text={t("tips.assistantPanel.suggestion")}><button
                       type="button"
                       onClick={() => ask(t(`assistant.suggest.${id}`))}
                       className="w-full rounded-md border border-line bg-surface px-3 py-2 text-left text-[13.5px] transition-colors hover:border-line-strong"
                     >
                       {t(`assistant.suggest.${id}`)}
-                    </button>
+                    </button></Tip>
                   </li>
                 ))}
               </ul>
@@ -279,14 +279,14 @@ function NoModel({ able, models, onChoose }: { able: AssistantModel[]; models: A
         <ul className="space-y-2">
           {able.map((m) => (
             <li key={m.run_id}>
-              <button
+              <Tip text={t("tips.assistantPanel.chooseRun")}><button
                 type="button"
                 onClick={() => onChoose(m.run_id)}
                 className="w-full rounded-md border border-line bg-surface px-3 py-2 text-left transition-colors hover:border-line-strong"
               >
                 <span className="block truncate text-[13.5px] font-medium">{m.name}</span>
                 <span className="block truncate text-[12px] text-muted">{m.model}</span>
-              </button>
+              </button></Tip>
             </li>
           ))}
         </ul>

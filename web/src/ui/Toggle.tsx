@@ -7,6 +7,7 @@
  */
 
 import { cn } from "@/lib/utils";
+import { useTip } from "./Tooltip";
 
 export interface ToggleProps {
   on: boolean;
@@ -16,11 +17,15 @@ export interface ToggleProps {
   disabled?: boolean;
   className?: string;
   id?: string;
+  /** What being on changes, shown on hover and focus. */
+  tip?: string | null;
 }
 
-export function Toggle({ on, onChange, label, disabled, className, id }: ToggleProps) {
+export function Toggle({ on, onChange, label, disabled, className, id, tip }: ToggleProps) {
+  const explained = useTip(tip);
   return (
     <button
+      {...explained.props}
       id={id}
       type="button"
       role="switch"
@@ -35,6 +40,7 @@ export function Toggle({ on, onChange, label, disabled, className, id }: ToggleP
         className,
       )}
     >
+      {explained.bubble}
       <span
         aria-hidden="true"
         className={cn(

@@ -21,25 +21,7 @@ import {
 import { useCopy } from "@/hooks/useCopy";
 import { useQuery } from "@/hooks/useQuery";
 import type { CustomModInfo, ModDetail, ModFileMap, ModSummary } from "@/lib/types";
-import {
-  AlertModal,
-  ConfirmModal,
-  EmptyRow,
-  ErrorLine,
-  IconButton,
-  SearchInput,
-  Section,
-  Table,
-  Tabs,
-  Td,
-  Th,
-  THead,
-  Toolbar,
-  Tr,
-  matchesQuery,
-  Skeleton,
-  useSort,
-} from "@/ui";
+import { AlertModal, ConfirmModal, EmptyRow, ErrorLine, IconButton, SearchInput, Section, Table, Tabs, Td, Th, THead, Toolbar, Tr, matchesQuery, Skeleton, useSort, Tip, tabTips } from "@/ui";
 import SlideDrawer from "@/components/SlideDrawer";
 import CustomModDrawer from "@/components/CustomModDrawer";
 import NewModModal from "@/components/NewModModal";
@@ -139,14 +121,14 @@ function ModDrawer({ modId, onClose }: { modId: string; onClose: () => void }) {
           <div>
             <div className="mb-2 flex items-center justify-between">
               <p className="font-mono text-[13px] font-medium">run.sh</p>
-              <button
+              <Tip text={t("tips.modsPage.copyScript")}><button
                 type="button"
                 onClick={copyScript}
                 className="flex items-center gap-1.5 text-[12px] text-muted transition-colors hover:text-text"
               >
                 {copied ? <Check size={14} className="text-success" /> : <Copy size={14} />}
                 {copied ? t("common.copied") : copyState === "failed" ? t("common.copyFailed") : t("common.copy")}
-              </button>
+              </button></Tip>
             </div>
             <pre className="overflow-x-auto whitespace-pre rounded-md border border-line bg-bg p-4 font-mono text-[12px] leading-relaxed">
               {detail.script || t("recipes.emptyScript")}
@@ -283,16 +265,16 @@ export default function ModsPage() {
         catalogue={
           <>
       <Toolbar>
-        <SearchInput value={query} onChange={setQuery} label={t("mods.search")} clearLabel={t("common.clear")} />
+        <SearchInput tip={t("tips.modsPage.searchMods")} value={query} onChange={setQuery} label={t("mods.search")} clearLabel={t("common.clear")} />
         <Tabs
           label={t("mods.sourceLabel")}
           value={source}
           onChange={(id) => setSource(id as ModSource)}
-          tabs={[
+          tabs={tabTips([
             { id: "all", label: t("recipes.sourceAll"), count: counts.all },
             { id: "bundled", label: t("recipes.sourceBundled"), count: counts.bundled },
             { id: "custom", label: t("recipes.sourceCustom"), count: counts.custom },
-          ]}
+          ], { all: t("tips.modsPage.sourceAll"), bundled: t("tips.modsPage.sourceBundled"), custom: t("tips.modsPage.sourceCustom") })}
         />
       </Toolbar>
 
@@ -333,7 +315,7 @@ export default function ModsPage() {
               {visibleSorted.map((row) => (
                 <Tr key={row.key} data-testid={`mod-row-${row.name}`} interactive onClick={() => open(row)}>
                   <Td className="whitespace-nowrap">
-                    <button
+                    <Tip text={t("tips.modsPage.openMod")}><button
                       type="button"
                       onClick={(e) => {
                         e.stopPropagation();
@@ -342,7 +324,7 @@ export default function ModsPage() {
                       className="text-left font-mono font-semibold hover:text-blue2"
                     >
                       {row.name}
-                    </button>
+                    </button></Tip>
                   </Td>
                   <Td muted truncate title={row.description} className="min-[900px]:w-[45%]">
                     {row.description || "—"}

@@ -211,7 +211,7 @@ export default function ModelSources({ addTick = 0 }: ModelSourcesProps) {
           </Select>
         </SettingRow>
         <SettingRow label={t("models.narrowAfterStart")} hint={t("models.narrowAfterStartHint")} end>
-          {({ id }) => <Toggle id={id} label={t("models.narrowAfterStart")} on={narrow} onChange={setNarrowDraft} />}
+          {({ id }) => <Toggle tip={t("tips.modelSources.narrowAfterStart")} id={id} label={t("models.narrowAfterStart")} on={narrow} onChange={setNarrowDraft} />}
         </SettingRow>
       </SettingsSection>
 

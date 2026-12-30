@@ -2973,10 +2973,15 @@
       "mediaSteps": "Sent to the engine as num_inference_steps for every request. Empty sends nothing, so the server uses the model's own count.",
       "mediaSize": "Width x height asked of every request. Empty asks for 1024x1024 pictures and leaves a clip's frame size to the server.",
       "mediaRequests": "How many are made one after another and timed, 20 at most. For pictures one more is made first as a warm-up and not counted.",
-      "start": "Starts the benchmark in the background, sending real requests to this run. Refused while another benchmark is measuring the same run."
+      "start": "Starts the benchmark in the background, sending real requests to this run. Refused while another benchmark is measuring the same run.",
+      "copyInstallCommand": "Puts the install command on the clipboard. Nothing is installed from here, and the control plane must be restarted after you run it.",
+      "musicInstrumental": "Ticked, the built-in lyrics are not sent: the engine gets an [Instrumental] marker in place of words.",
+      "chatPreset": "Picks a ready set of llama-benchy settings and closes Advanced. Long context is offered only when the run states a context limit with room for it."
     },
     "customModDrawer": {
-      "deleteMod": "Removes this custom mod and all its files from the control plane, after a confirmation. It cannot be undone."
+      "deleteMod": "Removes this custom mod and all its files from the control plane, after a confirmation. It cannot be undone.",
+      "pickModFile": "Shows this file of the mod in the editor. What you changed in the other files stays in the drawer until Save.",
+      "modFileText": "The chosen file's contents. Edits stay in this drawer until Save writes all the mod's files together; reopening the drawer starts from the saved ones."
     },
     "customRecipeDrawer": {
       "deleteRecipe": "Deletes this recipe's file from your custom recipes, after a confirmation. It cannot be undone.",
@@ -2990,7 +2995,9 @@
       "modelOverride": "Serves this model instead of the recipe's, for this run only. Suggestions are the models in the control node's cache.",
       "engine": "The engine this run starts on. Only engines able to run the recipe are listed; the first choice keeps the recipe's own.",
       "useMaxFraction": "Puts this fraction in the GPU memory field: the most that still fits beside the runs sharing the node.",
-      "deployStart": "Starts a run with these options. The nodes are checked first, and a refusal asks before going on."
+      "deployStart": "Starts a run with these options. The nodes are checked first, and a refusal asks before going on.",
+      "nodeAutomatic": "The control plane picks: a node the run fits on, preferring one that already holds the model and the image, then the one with the most room left.",
+      "nodeByHand": "Puts the run on this node. A recipe for one node takes exactly one; any other adds or drops the node, and the parallelism follows the count."
     },
     "joinNodeDialog": {
       "joinTokenLifetime": "How long the command's token can be used before it expires: 15 minutes or an hour. It works once only.",
@@ -2998,7 +3005,11 @@
       "createJoinCommand": "Makes a single-use token and the command that spends it on the new node. The token is shown only once.",
       "closeKeepJoinCommand": "Closes and leaves the command usable until it expires. The node list is re-read every few seconds until a node joins.",
       "revokeJoinCommand": "Ends the unused token now, so the command can no longer join a node, and closes the dialog.",
-      "copyJoinCommand": "Copies the command to run on the new node. The token is not in it: copy that separately."
+      "copyJoinCommand": "Copies the command to run on the new node. The token is not in it: copy that separately.",
+      "preapproveJoin": "On, the approval is written into the token: the node is admitted as it joins and never waits in the list. Refused while sign-in is off.",
+      "joinSudoRules": "On, the command carries --sudoers nmcli,memory,tuning, so the sudo rules for network, memory and tuning changes are written as the node joins.",
+      "joinHelper": "On, the command carries --helper and installs the privileged helper during the join. Off, the node joins without it and it can be installed later.",
+      "joinBootMac": "On, the command tests the system with uname and adds --boot only on macOS. On a Linux node the switch changes nothing."
     },
     "kubernetesPreview": {
       "renderManifests": "Shows this run as Kubernetes manifests, with the model cache chosen beside it. A dry run: nothing is applied to a cluster."
@@ -3010,7 +3021,8 @@
       "loraPath": "The LoRA's path as a request has to name it. Hover a cell for the repository and file it comes from."
     },
     "networkDiscovery": {
-      "detectHostNetwork": "Detects this host's network interfaces, RoCE devices and NCCL defaults, and checks the network. Nothing is saved."
+      "detectHostNetwork": "Detects this host's network interfaces, RoCE devices and NCCL defaults, and checks the network. Nothing is saved.",
+      "toggleDiscoverySection": "Shows or hides this section. Opening it reads nothing: detection runs only when the button inside is pressed."
     },
     "newBenchmarkDialog": {
       "run": "Only runs that are serving now and of a kind that can be measured are listed, each with its engine.",
@@ -3026,7 +3038,12 @@
       "recipeFileName": "Becomes the file's name: lower case, spaces as dashes. Lists still show the name written in the YAML.",
       "validateRecipe": "Checks the YAML with the parser a deploy uses and lists each problem by field. Nothing is saved yet; saving is the next step.",
       "cancelOrBack": "Leaves without saving. From the preview of a recipe written by hand, it returns to the editor instead.",
-      "saveNewRecipe": "Writes the YAML to your custom recipes under the name above. A file of the same name is replaced."
+      "saveNewRecipe": "Writes the YAML to your custom recipes under the name above. A file of the same name is replaced.",
+      "modeUpload": "Shows the drop zone. A file dropped or picked there is validated at once and, if valid, goes to the preview before anything is saved.",
+      "modeManual": "Shows the YAML editor with whatever text is already there, empty at first. Nothing is checked until Validate recipe.",
+      "browseYaml": "Opens the file picker for a .yaml or .yml file of 1 MB at most. The file is validated as soon as it is read.",
+      "startFromTemplate": "Opens the editor filled with a starter recipe to change, named My Custom Recipe. Nothing is saved until it is validated and saved.",
+      "starterFormat": "Chooses the recipe format of the starter text. It replaces the editor's text only while the starter is untouched: your own edits are never replaced."
     },
     "nodeDoctor": {
       "restoreCleanup": "Undoes this clean-up on the node, then runs the checks again.",
@@ -3038,7 +3055,8 @@
       "forceDockerRestart": "Asks to confirm, then restarts Docker for this repair only. Every run on this node's Docker stops.",
       "openHelperInstall": "Opens the helper's install, which asks for its own login. The repair button never installs it.",
       "repairFixable": "Repairs only the findings marked fixable from here, then checks again. Clean-ups, kernel settings and the helper are separate.",
-      "applyCleanup": "Applies this clean-up on the node to free memory for models. Desktop and snapd ask to confirm first."
+      "applyCleanup": "Applies this clean-up on the node to free memory for models. Desktop and snapd ask to confirm first.",
+      "toggleOtherChecks": "Shows or hides the checks that found nothing to fix, grouped by category. Warnings and failures always stay listed above."
     },
     "nodeRegistry": {
       "colAgent": "Version of the agent on the node, flagged when this control plane ships a newer one.",
@@ -3061,29 +3079,46 @@
       "addNodeAddress": "Where the agent install reaches the machine over SSH. Type it, or scan below and pick a result.",
       "checkHostKey": "Fetches the SSH host key the node offers so you can compare it. No user name or secret is sent.",
       "runAgentInstall": "Copies the agent to the node over SSH, enrolls it and waits for it to connect. Available once the host key is checked.",
-      "registerNode": "Registers the node, then opens the agent install for it. Nothing is sent to the machine yet."
+      "registerNode": "Registers the node, then opens the agent install for it. Nothing is sent to the machine yet.",
+      "pickScannedPeer": "Puts this machine's address in the address field, and its host name in the name field if that is still empty. One already registered cannot be picked.",
+      "installAuthMethod": "Decides how the installer logs in to the node over SSH for this install, and which fields appear below.",
+      "keyFilePicker": "Reads the chosen file in the browser and puts its text in the key box above, replacing what was there. Nothing is sent until the install runs.",
+      "nodeActionAgentInstall": "Opens the agent install for this node: the SSH login, the host key check, then the copy. Nothing is sent until you run it there.",
+      "nodeActionAgentUpdate": "Sends the newer agent to the node over its own connection and restarts it. An agent too old for that opens the reinstall instead.",
+      "nodeActionEdit": "Opens the node's name, address and SSH user for editing. Its agent and identity are kept.",
+      "nodeActionForget": "Asks first, then drops the node and ends its identity: it must join again to return. The agent on it is not uninstalled."
     },
     "runRow": {
       "tryIt": "Opens the Playground with this run chosen, to send it a request by hand.",
       "benchmark": "Opens the benchmark form for this run. The run keeps serving while it is measured, under the load of the test.",
-      "teardown": "Asks first. Stop removes the run's containers and keeps its record; Remove deletes a finished run's record."
+      "teardown": "Asks first. Stop removes the run's containers and keeps its record; Remove deletes a finished run's record.",
+      "copyCurlExample": "Puts the whole command on the clipboard with this run's address and model already in it. Nothing is sent until you run it in a terminal.",
+      "copyEndpointUrl": "Copies this address: the run's head node and port, ending in /v1. It is the base URL to give an OpenAI client."
     },
     "updateMark": {
-      "startUpgrade": "Starts the upgrade on the control node. The service restarts, and this page reloads when the new version answers."
+      "startUpgrade": "Starts the upgrade on the control node. The service restarts, and this page reloads when the new version answers.",
+      "openRelease": "Opens the release notice: both versions, the release notes, and the upgrade itself or the commands to run by hand."
     },
     "waitingRunRow": {
       "cancelWaiting": "Calls off this deploy and stops its model download too. It does not ask first."
     },
     "assistantKept": {
-      "clearShelf": "Deletes everything on the open tab: every conversation, or everything the assistant keeps in mind. It asks first."
+      "clearShelf": "Deletes everything on the open tab: every conversation, or everything the assistant keeps in mind. It asks first.",
+      "openConversation": "Opens this conversation in the panel, to read it or carry it on. The date is when it last changed.",
+      "shelfConversations": "Earlier chats with the assistant, kept for a set number of days; one opens again when chosen.",
+      "shelfMemory": "What the assistant was told to keep in mind; it is used in every conversation unless turned off in Settings."
     },
     "assistantPanel": {
       "openRecipes": "Goes to Recipes, to deploy a chat model the assistant can answer with. It needs one that can use tools.",
-      "resumeTurn": "Takes the last turn up where it ended, after an error or too many steps. Nothing has to be typed again."
+      "resumeTurn": "Takes the last turn up where it ended, after an error or too many steps. Nothing has to be typed again.",
+      "suggestion": "Sends this question to the assistant at once, as if you had typed it.",
+      "chooseRun": "The assistant answers through this run until the page is reloaded. The choice saved in Settings is not changed."
     },
     "assistantParts": {
       "decline": "Refuses the change. Nothing is done, and the assistant is told so and answers without it.",
-      "approve": "Lets the assistant make the change described here. It runs at once, and the assistant then carries on."
+      "approve": "Lets the assistant make the change described here. It runs at once, and the assistant then carries on.",
+      "stepDetail": "Shows or hides what this step was: the tool called, its arguments, and what came back.",
+      "allowAlways": "Ticked, approving also lets the assistant repeat this kind of action in this conversation without asking. Declining ignores it."
     },
     "cachesSection": {
       "cacheFiles": "Number of files in the directory, counted by the node's own agent.",
@@ -3103,7 +3138,14 @@
       "engineImage": "Image reference the engine runs from; the middle of a long repository is cut. Hover a cell for the whole reference.",
       "engineVersion": "Version the index publishes for this engine. For an image that is not from an index, its tag.",
       "engineName": "Engine name and variant from the index. An image pulled by hand reads \"not from an index\". The name opens the details.",
-      "pullImage": "Starts pulling the image onto the control node and closes the dialog. Progress shows under Pulls; other nodes do not get it."
+      "pullImage": "Starts pulling the image onto the control node and closes the dialog. Progress shows under Pulls; other nodes do not get it.",
+      "openEngine": "Opens or closes the details of this image under its row, and asks the other nodes whether they hold it.",
+      "engineSwitch": "Saves at once. Off, recipes cannot deploy with this engine in any of its variants. The last enabled engine stays on.",
+      "filterEngines": "Narrows the table to rows whose image reference, engine name or variant holds every word typed. The state filter still applies.",
+      "enginesAll": "Every engine image, pulled to the cluster or only listed by an index.",
+      "enginesOnNodes": "Engine images already pulled or being pulled now, even when only some nodes hold a copy.",
+      "enginesAvailable": "Engine images that are not pulled to the control plane's node and are not being pulled.",
+      "enginesUpdates": "Pulled engine images whose tag now has a newer digest published; pulling again brings them up to date."
     },
     "modSources": {
       "modCount": "How many mods each source provides, counted over the whole catalogue whatever its search or filter.",
@@ -3118,7 +3160,9 @@
       "modelSize": "Disk space the model's folder takes in the control node's cache, every snapshot included.",
       "modelServes": "What the model is served as: taken from the first recipe that names it, else worked out from its files. A dash when neither says.",
       "modelId": "Repository id of each model in the Hugging Face cache, or its name in a local source. A row opens to show each node's copy.",
-      "startDownload": "Starts the download in the background and closes the dialog. It runs on the node the Download on setting, under Sources, picks."
+      "startDownload": "Starts the download in the background and closes the dialog. It runs on the node the Download on setting, under Sources, picks.",
+      "filterModels": "Narrows the list to models whose id or quantization holds every word typed. The kind filter still applies.",
+      "openModel": "Opens or closes this model's details: its full revision, quantization, and the state of its copy on each node."
     },
     "recipeSources": {
       "registryUrl": "The OCI repository that publishes the collections: host, owner and repository. Its tags are the versions.",
@@ -3134,7 +3178,8 @@
       "forgetRegistry": "Forgets this registry, after a confirmation. Recipes already installed from it stay where they are.",
       "editRegistry": "Changes the registry's URL and how the console signs in to it: none, token, or username and password.",
       "toggleRegistry": "A disabled registry is skipped when collections are read, so it offers nothing. Recipes already installed from it stay.",
-      "testRegistry": "Asks the registry for its tags now and refreshes its status. Says so if it does not answer; changes nothing else."
+      "testRegistry": "Asks the registry for its tags now and refreshes its status. Says so if it does not answer; changes nothing else.",
+      "autoUpdateSwitch": "Applies at once, without a save. Off, newer versions are still looked for in the background, but nothing is installed."
     },
     "sourcesSaveBar": {
       "discardChanges": "Puts this section back to what was last saved. Nothing is sent to the server."
@@ -3155,7 +3200,8 @@
     "helperInstallDialog": {
       "checkHostKey": "Reads the node's SSH host key again after a failed read. Sends no user and no password to the node.",
       "otherLogin": "Asks for an SSH user and password instead of logging in with the control plane's key. They are used for this install only.",
-      "install": "Puts the helper's root services on the node over SSH, if it offers the host key shown. The agent and the runs are not touched."
+      "install": "Puts the helper's root services on the node over SSH, if it offers the host key shown. The agent and the runs are not touched.",
+      "forceHelper": "Off, a helper that is current or newer is left in place and the install says so. On is how an older build is put back."
     },
     "nodeDoctorHistory": {
       "showOlder": "Loads the 25 rows before the oldest one shown.",
@@ -3168,12 +3214,26 @@
       "colDetail": "The process named by the event, with its PID, then any other fields the node sent.",
       "colContainer": "First 12 characters of the id of the container concerned. It opens the run when the event belongs to one.",
       "colKind": "What the node's kernel or memory guard reported, such as an OOM kill. Hover to read the event's raw id.",
-      "colTime": "When the event happened on the node, in this browser's local time. Newest first."
+      "colTime": "When the event happened on the node, in this browser's local time. Newest first.",
+      "searchEvents": "Searches every stored event of this node, not only this page: kind, process, pid, container, run, detail or UTC time must hold each word."
     },
     "nodeLive": {
       "colMemoryOrGpuTime": "GPU memory the process holds. On a Mac, the share of the GPU's time it took instead.",
       "colProcess": "Name of the process holding the GPU, with the run that started it, or a mark when Spark Pulse did not start it.",
-      "colPid": "Process id on the node, the one a kill from this table is sent to."
+      "colPid": "Process id on the node, the one a kill from this table is sent to.",
+      "hostMemory": "Memory in use on the node out of its total, with the share each run's GPU processes hold. From the node's agent, every 5 seconds.",
+      "gpuUtilization": "How busy each GPU is right now, in the order the node lists them, with their names below. From the node's agent, every 5 seconds.",
+      "macThermalState": "What macOS says about heat, from nominal to critical. A Mac gives a state in place of degrees.",
+      "gpuTemperature": "Each GPU's own reading, live from the node. The line below is the hottest sensor anywhere on the node, which can be higher.",
+      "gpuPowerDraw": "Watts each GPU draws right now. A figure after the slash is the GPU's power limit, when the node reports one.",
+      "gpuOwnMemory": "Memory used out of the total on each GPU that has memory of its own, apart from the host's. Live from the node.",
+      "macMemoryPressure": "The level macOS reports for its memory: normal, warning or critical, with what is wired, compressed and swapped.",
+      "contiguousFree": "Share of the node's free memory that lies in blocks of 2 MiB or more. A low share can stop a large model from loading.",
+      "cpuBusy": "How busy all the cores together were between the last two readings. Waiting for disk or network does not count.",
+      "noGpu": "The node answered but reported no GPU, so there is nothing to measure here.",
+      "range5": "Charts show the node's readings from the last 5 minutes.",
+      "range15": "Charts show the node's readings from the last quarter of an hour.",
+      "range60": "Charts show the node's readings from the last hour."
     },
     "nodeSweep": {
       "openDoctor": "Runs the doctor's checks on this node now and opens the Health tab, where a fix can be applied."
@@ -3206,7 +3266,8 @@
       "imageLora": "Draws the picture with one of this run's LoRAs, at its authors' strength. The words after a name are its trigger.",
       "imageSeed": "The same seed with the same prompt and settings repeats a picture. Left empty, the page picks a new one each time.",
       "imageSteps": "How many denoising steps the engine runs, 1 to 100. More takes longer. Left empty, the engine decides.",
-      "imagePrompt": "Describes the picture to draw. Up to 2,000 characters."
+      "imagePrompt": "Describes the picture to draw. Up to 2,000 characters.",
+      "earlierPicture": "Shows this earlier picture large again; the one on show moves back into this row. Hover for its prompt."
     },
     "speechPanel": {
       "saveSpeech": "Downloads the audio as the file playground-speech.wav.",
@@ -3226,7 +3287,8 @@
     },
     "nodesSection": {
       "turnAllCleanupOff": "Turns every clean-up check off, so the health check looks for none of them on any node.",
-      "enableAllCleanup": "Turns on every clean-up check listed here and nothing else. Nothing changes on a node until you apply it from its page."
+      "enableAllCleanup": "Turns on every clean-up check listed here and nothing else. Nothing changes on a node until you apply it from its page.",
+      "cleanupCheck": "On, the health check looks for this clean-up on each node. Nothing changes on a node until you apply it from the node's page."
     },
     "benchmarkComparePage": {
       "benchmark": "Opens this benchmark's page. Under each value is how far it is from the base in percent, green when better and red when worse.",
@@ -3242,11 +3304,25 @@
       "testPrompt": "Tokens the model read before replying: the context already loaded plus the prompt.",
       "testUsers": "Requests sent at the same time in this test.",
       "runAgain": "Starts a new benchmark of the same run with the same settings and opens its page. This one is kept.",
-      "delete": "Removes this benchmark and its measurements for good, after a confirmation. The run is not touched. Not possible while it is measuring."
+      "delete": "Removes this benchmark and its measurements for good, after a confirmation. The run is not touched. Not possible while it is measuring.",
+      "headlineFigure": "One of the benchmark's headline figures, worked out from its stored results each time the page is read."
     },
     "benchmarksPage": {
       "newBenchmark": "Asks which serving run to measure, then for the settings. Nothing starts before you confirm them.",
-      "compareSelected": "Opens the ticked benchmarks side by side, set against the one ticked first. Needs at least two of the same kind."
+      "compareSelected": "Opens the ticked benchmarks side by side, set against the one ticked first. Needs at least two of the same kind.",
+      "pickForCompare": "Adds this benchmark to the selection to compare. Two or more of the same kind can then be opened side by side.",
+      "searchBenchmarks": "Narrows the list to benchmarks whose recipe name or id, engine or model holds every word typed.",
+      "scopeAll": "Every benchmark ever taken, including repeats, failed ones and those still measuring.",
+      "scopeLatest": "Only the newest measured benchmark of each recipe on each engine; failed and unfinished ones are left out.",
+      "kindAll": "Benchmarks of every kind of run, whatever was measured.",
+      "kindChat": "Benchmarks of runs that serve text generation, measured in tokens per second.",
+      "kindImage": "Benchmarks of runs that generate images, measured in seconds for each one.",
+      "kindVideo": "Benchmarks of runs that generate clips, measured in seconds for each clip.",
+      "kindEmbedding": "Benchmarks of runs that turn texts into vectors, measured in texts per second.",
+      "kindSpeech": "Benchmarks of runs that read text aloud, measured in seconds of work for each second spoken.",
+      "kindTranscription": "Benchmarks of runs that turn audio into text, measured in seconds of work for each second of audio.",
+      "kindMusic": "Benchmarks of runs that compose audio tracks, measured in seconds of work for each second produced.",
+      "kindDecision": "Benchmarks of decision models, scored by the share of questions answered right."
     },
     "fleetPage": {
       "addNode": "Registers a machine by its address, then offers to install the agent on it over SSH.",
@@ -3260,13 +3336,25 @@
       "modSourceCol": "Bundled mods come with Spark Pulse and are read-only. Custom mods are your own and can be edited or deleted.",
       "modFiles": "Files a bundled mod carries beside run.sh, with a mark when some are patches. For a custom mod, only whether it has a run.sh.",
       "modDescription": "Taken from the comment at the top of the mod's run.sh. A dash when the script has none.",
-      "modName": "Name of the mod's folder. Opening a row shows its script: bundled mods to read, custom mods to edit."
+      "modName": "Name of the mod's folder. Opening a row shows its script: bundled mods to read, custom mods to edit.",
+      "copyScript": "Copies the whole run.sh of this mod to the clipboard, and says so or says that it failed.",
+      "searchMods": "Narrows the table to mods whose name or description holds every word typed. The source filter still applies.",
+      "openMod": "Opens the mod: a bundled one shows its files and run.sh to read, a custom one opens in the editor.",
+      "sourceAll": "Every mod, whether shipped with Spark Pulse or written on this control plane.",
+      "sourceBundled": "Mods shipped with Spark Pulse; their scripts open to read, not to edit.",
+      "sourceCustom": "Your own mods, kept in ~/.config/spark-pulse/custom-mods, which can be edited here."
     },
     "nodeDetailPage": {
       "installHelper": "Opens the form that puts the privileged helper on this node over one SSH login. Nothing is sent until you confirm there.",
       "toggleDoctorHistory": "Shows or hides what the doctor found and did on this node, as the control plane kept it.",
       "checkReach": "Asks the node to try the Hugging Face Hub and each image registry now, without credentials.",
-      "runChecks": "Reads the doctor's checks on this node and lists what is wrong. Nothing is changed until you choose a repair."
+      "runChecks": "Reads the doctor's checks on this node and lists what is wrong. Nothing is changed until you choose a repair.",
+      "schedulableSwitch": "Applies at once. Off, no new run is placed on this node, and the last schedulable node cannot be switched off.",
+      "tabOverview": "Findings, charts of recent GPU, memory and CPU use, the processes holding the GPU, and whether runs may be placed here.",
+      "tabHealth": "The doctor's checks and their history, reach to the Hub and registries, the helper, and memory pressure.",
+      "tabStorage": "Every disk the node reports, and the size of its engine cache directories.",
+      "tabHardware": "The GPU with its clock and memory limits, and the fabric ports with their traffic.",
+      "tabEvents": "What this node's host reported, newest first, with a search and older pages."
     },
     "overviewPage": {
       "browseRecipes": "Goes to Recipes, where a recipe is deployed to start a run.",
@@ -3298,20 +3386,42 @@
       "colCustomRecipe": "The name written in the file's YAML. Click a row to edit the file.",
       "updateAll": "Updates every recipe that is behind its collection's newest version. Recipes edited here are skipped and counted in the result.",
       "openDeploy": "Opens the recipe's page to choose nodes, engine and options. Nothing starts until you deploy from there.",
-      "quickDeploy": "Starts a run with the recipe's own values on the node Automatic picks, without opening its page. Asks first if one is already running."
+      "quickDeploy": "Starts a run with the recipe's own values on the node Automatic picks, without opening its page. Asks first if one is already running.",
+      "searchRecipes": "Narrows the catalogue to recipes whose name, model, description or engines hold every word typed. The tab counts follow it.",
+      "toggleNotHere": "Unfolds or folds the recipes set aside because they need more nodes or have no engine image for these machines. Each says why.",
+      "openCustomRecipe": "Opens the recipe's YAML in the editor, where it can be changed, replaced by an upload, or deleted.",
+      "recipesAll": "Every recipe, installed here or only offered by a collection.",
+      "recipesInstalled": "Recipes this control plane holds: bundled, custom or taken from a collection, up to date or not.",
+      "recipesAvailable": "Recipes a collection offers that are not installed here yet.",
+      "recipesUpdates": "Installed recipes whose collection now publishes a newer version."
     },
     "runDetailPage": {
       "allEvents": "Switches to the Events tab. The list here holds only the latest 12.",
       "teardown": "Asks first. Stop removes the run's containers and keeps its record; Remove deletes a finished run's record.",
       "tryIt": "Opens the Playground with this run chosen, to send it a request by hand.",
-      "benchmark": "Opens the benchmark form for this run. The run keeps serving while it is measured, under the load of the test."
+      "benchmark": "Opens the benchmark form for this run. The run keeps serving while it is measured, under the load of the test.",
+      "runTiming": "While the run is live, how long since it started, by this browser's clock. Afterwards, when it stopped and how long it ran.",
+      "lastBenchmark": "Headline speed of the newest benchmark made of this run. Reads measuring while one is under way; a later run of the recipe starts empty.",
+      "firstWord": "Time to the first token in this run's newest benchmark. Missing when that benchmark did not measure it.",
+      "tabOverview": "How long it has served, the latest benchmark, engine metrics, what the run is made of and its latest events.",
+      "tabLogs": "The engine's output as it streams, in a box that scrolls on its own.",
+      "tabEvents": "The run's stored timeline with live events merged in; the number is how many it holds."
     },
     "runsPage": {
-      "deploy": "Opens the command palette to find a recipe. Picking one opens it on Recipes; nothing is deployed yet."
+      "deploy": "Opens the command palette to find a recipe. Picking one opens it on Recipes; nothing is deployed yet.",
+      "searchRuns": "Narrows both lists to runs whose name, model, engine, variant, recipe or id holds every word typed. The counts stay the totals.",
+      "tabLive": "Runs that have neither stopped nor failed, plus deploys still waiting for their model to download.",
+      "tabFinished": "Runs that were stopped or ended in an error; each record stays until it is removed."
     },
     "settingsPage": {
       "discardChanges": "Puts every field back to the saved values and clears a typed Hugging Face token. Nothing is written.",
-      "saveSettings": "Writes only the values changed here to the settings file. A setting changed elsewhere in the meantime stops the save and is named."
+      "saveSettings": "Writes only the values changed here to the settings file. A setting changed elsewhere in the meantime stops the save and is named.",
+      "searchSettings": "Looks through the names, help texts and keywords of every section and lists the matches together. Choosing a section clears it.",
+      "sectionGeneral": "Theme and language, the Hugging Face token, optional features, the assistant, upgrades and how long history is kept.",
+      "sectionRuns": "Defaults for the next run: ports and start timeout, memory checks before a start, mod policy and container limits.",
+      "sectionNodes": "How the machines are kept: agent updates, the health check interval, the memory guard and clean-up checks.",
+      "sectionAccess": "Who can reach this console: sign-in, the external address, allowed origins and the MCP endpoint.",
+      "sectionAbout": "Read-only facts of this installation: version, database, configuration file, port and what the environment fixes."
     },
     "awaitingNodes": {
       "denyNode": "Asks to confirm, then refuses the node and removes it from the list. It needs a new join command to come back.",
@@ -3319,7 +3429,8 @@
     },
     "fabricCard": {
       "openFabricPlan": "Opens each node's planned port addresses for review. Nothing is changed until you confirm there.",
-      "applyFabricPlan": "Writes the planned addresses and MTU through each node's agent, then reads the ports back and pings the peers."
+      "applyFabricPlan": "Writes the planned addresses and MTU through each node's agent, then reads the ports back and pings the peers.",
+      "readdressConfigured": "Ticked, nodes whose ports already hold valid addresses get the planned ones too, so every node ends on one scheme. Unticked, they are left alone."
     },
     "preflightPanel": {
       "useSplitShape": "Sets tensor and pipeline parallel in the form to the split the pre-flight offers for the same nodes.",
@@ -3328,21 +3439,105 @@
     "recipeCard": {
       "openDeploy": "Opens the recipe's page to choose nodes, engine and options. Nothing starts until you deploy from there.",
       "quickDeploy": "Starts a run with the recipe's own values on the node Automatic picks, without opening its page. Asks first if one is already running.",
-      "installOrUpdate": "Installs the recipe from its collection, or brings it to the newest version. Updating one edited here asks before replacing it."
+      "installOrUpdate": "Installs the recipe from its collection, or brings it to the newest version. Updating one edited here asks before replacing it.",
+      "resetCustomizationCard": "Asks to confirm, then removes every customization of this recipe. Its original file was never changed, so that is what remains."
     },
     "recipesTable": {
       "openDeploy": "Opens the recipe's page to choose nodes, engine and options. Nothing starts until you deploy from there.",
       "quickDeploy": "Starts a run with the recipe's own values on the node Automatic picks, without opening its page. Asks first if one is already running.",
-      "install": "Copies the recipe from its collection, at the newest version, onto this control node. It can then be opened and deployed."
+      "install": "Copies the recipe from its collection, at the newest version, onto this control node. It can then be opened and deployed.",
+      "openRecipePage": "Opens the recipe's page, with its values and the deploy form. Not available for a cluster-only recipe while there is no cluster to run it."
     },
     "tidyMemory": {
       "tidyMemory": "Drops the node's cached files and compacts its free memory. Asks first when a run is on the node."
     },
     "mcpPanel": {
-      "disconnectClient": "Revokes the tokens this client holds for that user, at once and without a confirmation. To come back it must sign in and be approved again."
+      "disconnectClient": "Revokes the tokens this client holds for that user, at once and without a confirmation. To come back it must sign in and be approved again.",
+      "filterTools": "Narrows the list to tools whose name or description holds every word typed."
     },
     "errorBoundary": {
       "tryAgain": "Draws this part of the page again without reloading it. The error comes back if its cause is still there."
+    },
+    "nav": {
+      "overview": "The cluster at a glance: each node's load and memory, what is running, and what needs attention.",
+      "runs": "Every model being served or stopped: its state, where it runs, its logs and events.",
+      "benchmarks": "Measures a running model: tokens a second for chat, the time a picture or a clip takes. Results are kept and can be compared.",
+      "playground": "Try a running model by hand: chat, pictures, speech, embeddings. It also checks that a model answers at all.",
+      "nodes": "The machines of the cluster: add one, check its health, watch its load, set up the fabric between them.",
+      "recipes": "How a model is served: the engine, its settings and how many nodes. Deploy one from here, or write your own.",
+      "models": "Model weights on the nodes' disks: download, copy between nodes, verify, delete, and clear caches.",
+      "engines": "The server images that run models, such as vLLM, SGLang and llama.cpp: which are present, their versions and where they come from.",
+      "mods": "Scripts run inside a run's container before the engine starts: patches and add-ons a recipe can ask for.",
+      "settings": "How this control plane behaves: defaults for runs and nodes, access, updates, and the MCP server for agents."
+    },
+    "commandPalette": {
+      "paletteQuery": "Keeps the recipes, runs, nodes and pages containing every word typed, in a name, engine, model, state or address. Enter opens the highlighted one."
+    },
+    "editRegistryDialog": {
+      "registryUrlEdit": "The OCI repository the collections are read from. It is sent only if it differs from the current one, and it cannot be empty.",
+      "registryUsernameEdit": "The account sent with the password when the registry is read. Changing only this keeps the password already on file.",
+      "registrySecretEdit": "The stored secret is never shown here. A new one is required when the sign-in type changes; otherwise an empty box changes nothing."
+    },
+    "eventStreamViewer": {
+      "clearShownEvents": "Empties this list on screen only. The run's stored events are not deleted and come back when the page is opened again."
+    },
+    "layout": {
+      "signOut": "Ends your session on the control plane and returns to the sign-in page.",
+      "toggleAssistant": "Opens the assistant panel beside the page, or puts it away. Ctrl+I or ⌘I does the same.",
+      "openPalette": "Opens a search over recipes, runs, nodes and pages to jump straight to one. Ctrl+K or ⌘K opens it from anywhere.",
+      "foldSidebar": "Shrinks the menu to icons, or brings the names back. The choice is remembered in this browser.",
+      "openPaletteNarrow": "Opens a search over recipes, runs, nodes and pages to jump straight to one.",
+      "toggleMobileMenu": "Shows or hides the list of pages on a narrow screen. It closes by itself when a page is chosen, or with Escape."
+    },
+    "recipeForm": {
+      "modelOverride": "Replaces the model the recipe serves. It is kept as a customization only if it differs from the recipe's own.",
+      "containerOverride": "Replaces the container name the recipe starts from. It is kept as a customization only if it differs from the recipe's own.",
+      "commandTemplate": "The line that starts the engine. Placeholders such as {port}, {host} and {max_model_len} are filled in from the run's values.",
+      "defaultValue": "Changes this default of the recipe; a number stays a number. Only the values that differ from the original are saved, and they are merged over it.",
+      "newEnvName": "Name of a variable to add to the recipe's environment. It joins the list only when Add is pressed; an empty name adds nothing.",
+      "newEnvValue": "What the variable named beside it is set to; it may be left empty. Nothing is kept until Add is pressed.",
+      "addEnv": "Puts the variable in the list below and empties both boxes. On Save the whole list replaces the recipe's environment.",
+      "removeEnv": "Takes this variable out of the list. It leaves the recipe's environment once the form is saved.",
+      "newBuildArg": "One build argument to add, written as on a command line. It joins the list only when Add is pressed.",
+      "addBuildArg": "Appends the argument to the list below. On Save the list replaces the recipe's build arguments.",
+      "removeBuildArg": "Drops this build argument from the list. The recipe loses it once the form is saved.",
+      "newModName": "Name of a mod to put on the recipe. Enter or Add moves it to the list; a name already there is ignored.",
+      "addMod": "Adds the named mod to the list below. The name is not checked against the mods that exist; on Save the list replaces the recipe's mods.",
+      "removeMod": "Takes this mod off the list. The recipe stops asking for it once the form is saved.",
+      "viewForm": "Back to the fields. Changes typed in the YAML text are not carried into them, and Save then reads the fields.",
+      "viewYaml": "Shows the form's values as one YAML text to edit by hand. While this view is open, Save reads the text instead of the fields."
+    },
+    "composer": {
+      "messageBox": "Enter sends the message; Shift+Enter starts a new line. The box grows with the text."
+    },
+    "toEnd": {
+      "backToLatest": "Scrolls to the newest words and follows the answer again as it is written."
+    },
+    "libraryKindPage": {
+      "primaryAction": "On Catalogue, opens the form to get or create one of these. On Sources, starts a new source. Nothing is saved before you confirm there.",
+      "sectionCatalogue": "The list itself: one row per item, with where it stands and what can be done with it.",
+      "sectionCaches": "Engine cache directories on each node, with their sizes and a way to empty them.",
+      "sectionSources": "Where these items come from: indexes, hubs, registries and local directories; the number counts them."
+    },
+    "modelSources": {
+      "narrowAfterStart": "Held with this section's edits until its Save. Files go only after a run became ready, and never while another run reads the model."
+    },
+    "nodeCard": {
+      "cardGpu": "How busy the node's first GPU is right now. A dash means the node gave no reading.",
+      "cardTemp": "Temperature of the node's first GPU, in degrees Celsius, live from the node.",
+      "cardPower": "Watts the node's first GPU draws right now, rounded. Not the whole machine's consumption.",
+      "cardCpu": "How busy all the cores together were between the last two readings, with the busiest single core below."
+    },
+    "generalSection": {
+      "themeChoice": "Applied at once and kept in this browser only. System follows the light or dark setting of the operating system.",
+      "revealToken": "Shows what you have typed in clear, or hides it again. The token already saved is never shown whole."
+    },
+    "modelRow": {
+      "rowSwitch": "Changes the form only. Save in the bar below writes it; until then Discard puts the saved value back.",
+      "rowChoice": "Picks one value for this setting, in the form only. Save in the bar below writes it to the settings file."
+    },
+    "form": {
+      "resetRow": "Puts the default back in the form only. It is written with Save, like any other change."
     }
   }
 }

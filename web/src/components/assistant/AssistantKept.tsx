@@ -8,7 +8,7 @@ import { cn } from "@/lib/utils";
 import { useQuery } from "@/hooks/useQuery";
 import { deleteConversation, deleteMemory, fetchConversations, fetchMemory } from "@/lib/assistant";
 import ReadError from "@/components/ReadError";
-import { Button, ConfirmModal, ErrorLine, IconButton, Spinner, Tabs } from "@/ui";
+import { Button, ConfirmModal, ErrorLine, IconButton, Spinner, Tabs, Tip, tabTips } from "@/ui";
 
 type Shelf = "conversations" | "memory";
 
@@ -50,10 +50,10 @@ export default function AssistantKept({ current, onOpen, onGone }: { current: st
           setShelf(id as Shelf);
           setFailed("");
         }}
-        tabs={[
+        tabs={tabTips([
           { id: "conversations", label: t("assistant.conversations") },
           { id: "memory", label: t("assistant.memory") },
-        ]}
+        ], { conversations: t("tips.assistantKept.shelfConversations"), memory: t("tips.assistantKept.shelfMemory") })}
       />
       {query.loading && !query.data && <Spinner size="sm" label={t("common.loading")} />}
       <ReadError what={t(shelf === "memory" ? "readErrors.assistantMemory" : "readErrors.assistantConversations")} error={query.error} onRetry={query.refetch} />
@@ -68,7 +68,7 @@ export default function AssistantKept({ current, onOpen, onGone }: { current: st
             {rows.map((row) => (
               <li key={row.id} className="flex items-center gap-1 pr-1.5">
                 {shelf === "conversations" ? (
-                  <button
+                  <Tip text={t("tips.assistantKept.openConversation")}><button
                     type="button"
                     aria-current={row.id === current || undefined}
                     onClick={() => onOpen(row.id)}
@@ -76,7 +76,7 @@ export default function AssistantKept({ current, onOpen, onGone }: { current: st
                   >
                     <span className={cn("block truncate text-[13.5px]", row.id === current && "font-semibold")}>{row.text}</span>
                     <span className="block text-[12px] text-muted">{when(row.at)}</span>
-                  </button>
+                  </button></Tip>
                 ) : (
                   <p className="min-w-0 flex-1 break-words px-3 py-2 text-[13.5px]">{row.text}</p>
                 )}

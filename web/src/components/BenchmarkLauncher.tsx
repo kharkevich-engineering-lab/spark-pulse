@@ -20,7 +20,7 @@ import { useState } from "react";
 import { useCopy } from "@/hooks/useCopy";
 import { useI18n } from "@/lib/i18n";
 import { runBenchmark } from "@/lib/api";
-import { Button, ErrorLine, Field, Input, Modal, Select } from "@/ui";
+import { Button, ErrorLine, Field, Input, Modal, Select, Tip } from "@/ui";
 import { Flame } from "lucide-react";
 import { benchmarkKind } from "@/lib/utils";
 import {
@@ -219,14 +219,14 @@ export default function BenchmarkLauncher({ run, onClose, onStarted, enabled = t
             className="space-y-2 rounded-sm border border-warning/30 bg-warning/10 p-3 text-[14px] text-warning"
           >
             <p>{t("benchmarking.toolMissing")}</p>
-            <button
+            <Tip text={t("tips.benchmarkLauncher.copyInstallCommand")}><button
               type="button"
               onClick={() => void copy(missing.install)}
               aria-label={t("benchmarking.copyInstall", { command: missing.install })}
               className="block w-full rounded-sm border border-line bg-bg px-3 py-2 text-left font-mono text-[13px] text-text hover:border-blue2"
             >
               {copyState === "copied" ? t("benchmarking.installCopied") : missing.install}
-            </button>
+            </button></Tip>
             <p className="text-[13px] text-muted">{copyState === "failed" ? t("common.copyFailed") : t("benchmarking.toolMissingHint")}</p>
           </div>
         )}
@@ -520,12 +520,12 @@ export default function BenchmarkLauncher({ run, onClose, onStarted, enabled = t
               )}
             </Field>
             <label className="flex cursor-pointer items-center gap-1.5 text-[14px]">
-              <input
+              <Tip text={t("tips.benchmarkLauncher.musicInstrumental")}><input
                 type="checkbox"
                 className="accent-[var(--blue)]"
                 checked={instrumental}
                 onChange={(e) => setInstrumental(e.target.checked)}
-              />
+              /></Tip>
               <span className="text-muted">{t("benchmarking.instrumental")}</span>
             </label>
           </div>
@@ -540,8 +540,7 @@ export default function BenchmarkLauncher({ run, onClose, onStarted, enabled = t
                 const seconds = params ? estimateSeconds(params, previous) : null;
                 const on = preset === id && advanced === null;
                 return (
-                  <button
-                    key={id}
+                  <Tip key={id} text={t("tips.benchmarkLauncher.chatPreset")}><button
                     type="button"
                     role="radio"
                     aria-checked={on}
@@ -560,7 +559,7 @@ export default function BenchmarkLauncher({ run, onClose, onStarted, enabled = t
                         {!params ? t("benchmarking.contextUnknown") : t("benchmarking.takes", { time: estimateText(seconds ?? 0) })}
                       </span>
                     )}
-                  </button>
+                  </button></Tip>
                 );
               })}
             </div>

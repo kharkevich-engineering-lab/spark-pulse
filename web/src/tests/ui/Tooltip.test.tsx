@@ -2,7 +2,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen } from "@testing-library/react";
-import { Button, Field, Input, Table, THead, Th, TIP_DELAY_MS } from "@/ui";
+import { Button, Field, Input, Table, THead, Th, Tip, TIP_DELAY_MS } from "@/ui";
 
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
@@ -116,5 +116,49 @@ describe("a column's and a field's tip", () => {
     fireEvent.mouseEnter(screen.getByText("Seed"));
     act(() => void vi.advanceTimersByTime(TIP_DELAY_MS + 10));
     expect(tip()).toBeVisible();
+  });
+});
+
+describe("a tip around a hand-written element", () => {
+  it("explains it without a box of its own, keeps its handlers and what already describes it", () => {
+    const seen = vi.fn();
+    render(
+      <>
+        <p id="other">also said</p>
+        <Tip text="Shows the picture again.">
+          <button aria-describedby="other" onFocus={seen}>
+            thumb
+          </button>
+        </Tip>
+      </>,
+    );
+    const button = screen.getByRole("button", { name: "thumb" });
+    // No wrapper: the button is still a child of what held it.
+    expect(button.parentElement).toBe(document.body.firstElementChild);
+    expect(button).toHaveAccessibleDescription("also said");
+    fireEvent.focus(button);
+    expect(seen).toHaveBeenCalled();
+    expect(tip()).toHaveTextContent("Shows the picture again.");
+    expect(button).toHaveAccessibleDescription("also said Shows the picture again.");
+  });
+
+  it("draws nothing where the words say it all, and can open beside a menu entry instead of under it", () => {
+    render(
+      <>
+        <Tip text={null}>
+          <button>Close</button>
+        </Tip>
+        <Tip text="What the page is for." side="right">
+          <a href="/x">Runs</a>
+        </Tip>
+      </>,
+    );
+    fireEvent.focus(screen.getByRole("button", { name: "Close" }));
+    expect(tip()).toBeNull();
+    const link = screen.getByRole("link", { name: "Runs" });
+    link.getBoundingClientRect = () => ({ left: 10, right: 110, top: 70, bottom: 100 }) as DOMRect;
+    fireEvent.focus(link);
+    expect(tip()!.style.left).toBe("116px");
+    expect(tip()!.style.top).toBe("70px");
   });
 });

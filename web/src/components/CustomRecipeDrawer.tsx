@@ -3,7 +3,7 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 import { useI18n } from "@/lib/i18n";
 import { Save, Upload, Trash2, X } from "lucide-react";
-import { Button, ConfirmModal, IconButton } from "@/ui";
+import { Button, ConfirmModal, IconButton, Tip } from "@/ui";
 import type { CustomRecipeInfo } from "@/lib/types";
 import { getCustomRecipeContent } from "@/lib/api";
 import LazyCodeEditor from "./LazyCodeEditor";
@@ -109,7 +109,7 @@ export default function CustomRecipeDrawer({
           <Button tip={t("tips.customRecipeDrawer.deleteRecipe")} size="sm" variant="danger" icon={Trash2} onClick={() => setShowDelete(true)}>
             {t("common.delete")}
           </Button>
-          <input type="file" accept=".yaml,.yml" ref={fileInputRef} onChange={handleFileUpload} className="hidden" />
+          <Tip text={null}><input type="file" accept=".yaml,.yml" ref={fileInputRef} onChange={handleFileUpload} className="hidden" /></Tip>
           <Button tip={t("tips.customRecipeDrawer.uploadYaml")}
             size="sm"
             icon={Upload}

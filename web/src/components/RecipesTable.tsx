@@ -12,7 +12,7 @@
 
 import { Download, RefreshCw, RotateCcw, Rocket, Zap } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
-import { Button, IconButton, Table, THead, Th, Tr, Td, EmptyRow, useSort } from "@/ui";
+import { Button, IconButton, Table, THead, Th, Tr, Td, EmptyRow, useSort, Tip } from "@/ui";
 import { LibraryStateChip, type LibraryState } from "@/components/library/LibraryState";
 import ServesChip from "./ServesChip";
 import type { RecipeSummary } from "@/lib/types";
@@ -140,7 +140,7 @@ export default function RecipesTable({ recipes, stateOf, onSelect, onReset, onDe
                   {offered ? (
                     <span className="truncate font-semibold">{r.name}</span>
                   ) : (
-                    <button
+                    <Tip text={t("tips.recipesTable.openRecipePage")}><button
                       type="button"
                       disabled={blocked}
                       onClick={(e) => {
@@ -150,7 +150,7 @@ export default function RecipesTable({ recipes, stateOf, onSelect, onReset, onDe
                       className="truncate text-left font-semibold hover:text-blue2 disabled:hover:text-text"
                     >
                       {r.name}
-                    </button>
+                    </button></Tip>
                   )}
                   {r.is_customized && <span className="shrink-0 text-[11.5px] text-amber">{t("recipeCard.custom")}</span>}
                 </div>

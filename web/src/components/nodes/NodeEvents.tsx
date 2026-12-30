@@ -218,7 +218,7 @@ function EventList({ nodeId }: { nodeId: string }) {
       )}
       {(events.length > 0 || typed || q) && (
         <Toolbar className="mb-0">
-          <SearchInput
+          <SearchInput tip={t("tips.nodeEvents.searchEvents")}
             value={typed}
             onChange={setTyped}
             label={t("nodeEvents.search")}

@@ -1,3 +1,4 @@
+import { Tip } from "@/ui";
 import { lazy, Suspense } from "react";
 
 const TextareaCodeEditor = lazy(() => import("@uiw/react-textarea-code-editor"));
@@ -33,7 +34,7 @@ export default function LazyCodeEditor({
   return (
     <Suspense
       fallback={
-        <textarea
+        <Tip text={null}><textarea
           value={value}
           onChange={onChange}
           placeholder={placeholder}
@@ -41,7 +42,7 @@ export default function LazyCodeEditor({
           className={fallbackClassName}
           spellCheck={spellCheck}
           style={padding !== undefined ? { padding } : undefined}
-        />
+        /></Tip>
       }
     >
       <TextareaCodeEditor

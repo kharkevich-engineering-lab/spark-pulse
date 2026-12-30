@@ -3,7 +3,7 @@
 import { useState, useCallback, useRef } from "react";
 import { useI18n } from "@/lib/i18n";
 import { Save, Upload, FileCode } from "lucide-react";
-import { AlertModal, Button, ErrorLine, Field, Input, Modal, Textarea } from "@/ui";
+import { AlertModal, Button, ErrorLine, Field, Input, Modal, Textarea, Tip } from "@/ui";
 
 type EntryMode = "upload" | "manual";
 
@@ -312,7 +312,7 @@ export default function NewRecipeModal({
             <div>
               {/* Mode toggle */}
               <div className="flex items-center gap-2 mb-6 p-1 rounded-sm bg-bg border border-border w-fit">
-                <button
+                <Tip text={t("tips.newRecipeModal.modeUpload")}><button
                   onClick={() => { setMode("upload"); setStep("upload"); setFilename(""); }}
                   className={`px-3 py-1.5 text-sm font-medium rounded transition-colors flex items-center gap-1.5 ${
                     mode === "upload" ? "bg-primary/10 text-blue2" : "text-text-muted hover:text-text"
@@ -320,8 +320,8 @@ export default function NewRecipeModal({
                 >
                   <Upload size={14} />
                   {t("newRecipe.upload")}
-                </button>
-                <button
+                </button></Tip>
+                <Tip text={t("tips.newRecipeModal.modeManual")}><button
                   onClick={() => { setMode("manual"); setStep("upload"); }}
                   className={`px-3 py-1.5 text-sm font-medium rounded transition-colors flex items-center gap-1.5 ${
                     mode === "manual" ? "bg-primary/10 text-blue2" : "text-text-muted hover:text-text"
@@ -329,7 +329,7 @@ export default function NewRecipeModal({
                 >
                   <FileCode size={14} />
                   {t("newRecipe.manual")}
-                </button>
+                </button></Tip>
               </div>
 
               {mode === "upload" && (
@@ -348,7 +348,7 @@ export default function NewRecipeModal({
                     <Upload size={32} className="mx-auto text-text-muted mb-4" />
                     <p className="text-sm font-medium text-text mb-1">
                       {t("newRecipe.dropYaml")}{" "}
-                      <button
+                      <Tip text={t("tips.newRecipeModal.browseYaml")}><button
                         type="button"
                         className="text-blue2 underline cursor-pointer"
                         onClick={(e) => {
@@ -357,18 +357,18 @@ export default function NewRecipeModal({
                         }}
                       >
                         {t("newRecipe.browse")}
-                      </button>
+                      </button></Tip>
                     </p>
                     <p className="text-[13px] text-muted mt-1">{t("newRecipe.yamlSuffixes")}</p>
                   </div>
                   {/* Hidden file input — only triggers when user clicks "browse" text above */}
-                  <input
+                  <Tip text={null}><input
                     ref={fileInputRef}
                     type="file"
                     accept=".yaml,.yml"
                     onChange={handleFileSelect}
                     className="hidden"
-                  />
+                  /></Tip>
 
                   {/* Or separator */}
                   <div className="flex items-center gap-3 my-6">
@@ -379,12 +379,12 @@ export default function NewRecipeModal({
 
                   {/* Switch to manual */}
                   <div className="text-center">
-                    <button
+                    <Tip text={t("tips.newRecipeModal.startFromTemplate")}><button
                       onClick={handleSwitchToManual}
                       className="text-sm text-blue2 hover:text-blue2 underline"
                     >
                       {t("newRecipe.enterManually")}
-                    </button>
+                    </button></Tip>
                   </div>
 
                   <ValidationErrors
@@ -409,8 +409,7 @@ export default function NewRecipeModal({
                             by a click on a format button. */}
                         <div className="flex items-center rounded-sm border border-line overflow-hidden text-[13px]">
                           {(["2", "1"] as const).map((v) => (
-                            <button
-                              key={v}
+                            <Tip key={v} text={t("tips.newRecipeModal.starterFormat")}><button
                               type="button"
                               aria-pressed={format === v}
                               onClick={() => {
@@ -423,7 +422,7 @@ export default function NewRecipeModal({
                               }`}
                             >
                               v{v}
-                            </button>
+                            </button></Tip>
                           ))}
                         </div>
                         <Button tip={t("tips.newRecipeModal.validateRecipe")} size="sm" onClick={handleSaveManual} disabled={!content.trim()}>

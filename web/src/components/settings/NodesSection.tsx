@@ -64,7 +64,7 @@ function NodeCleanup({ first }: { first: boolean }) {
           >
             {(wiring) => (
               <div className="min-[760px]:flex min-[760px]:justify-end">
-                <Toggle
+                <Toggle tip={t("tips.nodesSection.cleanupCheck")}
                   id={wiring.id}
                   on={on.includes(id)}
                   label={name}

@@ -394,7 +394,7 @@ export default function RecipeSources({ registries: registriesQuery, recipes, ad
                   {t("settingsPage.autoUpdateToggleHint")}
                 </p>
               </div>
-              <Toggle on={auto.enabled} onChange={toggleAuto} label={t("oci.enableAutoUpdate")} />
+              <Toggle tip={t("tips.recipeSources.autoUpdateSwitch")} on={auto.enabled} onChange={toggleAuto} label={t("oci.enableAutoUpdate")} />
             </div>
             {autoResult && <p className="text-[13px] text-good">{autoResult}</p>}
             <ErrorLine>{autoError}</ErrorLine>

@@ -11,7 +11,7 @@
     "test": "vitest",
     "test:run": "vitest run",
     "test:coverage": "vitest run --coverage",
-    "tips:baseline": "node scripts/tips-baseline.mjs",
+    "tips:baseline": "UPDATE_TIPS_BASELINE=1 vitest run src/tests/lib/tooltips.test.ts",
     "test:e2e": "playwright test --config=tests/e2e/playwright.config.ts",
     "test:e2e:ui": "playwright test --ui --config=tests/e2e/playwright.config.ts",
     "test:e2e:headed": "playwright test --headed --config=tests/e2e/playwright.config.ts"

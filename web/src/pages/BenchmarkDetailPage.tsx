@@ -68,7 +68,7 @@ const figureOrDash = (value: number | null, unit?: string) => (value === null ? 
 function FigureCell({ figure, kind }: { figure: BenchmarkFigure; kind: string }) {
   const { t } = useI18n();
   return (
-    <Stat label={figureLabel(figure.key, kind, t)} width="roomy" data-testid={`figure-${figure.key}`}>
+    <Stat tip={t("tips.benchmarkDetailPage.headlineFigure")} label={figureLabel(figure.key, kind, t)} width="roomy" data-testid={`figure-${figure.key}`}>
       <p className={READING}>{formatFigure(figure)}</p>
       <p className="mt-1 text-[12.5px] text-muted">
         {figureHelp(figure.key, kind, t)}

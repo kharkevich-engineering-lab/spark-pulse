@@ -33,6 +33,7 @@ import {
   Tr,
   Td,
   type NodeCondition,
+  Tip,
 } from "@/ui";
 import type { ClusterNode, DoctorFinding, DoctorReport } from "@/lib/types";
 
@@ -340,7 +341,7 @@ function TuningSection({
 }
 
 function Findings({ report }: { report: DoctorReport }) {
-  const { plural } = useI18n();
+  const { plural, t } = useI18n();
   const [showRest, setShowRest] = useState(false);
   const listed = report.findings.filter((f) => !f.tuning);
   const isProblem = (f: DoctorFinding) => f.status === "warn" || f.status === "broken";
@@ -357,7 +358,7 @@ function Findings({ report }: { report: DoctorReport }) {
         </ul>
       )}
       {rest.length > 0 && (
-        <button
+        <Tip text={t("tips.nodeDoctor.toggleOtherChecks")}><button
           type="button"
           onClick={() => setShowRest((v) => !v)}
           aria-expanded={showRest}
@@ -368,7 +369,7 @@ function Findings({ report }: { report: DoctorReport }) {
         >
           {showRest ? <ChevronDown size={14} aria-hidden="true" /> : <ChevronRight size={14} aria-hidden="true" />}
           {plural("nodes.doctor.moreChecks", rest.length)}
-        </button>
+        </button></Tip>
       )}
       {showRest &&
         groupFindings(rest).map((g) => (

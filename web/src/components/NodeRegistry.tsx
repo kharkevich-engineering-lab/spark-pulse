@@ -46,29 +46,7 @@ import {
 import { useQuery } from "@/hooks/useQuery";
 import ReadError from "@/components/ReadError";
 import type { NodeHealthFeed } from "@/hooks/useNodeHealth";
-import {
-  Button,
-  ConfirmModal,
-  EmptyState,
-  ErrorLine,
-  Field,
-  Input,
-  Modal,
-  NodeState as NodeStateBadge,
-  Spinner,
-  Textarea,
-  InfoTip,
-  Section,
-  Table,
-  THead,
-  Th,
-  Tr,
-  Td,
-  IconButton,
-  type NodeCondition,
-  Skeleton,
-  useSort,
-} from "@/ui";
+import { Button, ConfirmModal, EmptyState, ErrorLine, Field, Input, Modal, NodeState as NodeStateBadge, Spinner, Textarea, InfoTip, Section, Table, THead, Th, Tr, Td, IconButton, type NodeCondition, Skeleton, useSort, Tip } from "@/ui";
 import { UsageBar } from "@/components/nodes/NodeLive";
 import NodeRole from "@/components/nodes/NodeRole";
 import AwaitingNodes from "@/components/AwaitingNodes";
@@ -272,7 +250,7 @@ function AddNodeDialog({ onClose, onAdded }: AddNodeDialogProps) {
             <ul className="mt-2 space-y-1">
               {peers.map((peer) => (
                 <li key={`${peer.address}-${peer.service}`}>
-                  <button
+                  <Tip text={t("tips.nodeRegistry.pickScannedPeer")}><button
                     type="button"
                     onClick={() => {
                       setAddress(peer.address);
@@ -292,7 +270,7 @@ function AddNodeDialog({ onClose, onAdded }: AddNodeDialogProps) {
                           ? t("fleet.peerSparkPulse", { version: peer.version })
                           : t("fleet.peerSshOnly")}
                     </span>
-                  </button>
+                  </button></Tip>
                 </li>
               ))}
             </ul>
@@ -611,14 +589,14 @@ function InstallAgentDialog({ node, onClose, onInstalled }: InstallAgentDialogPr
                   ] as [NodeAuthMethod, string][]
                 ).map(([method, label]) => (
                   <label key={method} className="flex items-center gap-1.5">
-                    <input
+                    <Tip text={t("tips.nodeRegistry.installAuthMethod")}><input
                       type="radio"
                       name="install-auth"
                       value={method}
                       checked={auth === method}
                       onChange={() => setAuth(method)}
                       disabled={installing}
-                    />
+                    /></Tip>
                     {label}
                   </label>
                 ))}
@@ -658,13 +636,13 @@ function InstallAgentDialog({ node, onClose, onInstalled }: InstallAgentDialogPr
                       <label className="mt-2 inline-flex cursor-pointer items-center gap-1.5 rounded-sm border border-line px-3 py-[7px] text-[13px] font-semibold hover:border-line-strong">
                         <Download size={14} />
                         {t("nodes.install.keyFile")}
-                        <input
+                        <Tip text={t("tips.nodeRegistry.keyFilePicker")}><input
                           type="file"
                           aria-label={t("nodes.install.keyFile")}
                           className="sr-only"
                           onChange={(e) => void readKeyFile(e.target.files?.[0])}
                           disabled={installing}
-                        />
+                        /></Tip>
                       </label>
                     </>
                   )}
@@ -892,22 +870,24 @@ export function NodeActions({ node, compact, updating, onUpdate, onInstall, onEd
       label: agentLabel,
       title: stale ? t("nodes.install.update") : node.agent?.enrolled ? t("nodes.install.reinstall") : t("nodes.install.action"),
       aria: t("nodes.install.actionFor", { name: node.name }),
+      tip: stale ? t("tips.nodeRegistry.nodeActionAgentUpdate") : t("tips.nodeRegistry.nodeActionAgentInstall"),
       onClick: stale ? onUpdate : onInstall,
       loading: stale && updating,
       danger: false,
     },
-    { key: "edit", icon: Pencil, label: t("nodes.edit.action"), title: t("nodes.edit.action"), aria: t("nodes.edit.actionFor", { name: node.name }), onClick: onEdit, loading: false, danger: false },
+    { key: "edit", icon: Pencil, label: t("nodes.edit.action"), title: t("nodes.edit.action"), aria: t("nodes.edit.actionFor", { name: node.name }), tip: t("tips.nodeRegistry.nodeActionEdit"), onClick: onEdit, loading: false, danger: false },
     canForget && {
       key: "forget",
       icon: Trash2,
       label: t("nodes.forgetConfirm"),
       title: t("nodes.forget"),
       aria: t("fleet.forgetFor", { name: node.name }),
+      tip: t("tips.nodeRegistry.nodeActionForget"),
       onClick: onForget,
       loading: false,
       danger: true,
     },
-  ].filter(Boolean) as { key: string; icon: typeof Download; label: string; title: string; aria: string; onClick: () => void; loading: boolean; danger: boolean }[];
+  ].filter(Boolean) as { key: string; icon: typeof Download; label: string; title: string; aria: string; tip: string; onClick: () => void; loading: boolean; danger: boolean }[];
 
   if (compact) {
     return (
@@ -930,7 +910,7 @@ export function NodeActions({ node, compact, updating, onUpdate, onInstall, onEd
   return (
     <>
       {items.map((a) => (
-        <Button key={a.key} size="sm" icon={a.icon} loading={a.loading} variant={a.danger ? "danger" : undefined} onClick={a.onClick} title={a.title}>
+        <Button key={a.key} size="sm" icon={a.icon} loading={a.loading} variant={a.danger ? "danger" : undefined} onClick={a.onClick} tip={a.tip}>
           {a.label}
         </Button>
       ))}

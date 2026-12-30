@@ -13,7 +13,7 @@
 
 import { useEffect, useState } from "react";
 import { useI18n } from "@/lib/i18n";
-import { Button, Modal, Select } from "@/ui";
+import { Button, Modal, Select, Tip } from "@/ui";
 import type { OciRegistry, OciRegistryAuthUpdate, OciRegistryUpdate } from "@/lib/types";
 
 type AuthType = "none" | "token" | "username_password";
@@ -130,13 +130,13 @@ export default function EditRegistryDialog({
           <label className="block text-sm text-text-muted mb-1" htmlFor="edit-registry-url">
             {t("oci.url")}
           </label>
-          <input
+          <Tip text={t("tips.editRegistryDialog.registryUrlEdit")}><input
             id="edit-registry-url"
             type="text"
             value={url}
             onChange={(e) => setUrl(e.target.value)}
             className="w-full px-3 py-2 rounded-md border border-border bg-surface text-sm"
-          />
+          /></Tip>
         </div>
 
         <div>
@@ -159,14 +159,14 @@ export default function EditRegistryDialog({
             <label className="block text-sm text-text-muted mb-1" htmlFor="edit-registry-username">
               {t("oci.username")}
             </label>
-            <input
+            <Tip text={t("tips.editRegistryDialog.registryUsernameEdit")}><input
               id="edit-registry-username"
               type="text"
               value={username}
               onChange={(e) => setUsername(e.target.value)}
               placeholder={t("oci.usernamePlaceholder")}
               className="w-full px-3 py-2 rounded-md border border-border bg-surface text-sm"
-            />
+            /></Tip>
           </div>
         )}
 
@@ -175,14 +175,14 @@ export default function EditRegistryDialog({
             <label className="block text-sm text-text-muted mb-1" htmlFor="edit-registry-secret">
               {authType === "token" ? t("oci.newToken") : t("oci.newPassword")}
             </label>
-            <input
+            <Tip text={t("tips.editRegistryDialog.registrySecretEdit")}><input
               id="edit-registry-secret"
               type="password"
               value={secret}
               onChange={(e) => setSecret(e.target.value)}
               autoComplete="new-password"
               className="w-full px-3 py-2 rounded-md border border-border bg-surface text-sm"
-            />
+            /></Tip>
           </div>
         )}
 

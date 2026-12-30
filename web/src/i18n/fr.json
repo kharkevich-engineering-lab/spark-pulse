@@ -2973,10 +2973,15 @@
       "mediaSteps": "Envoyé au moteur comme num_inference_steps à chaque requête. Vide : rien n'est envoyé et le serveur prend le nombre propre au modèle.",
       "mediaSize": "Largeur x hauteur demandées à chaque requête. Vide : 1024x1024 pour les images, et la taille d'un clip est laissée au serveur.",
       "mediaRequests": "Combien sont produits l'un après l'autre et chronométrés, 20 au plus. Pour les images, un de plus sert d'échauffement et n'est pas compté.",
-      "start": "Lance le benchmark en arrière-plan, avec de vraies requêtes vers cette exécution. Refusé tant qu'un autre benchmark la mesure."
+      "start": "Lance le benchmark en arrière-plan, avec de vraies requêtes vers cette exécution. Refusé tant qu'un autre benchmark la mesure.",
+      "copyInstallCommand": "Met la commande d'installation dans le presse-papiers. Rien n'est installé d'ici, et le plan de contrôle doit être redémarré après l'avoir lancée.",
+      "musicInstrumental": "Coché, les paroles intégrées ne sont pas envoyées : le moteur reçoit une balise [Instrumental] à la place des mots.",
+      "chatPreset": "Choisit un jeu de réglages llama-benchy tout prêt et referme Avancé. Long contexte n'est proposé que si l'exécution indique une limite de contexte assez grande."
     },
     "customModDrawer": {
-      "deleteMod": "Supprime ce mod personnalisé et tous ses fichiers du plan de contrôle, après confirmation. Irréversible."
+      "deleteMod": "Supprime ce mod personnalisé et tous ses fichiers du plan de contrôle, après confirmation. Irréversible.",
+      "pickModFile": "Affiche ce fichier du mod dans l'éditeur. Ce que vous avez modifié dans les autres fichiers reste dans le panneau jusqu'à Enregistrer.",
+      "modFileText": "Le contenu du fichier choisi. Les modifications restent dans ce panneau jusqu'à ce qu'Enregistrer écrive tous les fichiers du mod ensemble ; rouvrir le panneau repart des fichiers enregistrés."
     },
     "customRecipeDrawer": {
       "deleteRecipe": "Supprime le fichier de cette recette de vos recettes personnelles, après confirmation. Irréversible.",
@@ -2990,7 +2995,9 @@
       "modelOverride": "Sert ce modèle à la place de celui de la recette, pour cette exécution seulement. Les suggestions sont les modèles du cache du nœud de contrôle.",
       "engine": "Le moteur sur lequel cette exécution démarre. Seuls les moteurs capables de lancer la recette sont listés ; le premier choix garde celui de la recette.",
       "useMaxFraction": "Met cette fraction dans le champ Mémoire GPU : le maximum qui tient encore à côté des exécutions partageant le nœud.",
-      "deployStart": "Démarre une exécution avec ces options. Les nœuds sont d'abord vérifiés, et un refus vous demande avant de poursuivre."
+      "deployStart": "Démarre une exécution avec ces options. Les nœuds sont d'abord vérifiés, et un refus vous demande avant de poursuivre.",
+      "nodeAutomatic": "Le plan de contrôle choisit : un nœud où l'exécution tient, de préférence un qui a déjà le modèle et l'image, puis celui où il reste le plus de place.",
+      "nodeByHand": "Place l'exécution sur ce nœud. Une recette à un seul nœud en prend exactement un ; les autres ajoutent ou retirent le nœud, et le parallélisme suit leur nombre."
     },
     "joinNodeDialog": {
       "joinTokenLifetime": "Durée pendant laquelle le jeton de la commande reste utilisable : 15 minutes ou une heure. Il ne sert qu'une fois.",
@@ -2998,7 +3005,11 @@
       "createJoinCommand": "Crée un jeton à usage unique et la commande qui l'utilise sur le nouveau nœud. Le jeton n'est affiché qu'une fois.",
       "closeKeepJoinCommand": "Ferme en laissant la commande utilisable jusqu'à son expiration. La liste des nœuds est relue toutes les quelques secondes jusqu'à l'arrivée d'un nœud.",
       "revokeJoinCommand": "Met fin tout de suite au jeton inutilisé : la commande ne peut plus joindre de nœud. La fenêtre se ferme.",
-      "copyJoinCommand": "Copie la commande à lancer sur le nouveau nœud. Le jeton n'y figure pas : copiez-le à part."
+      "copyJoinCommand": "Copie la commande à lancer sur le nouveau nœud. Le jeton n'y figure pas : copiez-le à part.",
+      "preapproveJoin": "Activé, l'approbation est inscrite dans le jeton : le nœud est admis dès qu'il rejoint et n'attend jamais dans la liste. Refusé tant que la connexion est désactivée.",
+      "joinSudoRules": "Activé, la commande porte --sudoers nmcli,memory,tuning : les règles sudo pour les changements de réseau, de mémoire et de réglage sont écrites quand le nœud rejoint.",
+      "joinHelper": "Activé, la commande porte --helper et installe l'assistant privilégié pendant la jonction. Désactivé, le nœud rejoint sans lui et il peut être installé plus tard.",
+      "joinBootMac": "Activé, la commande teste le système avec uname et n'ajoute --boot que sur macOS. Sur un nœud Linux, l'interrupteur ne change rien."
     },
     "kubernetesPreview": {
       "renderManifests": "Affiche cette exécution sous forme de manifestes Kubernetes, avec le cache des modèles choisi à côté. Essai à blanc : rien n'est appliqué à un cluster."
@@ -3010,7 +3021,8 @@
       "loraPath": "Le chemin du LoRA tel qu'une requête doit le nommer. Survolez une cellule pour voir le dépôt et le fichier d'origine."
     },
     "networkDiscovery": {
-      "detectHostNetwork": "Détecte les interfaces réseau, les périphériques RoCE et les valeurs NCCL de cet hôte, puis vérifie le réseau. Rien n'est enregistré."
+      "detectHostNetwork": "Détecte les interfaces réseau, les périphériques RoCE et les valeurs NCCL de cet hôte, puis vérifie le réseau. Rien n'est enregistré.",
+      "toggleDiscoverySection": "Affiche ou masque cette section. L'ouvrir ne lit rien : la détection ne démarre qu'avec le bouton à l'intérieur."
     },
     "newBenchmarkDialog": {
       "run": "Seules les exécutions qui servent en ce moment et d'un type mesurable sont listées, chacune avec son moteur.",
@@ -3026,7 +3038,12 @@
       "recipeFileName": "Devient le nom du fichier : en minuscules, les espaces en tirets. Les listes affichent toujours le nom écrit dans le YAML.",
       "validateRecipe": "Vérifie le YAML avec l'analyseur qu'utilise un déploiement et liste chaque problème par champ. Rien n'est encore enregistré : c'est l'étape suivante.",
       "cancelOrBack": "Quitte sans enregistrer. Depuis l'aperçu d'une recette écrite à la main, revient plutôt à l'éditeur.",
-      "saveNewRecipe": "Écrit le YAML dans vos recettes personnelles sous le nom ci-dessus. Un fichier du même nom est remplacé."
+      "saveNewRecipe": "Écrit le YAML dans vos recettes personnelles sous le nom ci-dessus. Un fichier du même nom est remplacé.",
+      "modeUpload": "Affiche la zone de dépôt. Un fichier déposé ou choisi y est validé aussitôt et, s'il est valide, passe à l'aperçu avant tout enregistrement.",
+      "modeManual": "Affiche l'éditeur YAML avec le texte déjà présent, vide au départ. Rien n'est vérifié avant Valider la recette.",
+      "browseYaml": "Ouvre le sélecteur de fichiers pour un .yaml ou .yml de 1 Mo au plus. Le fichier est validé dès qu'il est lu.",
+      "startFromTemplate": "Ouvre l'éditeur rempli d'une recette de départ à modifier, nommée My Custom Recipe. Rien n'est enregistré avant validation puis enregistrement.",
+      "starterFormat": "Choisit le format de recette du texte de départ. Il ne remplace le texte de l'éditeur que si ce texte de départ est intact : vos modifications ne sont jamais remplacées."
     },
     "nodeDoctor": {
       "restoreCleanup": "Annule ce nettoyage sur le nœud, puis relance les contrôles.",
@@ -3038,7 +3055,8 @@
       "forceDockerRestart": "Demande confirmation, puis redémarre Docker pour cette seule réparation. Toutes les exécutions sur le Docker de ce nœud s'arrêtent.",
       "openHelperInstall": "Ouvre l'installation de l'assistant, qui demande sa propre connexion. Le bouton de réparation ne l'installe jamais.",
       "repairFixable": "Répare seulement les constats marqués réparables d'ici, puis vérifie à nouveau. Nettoyages, réglages du noyau et assistant sont à part.",
-      "applyCleanup": "Applique ce nettoyage sur le nœud pour libérer de la mémoire pour les modèles. Bureau et snapd demandent d'abord confirmation."
+      "applyCleanup": "Applique ce nettoyage sur le nœud pour libérer de la mémoire pour les modèles. Bureau et snapd demandent d'abord confirmation.",
+      "toggleOtherChecks": "Affiche ou masque les vérifications qui n'ont rien trouvé à corriger, regroupées par catégorie. Les avertissements et les échecs restent toujours listés au-dessus."
     },
     "nodeRegistry": {
       "colAgent": "Version de l'agent sur le nœud, signalée quand ce plan de contrôle en livre une plus récente.",
@@ -3061,29 +3079,46 @@
       "addNodeAddress": "Là où l'installation de l'agent joint la machine par SSH. Saisissez-la, ou lancez l'analyse ci-dessous et choisissez un résultat.",
       "checkHostKey": "Récupère la clé d'hôte SSH que présente le nœud, à comparer. Aucun nom d'utilisateur ni secret n'est envoyé.",
       "runAgentInstall": "Copie l'agent sur le nœud par SSH, l'inscrit et attend sa connexion. Disponible une fois la clé d'hôte vérifiée.",
-      "registerNode": "Enregistre le nœud, puis ouvre l'installation de l'agent. Rien n'est encore envoyé à la machine."
+      "registerNode": "Enregistre le nœud, puis ouvre l'installation de l'agent. Rien n'est encore envoyé à la machine.",
+      "pickScannedPeer": "Met l'adresse de cette machine dans le champ d'adresse, et son nom d'hôte dans le champ du nom s'il est encore vide. Une machine déjà enregistrée ne peut pas être choisie.",
+      "installAuthMethod": "Décide comment l'installateur se connecte au nœud par SSH pour cette installation, et quels champs apparaissent en dessous.",
+      "keyFilePicker": "Lit le fichier choisi dans le navigateur et met son texte dans la zone de clé au-dessus, à la place de ce qui s'y trouvait. Rien n'est envoyé avant le lancement de l'installation.",
+      "nodeActionAgentInstall": "Ouvre l'installation de l'agent pour ce nœud : la connexion SSH, la vérification de la clé d'hôte, puis la copie. Rien n'est envoyé avant de la lancer.",
+      "nodeActionAgentUpdate": "Envoie l'agent plus récent au nœud par sa propre connexion et le redémarre. Un agent trop ancien pour cela ouvre la réinstallation à la place.",
+      "nodeActionEdit": "Ouvre le nom, l'adresse et l'utilisateur SSH du nœud pour les modifier. Son agent et son identité sont conservés.",
+      "nodeActionForget": "Demande d'abord, puis retire le nœud et met fin à son identité : il doit rejoindre à nouveau pour revenir. L'agent n'y est pas désinstallé."
     },
     "runRow": {
       "tryIt": "Ouvre le Playground avec cette exécution sélectionnée, pour lui envoyer une requête à la main.",
       "benchmark": "Ouvre le formulaire de benchmark de cette exécution. Elle continue de servir pendant la mesure, sous la charge du test.",
-      "teardown": "Une confirmation est demandée. Arrêter supprime les conteneurs et garde l'enregistrement ; Retirer efface celui d'une exécution terminée."
+      "teardown": "Une confirmation est demandée. Arrêter supprime les conteneurs et garde l'enregistrement ; Retirer efface celui d'une exécution terminée.",
+      "copyCurlExample": "Met la commande entière dans le presse-papiers, avec l'adresse et le modèle de cette exécution déjà dedans. Rien n'est envoyé tant que vous ne la lancez pas dans un terminal.",
+      "copyEndpointUrl": "Copie cette adresse : le nœud de tête et le port de l'exécution, terminée par /v1. C'est l'URL de base à donner à un client OpenAI."
     },
     "updateMark": {
-      "startUpgrade": "Lance la mise à niveau sur le nœud de contrôle. Le service redémarre, et cette page se recharge quand la nouvelle version répond."
+      "startUpgrade": "Lance la mise à niveau sur le nœud de contrôle. Le service redémarre, et cette page se recharge quand la nouvelle version répond.",
+      "openRelease": "Ouvre l'avis de version : les deux versions, les notes de version, et la mise à niveau elle-même ou les commandes à lancer à la main."
     },
     "waitingRunRow": {
       "cancelWaiting": "Annule ce déploiement et arrête aussi le téléchargement de son modèle. Aucune confirmation n'est demandée."
     },
     "assistantKept": {
-      "clearShelf": "Supprime tout le contenu de l'onglet ouvert : toutes les conversations, ou tout ce que l'assistant garde en mémoire. Une confirmation est demandée."
+      "clearShelf": "Supprime tout le contenu de l'onglet ouvert : toutes les conversations, ou tout ce que l'assistant garde en mémoire. Une confirmation est demandée.",
+      "openConversation": "Ouvre cette conversation dans le panneau, pour la relire ou la poursuivre. La date est celle de sa dernière modification.",
+      "shelfConversations": "Les échanges passés avec l'assistant, gardés un nombre de jours défini ; en choisir un le rouvre.",
+      "shelfMemory": "Ce que l'assistant a reçu pour consigne de retenir ; utilisé dans chaque conversation, sauf si c'est désactivé dans les Paramètres."
     },
     "assistantPanel": {
       "openRecipes": "Ouvre les recettes, pour déployer un modèle de discussion avec lequel l'assistant peut répondre. Il lui en faut un qui sait utiliser les outils.",
-      "resumeTurn": "Reprend le dernier tour là où il s'est arrêté, après une erreur ou trop d'étapes. Rien n'est à retaper."
+      "resumeTurn": "Reprend le dernier tour là où il s'est arrêté, après une erreur ou trop d'étapes. Rien n'est à retaper.",
+      "suggestion": "Envoie aussitôt cette question à l'assistant, comme si vous l'aviez tapée.",
+      "chooseRun": "L'assistant répond avec cette exécution jusqu'au rechargement de la page. Le choix enregistré dans les réglages ne change pas."
     },
     "assistantParts": {
       "decline": "Refuse le changement. Rien n'est fait ; l'assistant en est informé et répond sans lui.",
-      "approve": "Autorise l'assistant à faire le changement décrit ici. Il est exécuté aussitôt, puis l'assistant continue."
+      "approve": "Autorise l'assistant à faire le changement décrit ici. Il est exécuté aussitôt, puis l'assistant continue.",
+      "stepDetail": "Affiche ou masque le détail de cette étape : l'outil appelé, ses arguments et ce qu'il a renvoyé.",
+      "allowAlways": "Cochée, l'approbation autorise aussi l'assistant à refaire ce type d'action dans cette conversation sans demander. Un refus n'en tient pas compte."
     },
     "cachesSection": {
       "cacheFiles": "Nombre de fichiers dans le répertoire, comptés par l'agent du nœud lui-même.",
@@ -3103,7 +3138,14 @@
       "engineImage": "Référence de l'image dont le moteur démarre ; le milieu d'un long dépôt est coupé. Survolez une cellule pour la référence entière.",
       "engineVersion": "Version que l'index publie pour ce moteur. Pour une image hors index, son tag.",
       "engineName": "Nom et variante du moteur d'après l'index. Une image récupérée à la main indique « hors index ». Le nom ouvre le détail.",
-      "pullImage": "Lance la récupération de l'image sur le nœud de contrôle et ferme la fenêtre. La progression s'affiche sous Téléchargements ; les autres nœuds ne la reçoivent pas."
+      "pullImage": "Lance la récupération de l'image sur le nœud de contrôle et ferme la fenêtre. La progression s'affiche sous Téléchargements ; les autres nœuds ne la reçoivent pas.",
+      "openEngine": "Ouvre ou referme le détail de cette image sous sa ligne, et demande aux autres nœuds s'ils la détiennent.",
+      "engineSwitch": "Enregistré aussitôt. Désactivé, les recettes ne peuvent plus se déployer avec ce moteur, quelle que soit la variante. Le dernier moteur activé reste actif.",
+      "filterEngines": "Réduit le tableau aux lignes dont la référence d'image, le nom du moteur ou la variante contient chaque mot saisi. Le filtre d'état reste appliqué.",
+      "enginesAll": "Toutes les images de moteur, récupérées sur le cluster ou seulement listées par un index.",
+      "enginesOnNodes": "Les images de moteur déjà récupérées ou en cours de récupération, même si seuls certains nœuds en ont une copie.",
+      "enginesAvailable": "Les images de moteur qui ne sont pas récupérées sur le nœud du plan de contrôle et ne sont pas en cours de récupération.",
+      "enginesUpdates": "Les images de moteur récupérées dont le tag a désormais une empreinte plus récente ; une nouvelle récupération les met à jour."
     },
     "modSources": {
       "modCount": "Nombre de mods que fournit chaque origine, compté sur tout le catalogue, quels que soient la recherche et le filtre.",
@@ -3118,7 +3160,9 @@
       "modelSize": "Espace disque occupé par le dossier du modèle dans le cache du nœud de contrôle, tous instantanés compris.",
       "modelServes": "Ce que le modèle sert : repris de la première recette qui le nomme, sinon déduit de ses fichiers. Un tiret quand aucun des deux ne le dit.",
       "modelId": "Identifiant de dépôt de chaque modèle du cache Hugging Face, ou son nom dans une source locale. Une ligne s'ouvre pour montrer la copie de chaque nœud.",
-      "startDownload": "Lance le téléchargement en arrière-plan et ferme la fenêtre. Il s'exécute sur le nœud que choisit le réglage « Télécharger sur », sous Sources."
+      "startDownload": "Lance le téléchargement en arrière-plan et ferme la fenêtre. Il s'exécute sur le nœud que choisit le réglage « Télécharger sur », sous Sources.",
+      "filterModels": "Réduit la liste aux modèles dont l'identifiant ou la quantification contient chaque mot saisi. Le filtre par type reste appliqué.",
+      "openModel": "Ouvre ou referme le détail de ce modèle : sa révision complète, sa quantification et l'état de sa copie sur chaque nœud."
     },
     "recipeSources": {
       "registryUrl": "Le dépôt OCI qui publie les collections : hôte, propriétaire et dépôt. Ses tags sont les versions.",
@@ -3134,7 +3178,8 @@
       "forgetRegistry": "Oublie ce registre, après confirmation. Les recettes déjà installées depuis lui restent en place.",
       "editRegistry": "Modifie l'URL du registre et la façon dont la console s'y authentifie : aucune, jeton, ou nom d'utilisateur et mot de passe.",
       "toggleRegistry": "Un registre désactivé est ignoré à la lecture des collections : il ne propose plus rien. Les recettes déjà installées depuis lui restent.",
-      "testRegistry": "Demande maintenant ses tags au registre et rafraîchit son état. Signale s'il ne répond pas ; ne change rien d'autre."
+      "testRegistry": "Demande maintenant ses tags au registre et rafraîchit son état. Signale s'il ne répond pas ; ne change rien d'autre.",
+      "autoUpdateSwitch": "S'applique aussitôt, sans enregistrement. Désactivé, les versions plus récentes sont toujours recherchées en arrière-plan, mais rien n'est installé."
     },
     "sourcesSaveBar": {
       "discardChanges": "Remet cette section telle qu'elle a été enregistrée en dernier. Rien n'est envoyé au serveur."
@@ -3155,7 +3200,8 @@
     "helperInstallDialog": {
       "checkHostKey": "Relit la clé d'hôte SSH du nœud après un échec de lecture. N'envoie ni utilisateur ni mot de passe au nœud.",
       "otherLogin": "Demande un utilisateur et un mot de passe SSH au lieu de la clé du plan de contrôle. Ils ne servent qu'à cette installation.",
-      "install": "Place les services root de l'assistant sur le nœud par SSH, s'il présente la clé d'hôte affichée. Agent et exécutions ne sont pas touchés."
+      "install": "Place les services root de l'assistant sur le nœud par SSH, s'il présente la clé d'hôte affichée. Agent et exécutions ne sont pas touchés.",
+      "forceHelper": "Désactivé, un assistant à jour ou plus récent est laissé en place et l'installation le signale. Activé, il permet de remettre une version plus ancienne."
     },
     "nodeDoctorHistory": {
       "showOlder": "Charge les 25 lignes qui précèdent la plus ancienne affichée.",
@@ -3168,12 +3214,26 @@
       "colDetail": "Le processus nommé par l'événement, avec son PID, puis les autres champs envoyés par le nœud.",
       "colContainer": "Les 12 premiers caractères de l'identifiant du conteneur concerné. Ouvre l'exécution quand l'événement lui appartient.",
       "colKind": "Ce que le noyau ou la garde mémoire du nœud a signalé, par exemple un arrêt par manque de mémoire. Survolez pour lire l'identifiant brut.",
-      "colTime": "Moment où l'événement s'est produit sur le nœud, à l'heure locale de ce navigateur. Les plus récents d'abord."
+      "colTime": "Moment où l'événement s'est produit sur le nœud, à l'heure locale de ce navigateur. Les plus récents d'abord.",
+      "searchEvents": "Cherche dans tous les événements conservés de ce nœud, pas seulement cette page : type, processus, pid, conteneur, exécution, détail ou heure UTC doivent contenir chaque mot."
     },
     "nodeLive": {
       "colMemoryOrGpuTime": "Mémoire GPU que le processus occupe. Sur un Mac, la part du temps du GPU qu'il a prise.",
       "colProcess": "Nom du processus qui occupe le GPU, avec l'exécution qui l'a lancé, ou une marque si Spark Pulse ne l'a pas lancé.",
-      "colPid": "Identifiant du processus sur le nœud, celui que vise un arrêt forcé lancé depuis ce tableau."
+      "colPid": "Identifiant du processus sur le nœud, celui que vise un arrêt forcé lancé depuis ce tableau.",
+      "hostMemory": "Mémoire utilisée sur le nœud par rapport au total, avec la part détenue par les processus GPU de chaque exécution. Lue par l'agent du nœud, toutes les 5 secondes.",
+      "gpuUtilization": "Charge actuelle de chaque GPU, dans l'ordre où le nœud les énumère, avec leurs noms en dessous. Lue par l'agent du nœud, toutes les 5 secondes.",
+      "macThermalState": "Ce que macOS indique de l'échauffement, de normal à critique. Un Mac donne un état à la place des degrés.",
+      "gpuTemperature": "Le relevé propre à chaque GPU, en direct du nœud. La ligne en dessous donne le capteur le plus chaud du nœud, qui peut être plus élevé.",
+      "gpuPowerDraw": "Watts que chaque GPU consomme en ce moment. Le chiffre après la barre oblique est la limite de puissance du GPU, quand le nœud en indique une.",
+      "gpuOwnMemory": "Mémoire utilisée par rapport au total sur chaque GPU doté de sa propre mémoire, distincte de celle de l'hôte. En direct du nœud.",
+      "macMemoryPressure": "Le niveau que macOS indique pour sa mémoire : normal, élevé ou critique, avec ce qui est câblé, compressé et en swap.",
+      "contiguousFree": "Part de la mémoire libre du nœud qui se trouve en blocs de 2 Mio ou plus. Une part faible peut empêcher le chargement d'un grand modèle.",
+      "cpuBusy": "Charge de l'ensemble des cœurs entre les deux derniers relevés. L'attente du disque ou du réseau ne compte pas.",
+      "noGpu": "Le nœud a répondu mais n'a signalé aucun GPU : il n'y a donc rien à mesurer ici.",
+      "range5": "Les courbes montrent les relevés du nœud sur les 5 dernières minutes.",
+      "range15": "Les courbes montrent les relevés du nœud sur le dernier quart d'heure.",
+      "range60": "Les courbes montrent les relevés du nœud sur la dernière heure."
     },
     "nodeSweep": {
       "openDoctor": "Lance maintenant les contrôles du médecin sur ce nœud et ouvre l'onglet Santé, où une réparation peut être appliquée."
@@ -3206,7 +3266,8 @@
       "imageLora": "Dessine l'image avec l'un des LoRA de cette exécution, à la force voulue par ses auteurs. Les mots après un nom sont son déclencheur.",
       "imageSeed": "La même graine, avec le même prompt et les mêmes réglages, redonne la même image. Vide, la page en tire une nouvelle à chaque fois.",
       "imageSteps": "Le nombre d'étapes de débruitage que le moteur exécute, de 1 à 100. Plus il y en a, plus c'est long. Vide, le moteur décide.",
-      "imagePrompt": "Décrit l'image à dessiner. 2 000 caractères au plus."
+      "imagePrompt": "Décrit l'image à dessiner. 2 000 caractères au plus.",
+      "earlierPicture": "Affiche de nouveau cette image en grand ; celle qui était affichée revient dans cette rangée. Survolez-la pour voir sa description."
     },
     "speechPanel": {
       "saveSpeech": "Télécharge le son dans le fichier playground-speech.wav.",
@@ -3226,7 +3287,8 @@
     },
     "nodesSection": {
       "turnAllCleanupOff": "Désactive tous les contrôles de nettoyage : le contrôle de santé n'en cherche plus aucun sur les nœuds.",
-      "enableAllCleanup": "Active tous les contrôles de nettoyage listés ici, et rien d'autre. Rien ne change sur un nœud avant application depuis sa page."
+      "enableAllCleanup": "Active tous les contrôles de nettoyage listés ici, et rien d'autre. Rien ne change sur un nœud avant application depuis sa page.",
+      "cleanupCheck": "Activé, le contrôle de santé recherche ce nettoyage sur chaque nœud. Rien ne change sur un nœud tant que vous ne l'appliquez pas depuis sa page."
     },
     "benchmarkComparePage": {
       "benchmark": "Ouvre la page de ce benchmark. Sous chaque valeur, l'écart avec la référence en pourcentage, vert si c'est mieux et rouge si c'est pire.",
@@ -3242,11 +3304,25 @@
       "testPrompt": "Jetons lus par le modèle avant de répondre : le contexte déjà chargé plus la question.",
       "testUsers": "Requêtes envoyées en même temps dans ce test.",
       "runAgain": "Lance un nouveau benchmark de la même exécution avec les mêmes réglages et ouvre sa page. Celui-ci est conservé.",
-      "delete": "Supprime définitivement ce benchmark et ses mesures, après confirmation. L'exécution n'est pas touchée. Impossible pendant la mesure."
+      "delete": "Supprime définitivement ce benchmark et ses mesures, après confirmation. L'exécution n'est pas touchée. Impossible pendant la mesure.",
+      "headlineFigure": "L'un des chiffres clés du benchmark, calculé à partir de ses résultats enregistrés à chaque lecture de la page."
     },
     "benchmarksPage": {
       "newBenchmark": "Demande quelle exécution en service mesurer, puis les réglages. Rien ne démarre avant leur validation.",
-      "compareSelected": "Ouvre les benchmarks cochés côte à côte, rapportés à celui coché en premier. Il en faut au moins deux du même type."
+      "compareSelected": "Ouvre les benchmarks cochés côte à côte, rapportés à celui coché en premier. Il en faut au moins deux du même type.",
+      "pickForCompare": "Ajoute ce benchmark à la sélection à comparer. Deux ou plus du même type peuvent ensuite être ouverts côte à côte.",
+      "searchBenchmarks": "Réduit la liste aux benchmarks dont le nom ou l'identifiant de recette, le moteur ou le modèle contient chaque mot saisi.",
+      "scopeAll": "Tous les benchmarks réalisés, y compris les répétitions, les échecs et ceux encore en cours de mesure.",
+      "scopeLatest": "Seulement le benchmark mesuré le plus récent de chaque recette sur chaque moteur ; les échecs et les inachevés sont exclus.",
+      "kindAll": "Les benchmarks de tous les types d'exécution, quelle que soit la mesure.",
+      "kindChat": "Les benchmarks des exécutions qui génèrent du texte, mesurés en jetons par seconde.",
+      "kindImage": "Les benchmarks des exécutions qui génèrent des images, mesurés en secondes pour chacune.",
+      "kindVideo": "Les benchmarks des exécutions qui génèrent des clips, mesurés en secondes par clip.",
+      "kindEmbedding": "Les benchmarks des exécutions qui transforment des textes en vecteurs, mesurés en textes par seconde.",
+      "kindSpeech": "Les benchmarks des exécutions qui lisent du texte à voix haute, en secondes de travail par seconde prononcée.",
+      "kindTranscription": "Les benchmarks des exécutions qui convertissent l'audio en texte, en secondes de travail par seconde d'audio.",
+      "kindMusic": "Les benchmarks des exécutions qui composent des pistes audio, en secondes de travail par seconde produite.",
+      "kindDecision": "Les benchmarks des modèles de décision, notés selon la part de questions réussies."
     },
     "fleetPage": {
       "addNode": "Enregistre une machine par son adresse, puis propose d'y installer l'agent par SSH.",
@@ -3260,13 +3336,25 @@
       "modSourceCol": "Les mods fournis viennent avec Spark Pulse et sont en lecture seule. Les mods personnalisés sont les vôtres et peuvent être modifiés ou supprimés.",
       "modFiles": "Fichiers qu'un mod fourni contient en plus de run.sh, avec une marque si certains sont des correctifs. Pour un mod personnalisé, seulement la présence d'un run.sh.",
       "modDescription": "Tirée du commentaire en tête du run.sh du mod. Un tiret quand le script n'en a pas.",
-      "modName": "Nom du dossier du mod. Ouvrir une ligne montre son script : en lecture pour les mods fournis, modifiable pour les mods personnalisés."
+      "modName": "Nom du dossier du mod. Ouvrir une ligne montre son script : en lecture pour les mods fournis, modifiable pour les mods personnalisés.",
+      "copyScript": "Copie tout le run.sh de ce mod dans le presse-papiers, et l'indique ou signale un échec.",
+      "searchMods": "Réduit le tableau aux mods dont le nom ou la description contient chaque mot saisi. Le filtre d'origine reste appliqué.",
+      "openMod": "Ouvre le mod : un mod fourni montre ses fichiers et son run.sh en lecture, un mod personnalisé s'ouvre dans l'éditeur.",
+      "sourceAll": "Tous les mods, qu'ils soient livrés avec Spark Pulse ou écrits sur ce plan de contrôle.",
+      "sourceBundled": "Les mods livrés avec Spark Pulse ; leurs scripts s'ouvrent en lecture, pas en modification.",
+      "sourceCustom": "Vos propres mods, conservés dans ~/.config/spark-pulse/custom-mods, modifiables ici."
     },
     "nodeDetailPage": {
       "installHelper": "Ouvre le formulaire qui place l'assistant privilégié sur ce nœud en une connexion SSH. Rien n'est envoyé avant votre confirmation.",
       "toggleDoctorHistory": "Affiche ou masque ce que le médecin a trouvé et fait sur ce nœud, tel que le plan de contrôle l'a conservé.",
       "checkReach": "Demande au nœud d'essayer maintenant le Hub Hugging Face et chaque registre d'images, sans identifiants.",
-      "runChecks": "Lit les contrôles du médecin sur ce nœud et liste ce qui ne va pas. Rien n'est modifié tant que vous ne choisissez pas une réparation."
+      "runChecks": "Lit les contrôles du médecin sur ce nœud et liste ce qui ne va pas. Rien n'est modifié tant que vous ne choisissez pas une réparation.",
+      "schedulableSwitch": "S'applique aussitôt. Désactivé, aucune nouvelle exécution n'est placée sur ce nœud ; le dernier nœud planifiable ne peut pas l'être.",
+      "tabOverview": "Constats, courbes récentes du GPU, de la mémoire et du CPU, processus qui occupent le GPU, et droit d'y placer des exécutions.",
+      "tabHealth": "Les contrôles du diagnostic et leur historique, l'accès au Hub et aux registres, l'assistant privilégié et la pression mémoire.",
+      "tabStorage": "Tous les disques que le nœud déclare, et la taille de ses répertoires de cache des moteurs.",
+      "tabHardware": "Le GPU avec ses limites de fréquence et de mémoire, et les ports du fabric avec leur trafic.",
+      "tabEvents": "Ce que l'hôte de ce nœud a signalé, du plus récent au plus ancien, avec recherche et pages antérieures."
     },
     "overviewPage": {
       "browseRecipes": "Ouvre la page Recettes, où l'on déploie une recette pour démarrer une exécution.",
@@ -3298,20 +3386,42 @@
       "colCustomRecipe": "Le nom écrit dans le YAML du fichier. Cliquez sur une ligne pour modifier le fichier.",
       "updateAll": "Met à jour toutes les recettes en retard sur la dernière version de leur collection. Les recettes modifiées ici sont ignorées et comptées dans le résultat.",
       "openDeploy": "Ouvre la page de la recette pour choisir nœuds, moteur et options. Rien ne démarre avant le déploiement depuis cette page.",
-      "quickDeploy": "Démarre une exécution avec les valeurs de la recette sur le nœud choisi par Automatique, sans ouvrir sa page. Demande d'abord si une exécution est déjà en cours."
+      "quickDeploy": "Démarre une exécution avec les valeurs de la recette sur le nœud choisi par Automatique, sans ouvrir sa page. Demande d'abord si une exécution est déjà en cours.",
+      "searchRecipes": "Réduit le catalogue aux recettes dont le nom, le modèle, la description ou les moteurs contiennent chaque mot saisi. Les compteurs des onglets suivent.",
+      "toggleNotHere": "Déplie ou replie les recettes mises de côté parce qu'il leur faut plus de nœuds ou qu'aucune image de moteur ne convient à ces machines. Chacune dit pourquoi.",
+      "openCustomRecipe": "Ouvre le YAML de la recette dans l'éditeur, où il peut être modifié, remplacé par un fichier ou supprimé.",
+      "recipesAll": "Toutes les recettes, installées ici ou seulement proposées par une collection.",
+      "recipesInstalled": "Les recettes que ce plan de contrôle détient : fournies, personnelles ou issues d'une collection, à jour ou non.",
+      "recipesAvailable": "Les recettes qu'une collection propose et qui ne sont pas encore installées ici.",
+      "recipesUpdates": "Les recettes installées dont la collection publie désormais une version plus récente."
     },
     "runDetailPage": {
       "allEvents": "Passe à l'onglet Événements. La liste ici ne contient que les 12 derniers.",
       "teardown": "Une confirmation est demandée. Arrêter supprime les conteneurs et garde l'enregistrement ; Retirer efface celui d'une exécution terminée.",
       "tryIt": "Ouvre le Playground avec cette exécution sélectionnée, pour lui envoyer une requête à la main.",
-      "benchmark": "Ouvre le formulaire de benchmark de cette exécution. Elle continue de servir pendant la mesure, sous la charge du test."
+      "benchmark": "Ouvre le formulaire de benchmark de cette exécution. Elle continue de servir pendant la mesure, sous la charge du test.",
+      "runTiming": "Tant que l'exécution est active, le temps écoulé depuis son démarrage, d'après l'horloge de ce navigateur. Ensuite, l'heure de son arrêt et sa durée.",
+      "lastBenchmark": "Vitesse principale du benchmark le plus récent fait sur cette exécution. Indique la mesure en cours le cas échéant ; une exécution ultérieure de la recette repart de zéro.",
+      "firstWord": "Délai avant le premier jeton dans le benchmark le plus récent de cette exécution. Absent quand ce benchmark ne l'a pas mesuré.",
+      "tabOverview": "Durée de service, dernier benchmark, métriques du moteur, composition de l'exécution et ses derniers événements.",
+      "tabLogs": "La sortie du moteur diffusée en direct, dans un cadre qui défile indépendamment.",
+      "tabEvents": "La chronologie enregistrée de l'exécution, complétée par les événements en direct ; le nombre indique combien elle en contient."
     },
     "runsPage": {
-      "deploy": "Ouvre la palette de commandes pour trouver une recette. En choisir une l'ouvre dans Recettes ; rien n'est encore déployé."
+      "deploy": "Ouvre la palette de commandes pour trouver une recette. En choisir une l'ouvre dans Recettes ; rien n'est encore déployé.",
+      "searchRuns": "Réduit les deux listes aux exécutions dont le nom, le modèle, le moteur, la variante, la recette ou l'identifiant contient chaque mot saisi. Les compteurs restent les totaux.",
+      "tabLive": "Les exécutions ni arrêtées ni en échec, ainsi que les déploiements qui attendent encore le téléchargement de leur modèle.",
+      "tabFinished": "Les exécutions arrêtées ou terminées par une erreur ; chaque trace reste jusqu'à sa suppression."
     },
     "settingsPage": {
       "discardChanges": "Remet chaque champ à sa valeur enregistrée et efface un jeton Hugging Face saisi. Rien n'est écrit.",
-      "saveSettings": "N'écrit dans le fichier de paramètres que les valeurs modifiées ici. Un paramètre modifié ailleurs entre-temps arrête l'enregistrement et est nommé."
+      "saveSettings": "N'écrit dans le fichier de paramètres que les valeurs modifiées ici. Un paramètre modifié ailleurs entre-temps arrête l'enregistrement et est nommé.",
+      "searchSettings": "Cherche dans les noms, les textes d'aide et les mots-clés de toutes les sections et réunit les résultats. Choisir une section l'efface.",
+      "sectionGeneral": "Thème et langue, jeton Hugging Face, fonctions optionnelles, assistant, mises à niveau et durée de conservation de l'historique.",
+      "sectionRuns": "Valeurs par défaut de la prochaine exécution : ports et délai de démarrage, contrôles mémoire, politique des mods et limites des conteneurs.",
+      "sectionNodes": "L'entretien des machines : mises à jour des agents, intervalle des contrôles de santé, garde mémoire et contrôles de nettoyage.",
+      "sectionAccess": "Qui peut joindre cette console : connexion, adresse externe, origines autorisées et point d'accès MCP.",
+      "sectionAbout": "Informations en lecture seule sur cette installation : version, base de données, fichier de configuration, port et ce que fixe l'environnement."
     },
     "awaitingNodes": {
       "denyNode": "Demande confirmation, puis refuse le nœud et le retire de la liste. Il lui faut une nouvelle commande d'ajout pour revenir.",
@@ -3319,7 +3429,8 @@
     },
     "fabricCard": {
       "openFabricPlan": "Ouvre les adresses de ports prévues pour chaque nœud, à relire. Rien ne change avant confirmation dans la fenêtre.",
-      "applyFabricPlan": "Écrit les adresses et le MTU prévus via l'agent de chaque nœud, puis relit les ports et envoie un ping aux pairs."
+      "applyFabricPlan": "Écrit les adresses et le MTU prévus via l'agent de chaque nœud, puis relit les ports et envoie un ping aux pairs.",
+      "readdressConfigured": "Coché, les nœuds dont les ports ont déjà des adresses valides reçoivent aussi celles du plan, pour que tous suivent un même schéma. Décoché, ils ne sont pas touchés."
     },
     "preflightPanel": {
       "useSplitShape": "Règle dans le formulaire les parallélismes de tenseurs et de pipeline sur la répartition que le pré-vol propose pour les mêmes nœuds.",
@@ -3328,21 +3439,105 @@
     "recipeCard": {
       "openDeploy": "Ouvre la page de la recette pour choisir nœuds, moteur et options. Rien ne démarre avant le déploiement depuis cette page.",
       "quickDeploy": "Démarre une exécution avec les valeurs de la recette sur le nœud choisi par Automatique, sans ouvrir sa page. Demande d'abord si une exécution est déjà en cours.",
-      "installOrUpdate": "Installe la recette depuis sa collection, ou la met à la dernière version. Mettre à jour une recette modifiée ici demande avant de la remplacer."
+      "installOrUpdate": "Installe la recette depuis sa collection, ou la met à la dernière version. Mettre à jour une recette modifiée ici demande avant de la remplacer.",
+      "resetCustomizationCard": "Demande confirmation, puis supprime toutes les personnalisations de cette recette. Son fichier d'origine n'a jamais été modifié : c'est lui qui reste."
     },
     "recipesTable": {
       "openDeploy": "Ouvre la page de la recette pour choisir nœuds, moteur et options. Rien ne démarre avant le déploiement depuis cette page.",
       "quickDeploy": "Démarre une exécution avec les valeurs de la recette sur le nœud choisi par Automatique, sans ouvrir sa page. Demande d'abord si une exécution est déjà en cours.",
-      "install": "Copie la recette depuis sa collection, à la dernière version, sur ce nœud de contrôle. Elle peut ensuite être ouverte et déployée."
+      "install": "Copie la recette depuis sa collection, à la dernière version, sur ce nœud de contrôle. Elle peut ensuite être ouverte et déployée.",
+      "openRecipePage": "Ouvre la page de la recette, avec ses valeurs et le formulaire de déploiement. Indisponible pour une recette réservée au cluster tant qu'aucun cluster ne peut la lancer."
     },
     "tidyMemory": {
       "tidyMemory": "Vide les fichiers en cache du nœud et compacte sa mémoire libre. Une confirmation est demandée si une exécution s'y trouve."
     },
     "mcpPanel": {
-      "disconnectClient": "Révoque aussitôt, sans confirmation, les jetons que ce client détient pour cet utilisateur. Pour revenir, il doit se reconnecter et être approuvé de nouveau."
+      "disconnectClient": "Révoque aussitôt, sans confirmation, les jetons que ce client détient pour cet utilisateur. Pour revenir, il doit se reconnecter et être approuvé de nouveau.",
+      "filterTools": "Réduit la liste aux outils dont le nom ou la description contient chaque mot saisi."
     },
     "errorBoundary": {
       "tryAgain": "Redessine cette partie de la page sans la recharger. L'erreur revient si sa cause est toujours là."
+    },
+    "nav": {
+      "overview": "Le cluster d'un coup d'œil : la charge et la mémoire de chaque nœud, ce qui tourne, et ce qui demande votre attention.",
+      "runs": "Chaque modèle servi ou arrêté : son état, où il tourne, ses journaux et ses événements.",
+      "benchmarks": "Mesure un modèle en marche : jetons par seconde pour le chat, temps d'une image ou d'un clip. Les résultats sont conservés et se comparent.",
+      "playground": "Essayez un modèle en marche à la main : chat, images, parole, embeddings. Vérifie aussi qu'un modèle répond.",
+      "nodes": "Les machines du cluster : en ajouter une, vérifier sa santé, suivre sa charge, configurer le réseau rapide entre elles.",
+      "recipes": "Comment un modèle est servi : le moteur, ses réglages et le nombre de nœuds. Déployez-en une d'ici, ou écrivez la vôtre.",
+      "models": "Les poids des modèles sur les disques des nœuds : télécharger, copier entre nœuds, vérifier, supprimer, et vider les caches.",
+      "engines": "Les images serveur qui font tourner les modèles, comme vLLM, SGLang et llama.cpp : lesquelles sont présentes, leurs versions et leur origine.",
+      "mods": "Des scripts lancés dans le conteneur d'une exécution avant le moteur : correctifs et ajouts qu'une recette peut demander.",
+      "settings": "Le comportement de ce plan de contrôle : valeurs par défaut des exécutions et des nœuds, accès, mises à jour, et le serveur MCP pour les agents."
+    },
+    "commandPalette": {
+      "paletteQuery": "Garde les recettes, exécutions, nœuds et pages contenant chaque mot saisi, dans un nom, un moteur, un modèle, un état ou une adresse. Entrée ouvre la ligne en surbrillance."
+    },
+    "editRegistryDialog": {
+      "registryUrlEdit": "Le dépôt OCI d'où sont lues les collections. Il n'est envoyé que s'il diffère de l'actuel, et il ne peut pas être vide.",
+      "registryUsernameEdit": "Le compte envoyé avec le mot de passe quand le registre est lu. Ne changer que lui conserve le mot de passe déjà enregistré.",
+      "registrySecretEdit": "Le secret enregistré n'est jamais affiché ici. Un nouveau est exigé quand le type d'authentification change ; sinon une case vide ne change rien."
+    },
+    "eventStreamViewer": {
+      "clearShownEvents": "Vide cette liste à l'écran seulement. Les événements enregistrés de l'exécution ne sont pas supprimés et reviennent quand la page est rouverte."
+    },
+    "layout": {
+      "signOut": "Met fin à votre session sur le plan de contrôle et revient à la page de connexion.",
+      "toggleAssistant": "Ouvre le panneau de l'assistant à côté de la page, ou le referme. Ctrl+I ou ⌘I fait de même.",
+      "openPalette": "Ouvre une recherche parmi les recettes, exécutions, nœuds et pages pour y aller directement. Ctrl+K ou ⌘K l'ouvre de partout.",
+      "foldSidebar": "Réduit le menu aux icônes, ou fait revenir les noms. Le choix est mémorisé dans ce navigateur.",
+      "openPaletteNarrow": "Ouvre une recherche parmi les recettes, exécutions, nœuds et pages pour y aller directement.",
+      "toggleMobileMenu": "Affiche ou masque la liste des pages sur un écran étroit. Elle se referme seule quand une page est choisie, ou avec Échap."
+    },
+    "recipeForm": {
+      "modelOverride": "Remplace le modèle que sert la recette. Il n'est gardé comme personnalisation que s'il diffère de celui de la recette.",
+      "containerOverride": "Remplace le nom du conteneur d'où part la recette. Il n'est gardé comme personnalisation que s'il diffère de celui de la recette.",
+      "commandTemplate": "La ligne qui démarre le moteur. Les jetons comme {port}, {host} et {max_model_len} sont remplis avec les valeurs de l'exécution.",
+      "defaultValue": "Modifie cette valeur par défaut de la recette ; un nombre reste un nombre. Seules les valeurs qui diffèrent de l'original sont enregistrées, et fusionnées par-dessus.",
+      "newEnvName": "Nom d'une variable à ajouter à l'environnement de la recette. Elle ne rejoint la liste qu'avec Ajouter ; un nom vide n'ajoute rien.",
+      "newEnvValue": "La valeur donnée à la variable nommée à côté ; elle peut rester vide. Rien n'est retenu avant d'appuyer sur Ajouter.",
+      "addEnv": "Met la variable dans la liste ci-dessous et vide les deux cases. À l'enregistrement, la liste entière remplace l'environnement de la recette.",
+      "removeEnv": "Retire cette variable de la liste. Elle quitte l'environnement de la recette une fois le formulaire enregistré.",
+      "newBuildArg": "Un argument de compilation à ajouter, écrit comme sur une ligne de commande. Il ne rejoint la liste qu'avec Ajouter.",
+      "addBuildArg": "Ajoute l'argument à la fin de la liste ci-dessous. À l'enregistrement, la liste remplace les arguments de compilation de la recette.",
+      "removeBuildArg": "Retire cet argument de compilation de la liste. La recette le perd une fois le formulaire enregistré.",
+      "newModName": "Nom d'un mod à mettre sur la recette. Entrée ou Ajouter le fait passer dans la liste ; un nom déjà présent est ignoré.",
+      "addMod": "Ajoute le mod nommé à la liste ci-dessous. Le nom n'est pas comparé aux mods existants ; à l'enregistrement, la liste remplace les mods de la recette.",
+      "removeMod": "Retire ce mod de la liste. La recette cesse de le demander une fois le formulaire enregistré.",
+      "viewForm": "Retour aux champs. Les changements saisis dans le texte YAML n'y sont pas reportés, et Enregistrer lit alors les champs.",
+      "viewYaml": "Affiche les valeurs du formulaire en un seul texte YAML à modifier à la main. Tant que cette vue est ouverte, Enregistrer lit le texte au lieu des champs."
+    },
+    "composer": {
+      "messageBox": "Entrée envoie le message ; Maj+Entrée passe à la ligne. La zone s'agrandit avec le texte."
+    },
+    "toEnd": {
+      "backToLatest": "Fait défiler jusqu'aux derniers mots et suit de nouveau la réponse à mesure qu'elle s'écrit."
+    },
+    "libraryKindPage": {
+      "primaryAction": "Dans Catalogue, ouvre le formulaire pour en obtenir ou en créer un. Dans Sources, commence une nouvelle source. Rien n'est enregistré avant votre confirmation.",
+      "sectionCatalogue": "La liste elle-même : une ligne par élément, avec son état et les actions possibles.",
+      "sectionCaches": "Les répertoires de cache des moteurs sur chaque nœud, avec leur taille et de quoi les vider.",
+      "sectionSources": "D'où viennent ces éléments : index, hubs, registres et répertoires locaux ; le nombre indique combien il y en a."
+    },
+    "modelSources": {
+      "narrowAfterStart": "Conservé avec les modifications de cette section jusqu'à son enregistrement. Les fichiers ne partent qu'une fois l'exécution prête, et jamais tant qu'une autre exécution lit le modèle."
+    },
+    "nodeCard": {
+      "cardGpu": "Charge actuelle du premier GPU du nœud. Un tiret signifie que le nœud n'a donné aucun relevé.",
+      "cardTemp": "Température du premier GPU du nœud, en degrés Celsius, en direct du nœud.",
+      "cardPower": "Watts que consomme en ce moment le premier GPU du nœud, arrondis. Ce n'est pas la consommation de toute la machine.",
+      "cardCpu": "Charge de l'ensemble des cœurs entre les deux derniers relevés, avec le cœur le plus chargé en dessous."
+    },
+    "generalSection": {
+      "themeChoice": "Appliqué aussitôt et conservé dans ce navigateur seulement. Système suit le réglage clair ou sombre du système d'exploitation.",
+      "revealToken": "Affiche en clair ce que vous avez saisi, ou le masque de nouveau. Le jeton déjà enregistré n'est jamais montré en entier."
+    },
+    "modelRow": {
+      "rowSwitch": "Ne modifie que le formulaire. Enregistrer, dans la barre du bas, l'écrit ; d'ici là, Annuler les modifications rétablit la valeur enregistrée.",
+      "rowChoice": "Choisit une valeur pour ce réglage, dans le formulaire seulement. Enregistrer, dans la barre du bas, l'écrit dans le fichier de réglages."
+    },
+    "form": {
+      "resetRow": "Remet la valeur par défaut dans le formulaire seulement. Elle est écrite avec Enregistrer, comme toute autre modification."
     }
   }
 }

@@ -3,7 +3,7 @@ import { usePlaygroundCalls, wasAborted } from "@/hooks/usePlaygroundCalls";
 import { Download, X } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 import { imageDataUrl } from "@/lib/safeUrl";
-import { Button, ErrorLine, Field, IconButton, Input, Select, Textarea } from "@/ui";
+import { Button, ErrorLine, Field, IconButton, Input, Select, Textarea, Tip } from "@/ui";
 import { addToFeed } from "@/lib/playgroundStore";
 import { blobOf, makeImage, saveBlob, type ImageAnswer, type PlaygroundRun, duration } from "@/lib/playground";
 
@@ -133,9 +133,9 @@ export default function ImagePanel({ run }: { run: PlaygroundRun }) {
         <ul className="flex flex-wrap gap-2" aria-label={t("playground.image.earlier")} data-testid="image-earlier">
           {earlier.map((shot, i) => (
             <li key={`${shot.seed}-${i}`} className="relative">
-              <button type="button" className="block rounded-md border border-line p-0 hover:border-blue" title={shot.prompt} onClick={() => show(shot)}>
+              <Tip text={shot.prompt ? `${t("tips.imagePanel.earlierPicture")} "${shot.prompt}"` : t("tips.imagePanel.earlierPicture")}><button type="button" className="block rounded-md border border-line p-0 hover:border-blue" onClick={() => show(shot)}>
                 <img src={imageDataUrl(shot.mime, shot.image_base64) ?? undefined} alt={shot.prompt ?? ""} className="h-20 w-20 rounded-md object-cover" loading="lazy" />
-              </button>
+              </button></Tip>
               <IconButton size="sm" icon={X} label={t("playground.image.remove")} className="absolute -right-1.5 -top-1.5 bg-surface" onClick={() => setEarlier((all) => all.filter((s) => s !== shot))} />
             </li>
           ))}

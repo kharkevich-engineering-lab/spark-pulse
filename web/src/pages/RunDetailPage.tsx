@@ -56,8 +56,7 @@ import {
   StatusBadge,
   Tabs,
   isSettling,
-  Skeleton,
-} from "@/ui";
+  Skeleton, tabTips } from "@/ui";
 import EventStreamViewer from "@/components/EventStreamViewer";
 import RankList, { hasRanksToShow } from "@/components/RankList";
 import EngineMetricsPanel from "@/components/EngineMetrics";
@@ -475,11 +474,11 @@ export default function RunDetailPage() {
         value={tab}
         onChange={setTab}
         className="mb-4"
-        tabs={[
+        tabs={tabTips([
           { id: "overview", label: t("runs.tabOverview") },
           { id: "logs", label: t("runs.logs") },
           { id: "events", label: t("runs.tabEvents"), count: timeline.total },
-        ]}
+        ], { overview: t("tips.runDetailPage.tabOverview"), logs: t("tips.runDetailPage.tabLogs"), events: t("tips.runDetailPage.tabEvents") })}
       />
 
       {tab === "overview" && (
@@ -488,10 +487,10 @@ export default function RunDetailPage() {
         <div className="space-y-3">
           <ErrorLine>{run.error_message}</ErrorLine>
           <StatStrip data-testid="run-figures">
-            <Stat label={live ? t("runs.serving") : t("runs.ended")}>
+            <Stat tip={t("tips.runDetailPage.runTiming")} label={live ? t("runs.serving") : t("runs.ended")}>
               <p className={READING}>{runTiming(run, t)}</p>
             </Stat>
-            <Stat label={t("runs.throughput")}>
+            <Stat tip={t("tips.runDetailPage.lastBenchmark")} label={t("runs.throughput")}>
               {benchmark ? (
                 <p className={cn(READING, measuring && "animate-pulse text-blue2")}>{throughputOf(benchmark, t)}</p>
               ) : (
@@ -499,7 +498,7 @@ export default function RunDetailPage() {
               )}
             </Stat>
             {firstWord && (
-              <Stat label={t("runs.firstToken")}>
+              <Stat tip={t("tips.runDetailPage.firstWord")} label={t("runs.firstToken")}>
                 <p className={READING}>{firstWord}</p>
               </Stat>
             )}

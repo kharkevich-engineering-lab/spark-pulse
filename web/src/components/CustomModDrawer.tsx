@@ -3,7 +3,7 @@
 import { useState, useEffect, useCallback } from "react";
 import { useI18n } from "@/lib/i18n";
 import { Save, Trash2, X } from "lucide-react";
-import { Button, ConfirmModal, IconButton } from "@/ui";
+import { Button, ConfirmModal, IconButton, Tip } from "@/ui";
 import type { CustomModInfo, ModFileMap } from "@/lib/types";
 import SlideDrawer from "./SlideDrawer";
 
@@ -92,12 +92,12 @@ export default function CustomModDrawer({
               <ul className="space-y-1">
                 {allFiles.map((f) => (
                   <li key={f}>
-                    <button onClick={() => setSelectedFile(f)}
+                    <Tip text={t("tips.customModDrawer.pickModFile")}><button onClick={() => setSelectedFile(f)}
                       className={`w-full text-left px-2 py-1 rounded text-xs font-mono transition-colors truncate ${
                         selectedFile === f ? "bg-primary/15 text-blue2" : "hover:bg-surface-hover text-text-muted"
                       }`}>
                       {f}
-                    </button>
+                    </button></Tip>
                   </li>
                 ))}
               </ul>
@@ -110,13 +110,13 @@ export default function CustomModDrawer({
           <div className="flex-1 flex flex-col min-w-0 p-4">
             <div className="flex-1 min-h-0">
               {selectedFile ? (
-                <textarea
+                <Tip text={t("tips.customModDrawer.modFileText")}><textarea
                   value={fileMap[selectedFile] || ""}
                   onChange={(e) => handleFileChange(e.target.value)}
                   className="w-full h-full px-4 py-3 rounded-sm bg-bg border border-border focus:border-primary focus:outline-none font-mono text-sm resize-none"
                   spellCheck={false}
                   placeholder={t("customFiles.scriptPlaceholder")}
-                />
+                /></Tip>
               ) : (
                 <div className="flex items-center justify-center h-full text-muted text-[14px]">
                   {t("customFiles.selectFile")}

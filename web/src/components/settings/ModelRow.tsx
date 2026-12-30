@@ -25,7 +25,7 @@ function ModelRowBody({ row, untagged }: { row: RowDef; untagged?: boolean }) {
       <SettingRowView row={row} untagged={untagged} end>
         {(wiring) => (
           <div className="min-[760px]:flex min-[760px]:justify-end">
-            <Toggle id={wiring.id} on={Boolean(value)} onChange={(next) => set(path, next)} label={name} disabled={wiring.disabled} />
+            <Toggle tip={t("tips.modelRow.rowSwitch")} id={wiring.id} on={Boolean(value)} onChange={(next) => set(path, next)} label={name} disabled={wiring.disabled} />
           </div>
         )}
       </SettingRowView>
@@ -50,7 +50,7 @@ function ModelRowBody({ row, untagged }: { row: RowDef; untagged?: boolean }) {
     return (
       <SettingRowView row={row} untagged={untagged}>
         {(wiring) => (
-          <Segmented
+          <Segmented tip={t("tips.modelRow.rowChoice")}
             aria-describedby={wiring["aria-describedby"]}
             disabled={wiring.disabled}
             label={name}

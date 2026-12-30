@@ -169,7 +169,7 @@ function ToolList({ endpoint, count }: { endpoint: string; count: number | null 
             <ErrorLine>{t("settingsPage.toolsFailed", { endpoint })}</ErrorLine>
           ) : (
             <>
-              <SearchInput
+              <SearchInput tip={t("tips.mcpPanel.filterTools")}
                 value={filter}
                 onChange={setFilter}
                 label={t("settingsForm.mcp.filterTools")}
