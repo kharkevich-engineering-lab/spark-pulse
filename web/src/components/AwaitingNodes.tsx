@@ -90,7 +90,7 @@ export default function AwaitingNodes({ nodes, onChanged }: AwaitingNodesProps) 
                 <KeyValues items={items} />
               </div>
               <div className="flex shrink-0 gap-2">
-                <Button
+                <Button tip={t("tips.awaitingNodes.admitNode")}
                   size="sm"
                   variant="primary"
                   icon={Check}
@@ -100,7 +100,7 @@ export default function AwaitingNodes({ nodes, onChanged }: AwaitingNodesProps) 
                 >
                   {t("nodes.awaiting.admit")}
                 </Button>
-                <Button
+                <Button tip={t("tips.awaitingNodes.denyNode")}
                   size="sm"
                   variant="danger"
                   icon={X}

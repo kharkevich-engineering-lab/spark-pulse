@@ -74,7 +74,7 @@ export default function WaitingRunRow({ waiting, onCancel }: WaitingRunRowProps)
         </div>
         {!deploying && (
           <div className="shrink-0">
-            <Button size="sm" icon={X} onClick={onCancel} aria-label={t("runs.cancelWaiting", { name: entry.name })}>
+            <Button tip={t("tips.waitingRunRow.cancelWaiting")} size="sm" icon={X} onClick={onCancel} aria-label={t("runs.cancelWaiting", { name: entry.name })}>
               {t("runs.cancel")}
             </Button>
           </div>

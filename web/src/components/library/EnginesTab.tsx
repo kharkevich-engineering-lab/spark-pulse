@@ -665,12 +665,12 @@ export default function EnginesTab({ images: imagesQuery, pullOpen = false, onPu
               {wide ? (
                 <Table data-testid="engines-table">
                   <THead>
-                    <Th {...sortable("engine")}>{t("engines.colEngine")}</Th>
-                    <Th {...sortable("version")}>{t("engines.colVersion")}</Th>
-                    <Th {...sortable("image")}>{t("engines.colImage")}</Th>
-                    <Th>{t("engines.colStatus")}</Th>
-                    <Th numeric {...sortable("size")}>{t("engines.colSize")}</Th>
-                    <Th>{t("engines.colEnabled")}</Th>
+                    <Th tip={t("tips.enginesTab.engineName")} {...sortable("engine")}>{t("engines.colEngine")}</Th>
+                    <Th tip={t("tips.enginesTab.engineVersion")} {...sortable("version")}>{t("engines.colVersion")}</Th>
+                    <Th tip={t("tips.enginesTab.engineImage")} {...sortable("image")}>{t("engines.colImage")}</Th>
+                    <Th tip={t("tips.enginesTab.engineStatus")}>{t("engines.colStatus")}</Th>
+                    <Th tip={t("tips.enginesTab.engineSize")} numeric {...sortable("size")}>{t("engines.colSize")}</Th>
+                    <Th tip={t("tips.enginesTab.engineEnabled")}>{t("engines.colEnabled")}</Th>
                     <Th srOnly>{t("engines.colActions")}</Th>
                   </THead>
                   <tbody>
@@ -769,10 +769,10 @@ export default function EnginesTab({ images: imagesQuery, pullOpen = false, onPu
               )}
             </Field>
             <div className="flex justify-end gap-2">
-              <Button type="button" onClick={() => onPullOpenChange?.(false)}>
+              <Button tip={null} type="button" onClick={() => onPullOpenChange?.(false)}>
                 {t("common.cancel")}
               </Button>
-              <Button
+              <Button tip={t("tips.enginesTab.pullImage")}
                 type="submit"
                 variant="primary"
                 icon={ArrowDownToLine}

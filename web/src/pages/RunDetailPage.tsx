@@ -417,7 +417,7 @@ export default function RunDetailPage() {
         actions={
           <>
             {live && benchmarkKind(run.serves) !== null && (
-              <Button
+              <Button tip={t("tips.runDetailPage.benchmark")}
                 icon={Flame}
                 onClick={() => setBenchmarkOpen(true)}
                 disabled={run.status !== "running" || measuring}
@@ -427,7 +427,7 @@ export default function RunDetailPage() {
               </Button>
             )}
             {live && config?.playground_enabled && playable(run.serves) && (
-              <Button
+              <Button tip={t("tips.runDetailPage.tryIt")}
                 icon={FlaskConical}
                 onClick={() => navigate(`/playground?run=${encodeURIComponent(run.id)}`)}
                 disabled={run.status !== "running"}
@@ -435,11 +435,11 @@ export default function RunDetailPage() {
                 {t("runs.tryIt")}
               </Button>
             )}
-            <Button
+            <Button tip={t("tips.runDetailPage.teardown")}
+              title={settling ? t("runs.settling") : undefined}
               variant="danger"
               icon={TeardownIcon}
               disabled={settling}
-              title={settling ? t("runs.settling") : label}
               onClick={() => setConfirming(true)}
             >
               {label}
@@ -569,7 +569,7 @@ export default function RunDetailPage() {
           title={t("runs.recentEvents")}
           actions={
             timeline.events.length > RECENT_EVENTS ? (
-              <Button size="sm" variant="ghost" onClick={() => setTab("events")}>
+              <Button tip={t("tips.runDetailPage.allEvents")} size="sm" variant="ghost" onClick={() => setTab("events")}>
                 {t("runs.allEvents")}
               </Button>
             ) : undefined

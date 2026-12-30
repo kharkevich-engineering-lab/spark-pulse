@@ -128,12 +128,12 @@ function LiveRuns({ runs, nodes, now, colors, t }: { runs: Deployment[]; nodes: 
       <table className="w-full border-collapse text-[13px]" data-testid="overview-runs">
         <thead>
           <tr className="text-left text-[10.5px] uppercase tracking-[0.08em] text-muted">
-            <Th {...sortable("run")}>{t("overview.colRun")}</Th>
-            <Th {...sortable("phase")}>{t("overview.colPhase")}</Th>
-            <Th {...sortable("engine")}>{t("overview.colEngine")}</Th>
-            <Th {...sortable("nodes")}>{t("overview.colNodes")}</Th>
-            <Th {...sortable("port")}>{t("overview.colPort")}</Th>
-            <Th {...sortable("up")}>{t("overview.colUp")}</Th>
+            <Th tip={t("tips.overviewPage.liveColRun")} {...sortable("run")}>{t("overview.colRun")}</Th>
+            <Th tip={t("tips.overviewPage.liveColPhase")} {...sortable("phase")}>{t("overview.colPhase")}</Th>
+            <Th tip={t("tips.overviewPage.liveColEngine")} {...sortable("engine")}>{t("overview.colEngine")}</Th>
+            <Th tip={t("tips.overviewPage.liveColNodes")} {...sortable("nodes")}>{t("overview.colNodes")}</Th>
+            <Th tip={t("tips.overviewPage.liveColPort")} {...sortable("port")}>{t("overview.colPort")}</Th>
+            <Th tip={t("tips.overviewPage.liveColUp")} {...sortable("up")}>{t("overview.colUp")}</Th>
           </tr>
         </thead>
         <tbody>
@@ -192,11 +192,11 @@ function RecentRuns({ runs, t }: { runs: Deployment[]; t: T }) {
       <table className="w-full border-collapse text-[13px]" data-testid="overview-recent">
         <thead>
           <tr className="text-left text-[10.5px] uppercase tracking-[0.08em] text-muted">
-            <Th {...sortable("run")}>{t("overview.colRun")}</Th>
-            <Th {...sortable("phase")}>{t("overview.colPhase")}</Th>
-            <Th {...sortable("engine")}>{t("overview.colEngine")}</Th>
-            <Th {...sortable("ended")}>{t("overview.colEnded")}</Th>
-            <Th {...sortable("lasted")}>{t("overview.colLasted")}</Th>
+            <Th tip={t("tips.overviewPage.recentColRun")} {...sortable("run")}>{t("overview.colRun")}</Th>
+            <Th tip={t("tips.overviewPage.recentColPhase")} {...sortable("phase")}>{t("overview.colPhase")}</Th>
+            <Th tip={t("tips.overviewPage.recentColEngine")} {...sortable("engine")}>{t("overview.colEngine")}</Th>
+            <Th tip={t("tips.overviewPage.recentColEnded")} {...sortable("ended")}>{t("overview.colEnded")}</Th>
+            <Th tip={t("tips.overviewPage.recentColLasted")} {...sortable("lasted")}>{t("overview.colLasted")}</Th>
           </tr>
         </thead>
         <tbody>
@@ -368,7 +368,7 @@ export default function OverviewPage() {
             : undefined
         }
         actions={
-          <Button variant="primary" icon={Rocket} onClick={openCommandPalette}>
+          <Button tip={t("tips.overviewPage.deploy")} variant="primary" icon={Rocket} onClick={openCommandPalette}>
             {t("overview.deploy")}
           </Button>
         }
@@ -423,7 +423,7 @@ export default function OverviewPage() {
               icon={Terminal}
               hint={t("overview.noRunsHint", { shortcut: paletteShortcut() })}
               action={
-                <Button size="sm" onClick={() => navigate("/recipes")}>
+                <Button tip={t("tips.overviewPage.browseRecipes")} size="sm" onClick={() => navigate("/recipes")}>
                   {t("overview.browseRecipes")}
                 </Button>
               }

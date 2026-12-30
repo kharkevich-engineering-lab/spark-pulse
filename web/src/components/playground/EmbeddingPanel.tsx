@@ -34,7 +34,7 @@ export default function EmbeddingPanel({ run }: { run: PlaygroundRun }) {
   return (
     <div className="space-y-4" data-testid="embedding-panel">
       <div className="grid gap-3 min-[900px]:grid-cols-2">
-        <Field label={t("playground.embedding.first")}>
+        <Field tip={t("tips.embeddingPanel.embeddingText")} label={t("playground.embedding.first")}>
           {(p) => <Textarea {...p} rows={3} value={first} onChange={(e) => setFirst(e.target.value)} />}
         </Field>
         <Field label={t("playground.embedding.second")} hint={t("playground.embedding.secondHint")}>
@@ -42,7 +42,7 @@ export default function EmbeddingPanel({ run }: { run: PlaygroundRun }) {
         </Field>
       </div>
       <div className="flex flex-wrap items-center gap-2">
-        <Button variant="primary" loading={busy} disabled={!first.trim()} onClick={() => void go()}>
+        <Button tip={t("tips.embeddingPanel.embed")} variant="primary" loading={busy} disabled={!first.trim()} onClick={() => void go()}>
           {t("playground.embedding.embed")}
         </Button>
         {busy && <Button tip={t("playground.stopTip")} onClick={() => stop()}>{t("playground.stop")}</Button>}

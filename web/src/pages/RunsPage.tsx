@@ -194,7 +194,7 @@ export default function RunsPage() {
         title={t("runs.heading")}
         description={t("runs.counts", { live: live.length, finished: finished.length })}
         actions={
-          <Button variant="primary" icon={Rocket} onClick={openCommandPalette}>
+          <Button tip={t("tips.runsPage.deploy")} variant="primary" icon={Rocket} onClick={openCommandPalette}>
             {t("overview.deploy")}
           </Button>
         }

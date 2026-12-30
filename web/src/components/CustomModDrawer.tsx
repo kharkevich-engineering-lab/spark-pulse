@@ -73,10 +73,10 @@ export default function CustomModDrawer({
       }
       actions={
         <>
-          <Button size="sm" variant="danger" icon={Trash2} onClick={() => setShowDelete(true)}>
+          <Button tip={t("tips.customModDrawer.deleteMod")} size="sm" variant="danger" icon={Trash2} onClick={() => setShowDelete(true)}>
             {t("common.delete")}
           </Button>
-          <Button size="sm" variant="primary" icon={Save} loading={saving} onClick={handleSave}>
+          <Button tip={null} size="sm" variant="primary" icon={Save} loading={saving} onClick={handleSave}>
             {saving ? t("common.saving") : t("common.save")}
           </Button>
           <IconButton size="sm" icon={X} label={t("common.close")} onClick={onClose} className="border-transparent text-muted hover:text-text hover:border-line" />

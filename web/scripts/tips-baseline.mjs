@@ -38,7 +38,7 @@ function openingTags(text, name) {
 
 const found = {};
 for (const file of ["pages", "components"].flatMap((dir) => sources(join(SRC, dir))).sort()) {
-  const text = readFileSync(file, "utf8");
+  const text = readFileSync(file, "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
   const count = Object.entries(EXPLAINED_BY).reduce(
     (sum, [name, explained]) => sum + openingTags(text, name).filter((tag) => !explained.test(tag)).length,
     0,

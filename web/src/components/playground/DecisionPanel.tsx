@@ -76,12 +76,12 @@ export default function DecisionPanel({ run }: { run: PlaygroundRun }) {
             <IconButton icon={X} label={t("playground.decision.remove")} onClick={() => setRows((all) => all.filter((_, k) => k !== i))} />
           </div>
         ))}
-        <Button size="sm" icon={Plus} onClick={() => setRows((all) => [...all, { type: "choice", text: "", options: "" }])}>
+        <Button tip={t("tips.decisionPanel.addQuestion")} size="sm" icon={Plus} onClick={() => setRows((all) => [...all, { type: "choice", text: "", options: "" }])}>
           {t("playground.decision.add")}
         </Button>
       </div>
       <div className="flex flex-wrap items-center gap-2">
-        <Button variant="primary" loading={busy} disabled={!state.trim() || rows.every((r) => !r.text.trim())} onClick={() => void go()}>
+        <Button tip={t("tips.decisionPanel.askDecision")} variant="primary" loading={busy} disabled={!state.trim() || rows.every((r) => !r.text.trim())} onClick={() => void go()}>
           {t("playground.decision.ask")}
         </Button>
         {busy && <Button tip={t("playground.stopTip")} onClick={() => stop()}>{t("playground.stop")}</Button>}

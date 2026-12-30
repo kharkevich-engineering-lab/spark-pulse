@@ -196,10 +196,10 @@ export default function BenchmarkLauncher({ run, onClose, onStarted, enabled = t
       icon={<Flame size={20} className="text-blue2" />}
       actions={
         <>
-          <Button size="sm" onClick={onClose} disabled={running}>
+          <Button tip={null} size="sm" onClick={onClose} disabled={running}>
             {t("common.cancel")}
           </Button>
-          <Button
+          <Button tip={t("tips.benchmarkLauncher.start")}
             size="sm"
             variant="primary"
             loading={running}
@@ -249,7 +249,7 @@ export default function BenchmarkLauncher({ run, onClose, onStarted, enabled = t
               {t(kind === "video" ? "benchmarking.videoHint" : "benchmarking.imageHint")}
             </p>
             <div className="flex flex-wrap gap-3">
-              <Field label={t(kind === "video" ? "benchmarking.clips" : "benchmarking.pictures")}>
+              <Field tip={t("tips.benchmarkLauncher.mediaRequests")} label={t(kind === "video" ? "benchmarking.clips" : "benchmarking.pictures")}>
                 {(control) => (
                   <Input
                     {...control}
@@ -264,7 +264,7 @@ export default function BenchmarkLauncher({ run, onClose, onStarted, enabled = t
                   />
                 )}
               </Field>
-              <Field label={t("benchmarking.size")}>
+              <Field tip={t("tips.benchmarkLauncher.mediaSize")} label={t("benchmarking.size")}>
                 {(control) => (
                   <Input
                     {...control}
@@ -277,7 +277,7 @@ export default function BenchmarkLauncher({ run, onClose, onStarted, enabled = t
                   />
                 )}
               </Field>
-              <Field label={t("benchmarking.steps")}>
+              <Field tip={t("tips.benchmarkLauncher.mediaSteps")} label={t("benchmarking.steps")}>
                 {(control) => (
                   <Input
                     {...control}
@@ -292,7 +292,7 @@ export default function BenchmarkLauncher({ run, onClose, onStarted, enabled = t
                 )}
               </Field>
               {kind === "video" && (
-                <Field label={t("benchmarking.clipSeconds")}>
+                <Field tip={t("tips.benchmarkLauncher.clipSeconds")} label={t("benchmarking.clipSeconds")}>
                   {(control) => (
                     <Input
                       {...control}
@@ -322,7 +322,7 @@ export default function BenchmarkLauncher({ run, onClose, onStarted, enabled = t
                   ["benchmarking.textWords", words, setWords, "128"],
                 ] as const
               ).map(([label, value, set, placeholder]) => (
-                <Field key={label} label={t(label)}>
+                <Field tip={t("tips.benchmarkLauncher.embeddingSetting")} key={label} label={t(label)}>
                   {(control) => (
                     <Input
                       {...control}
@@ -345,7 +345,7 @@ export default function BenchmarkLauncher({ run, onClose, onStarted, enabled = t
           <div className="space-y-3" data-testid="benchmark-speech-fields">
             <p className="text-[13px] text-muted">{t("benchmarking.speechHint")}</p>
             <div className="flex flex-wrap gap-3">
-              <Field label={t("benchmarking.phrases")}>
+              <Field tip={t("tips.benchmarkLauncher.speechRequests")} label={t("benchmarking.phrases")}>
                 {(control) => (
                   <Input
                     {...control}
@@ -360,7 +360,7 @@ export default function BenchmarkLauncher({ run, onClose, onStarted, enabled = t
                   />
                 )}
               </Field>
-              <Field label={t("benchmarking.voice")}>
+              <Field tip={t("tips.benchmarkLauncher.speechVoice")} label={t("benchmarking.voice")}>
                 {(control) => (
                   <Input
                     {...control}
@@ -373,7 +373,7 @@ export default function BenchmarkLauncher({ run, onClose, onStarted, enabled = t
                   />
                 )}
               </Field>
-              <Field label={t("benchmarking.language")}>
+              <Field tip={t("tips.benchmarkLauncher.speechLanguage")} label={t("benchmarking.language")}>
                 {(control) => (
                   <Input
                     {...control}
@@ -387,7 +387,7 @@ export default function BenchmarkLauncher({ run, onClose, onStarted, enabled = t
                 )}
               </Field>
             </div>
-            <Field label={t("benchmarking.phrase")}>
+            <Field tip={t("tips.benchmarkLauncher.speechText")} label={t("benchmarking.phrase")}>
               {(control) => (
                 <Input
                   {...control}
@@ -405,7 +405,7 @@ export default function BenchmarkLauncher({ run, onClose, onStarted, enabled = t
           <div className="space-y-3" data-testid="benchmark-transcription-fields">
             <p className="text-[13px] text-muted">{t("benchmarking.transcriptionHint")}</p>
             <div className="flex flex-wrap gap-3">
-              <Field label={t("benchmarking.transcriptions")}>
+              <Field tip={t("tips.benchmarkLauncher.transcriptionRequests")} label={t("benchmarking.transcriptions")}>
                 {(control) => (
                   <Input
                     {...control}
@@ -420,7 +420,7 @@ export default function BenchmarkLauncher({ run, onClose, onStarted, enabled = t
                   />
                 )}
               </Field>
-              <Field label={t("benchmarking.recording")}>
+              <Field tip={t("tips.benchmarkLauncher.transcriptionRecording")} label={t("benchmarking.recording")}>
                 {(control) => (
                   <Select {...control} value={language} onChange={(e) => setLanguage(e.target.value)}>
                     <option value="">{t("benchmarking.recordingEn")}</option>
@@ -428,7 +428,7 @@ export default function BenchmarkLauncher({ run, onClose, onStarted, enabled = t
                   </Select>
                 )}
               </Field>
-              <Field label={t("benchmarking.api")}>
+              <Field tip={t("tips.benchmarkLauncher.transcriptionApi")} label={t("benchmarking.api")}>
                 {(control) => (
                   <Select {...control} value={api} onChange={(e) => setApi(e.target.value)}>
                     <option value="auto">{t("benchmarking.apiAuto")}</option>
@@ -445,7 +445,7 @@ export default function BenchmarkLauncher({ run, onClose, onStarted, enabled = t
           <div className="space-y-3" data-testid="benchmark-decision-fields">
             <p className="text-[13px] text-muted">{t("benchmarking.decisionHint")}</p>
             <div className="flex flex-wrap gap-3">
-              <Field label={t("benchmarking.questionSet")}>
+              <Field tip={t("tips.benchmarkLauncher.decisionQuestions")} label={t("benchmarking.questionSet")}>
                 {(control) => (
                   <Select {...control} value={language} onChange={(e) => setLanguage(e.target.value)}>
                     <option value="">{t("benchmarking.questionSetAll")}</option>
@@ -454,7 +454,7 @@ export default function BenchmarkLauncher({ run, onClose, onStarted, enabled = t
                   </Select>
                 )}
               </Field>
-              <Field label={t("benchmarking.questionBatch")}>
+              <Field tip={t("tips.benchmarkLauncher.decisionBatch")} label={t("benchmarking.questionBatch")}>
                 {(control) => (
                   <Input
                     {...control}
@@ -477,7 +477,7 @@ export default function BenchmarkLauncher({ run, onClose, onStarted, enabled = t
           <div className="space-y-3" data-testid="benchmark-music-fields">
             <p className="text-[13px] text-muted">{t("benchmarking.musicHint")}</p>
             <div className="flex flex-wrap gap-3">
-              <Field label={t("benchmarking.songs")}>
+              <Field tip={t("tips.benchmarkLauncher.musicRequests")} label={t("benchmarking.songs")}>
                 {(control) => (
                   <Input
                     {...control}
@@ -492,7 +492,7 @@ export default function BenchmarkLauncher({ run, onClose, onStarted, enabled = t
                   />
                 )}
               </Field>
-              <Field label={t("benchmarking.songSeconds")}>
+              <Field tip={t("tips.benchmarkLauncher.musicSeconds")} label={t("benchmarking.songSeconds")}>
                 {(control) => (
                   <Input
                     {...control}
@@ -508,7 +508,7 @@ export default function BenchmarkLauncher({ run, onClose, onStarted, enabled = t
                 )}
               </Field>
             </div>
-            <Field label={t("benchmarking.songStyle")}>
+            <Field tip={t("tips.benchmarkLauncher.musicStyle")} label={t("benchmarking.songStyle")}>
               {(control) => (
                 <Input
                   {...control}
@@ -585,7 +585,7 @@ export default function BenchmarkLauncher({ run, onClose, onStarted, enabled = t
                         ["runs", "benchmarking.advRuns"],
                       ] as const
                     ).map(([key, label]) => (
-                      <Field key={key} label={t(label)}>
+                      <Field tip={t("tips.benchmarkLauncher.chatSetting")} key={key} label={t(label)}>
                         {(control) => (
                           <Input
                             {...control}

@@ -47,7 +47,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
             <p className="text-text-muted mb-4">
               {this.state.error?.message || translate("en", "errorBoundary.unexpected")}
             </p>
-            <Button variant="primary" icon={RefreshCw} onClick={this.resetErrorBoundary}>
+            <Button tip={translate("en", "tips.errorBoundary.tryAgain")} variant="primary" icon={RefreshCw} onClick={this.resetErrorBoundary}>
               {translate("en", "errorBoundary.tryAgain")}
             </Button>
           </div>
@@ -69,7 +69,7 @@ export const DefaultErrorFallback: React.FC = () => {
       <AlertCircle size={48} className="mx-auto mb-4 text-danger" />
       <h2 className="text-xl font-bold mb-2">{t("errorBoundary.heading")}</h2>
       <p className="text-text-muted mb-4">{t("errorBoundary.pageBody")}</p>
-      <Button variant="primary" icon={RefreshCw} onClick={() => window.location.reload()}>
+      <Button tip={null} variant="primary" icon={RefreshCw} onClick={() => window.location.reload()}>
         {t("errorBoundary.reload")}
       </Button>
     </div>

@@ -52,10 +52,10 @@ export default function FleetPage() {
         }
         actions={
           <>
-            <Button icon={KeyRound} onClick={() => setJoinOpen(true)}>
+            <Button tip={t("tips.fleetPage.joinCommand")} icon={KeyRound} onClick={() => setJoinOpen(true)}>
               {t("nodes.join.action")}
             </Button>
-            <Button variant="primary" icon={Plus} onClick={() => setAddOpen(true)}>
+            <Button tip={t("tips.fleetPage.addNode")} variant="primary" icon={Plus} onClick={() => setAddOpen(true)}>
               {t("nodes.addNode")}
             </Button>
           </>

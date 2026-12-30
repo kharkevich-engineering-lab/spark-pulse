@@ -224,13 +224,13 @@ export default function ChatPanel({ run }: { run: PlaygroundRun }) {
           }
         >
       <div className="grid gap-3 pb-1 min-[600px]:grid-cols-2 min-[1000px]:grid-cols-[2fr_1fr_1fr_1fr]">
-          <Field label={t("playground.chat.system")}>
+          <Field tip={t("tips.chatPanel.systemPrompt")} label={t("playground.chat.system")}>
             {(p) => <Input {...p} value={system} onChange={(e) => setSystem(e.target.value)} />}
           </Field>
-          <Field label={t("playground.chat.maxTokens")}>
+          <Field tip={t("tips.chatPanel.maxTokens")} label={t("playground.chat.maxTokens")}>
             {(p) => <Input {...p} type="number" min={1} max={MAX_TOKENS} value={maxTokens} onChange={(e) => setMaxTokens(e.target.value)} />}
           </Field>
-          <Field label={t("playground.chat.temperature")}>
+          <Field tip={t("tips.chatPanel.temperature")} label={t("playground.chat.temperature")}>
             {(p) => (
               <Input {...p} type="number" min={0} max={2} step={0.1} placeholder={t("playground.chat.modelDefault")} value={temperature} onChange={(e) => setTemperature(e.target.value)} />
             )}

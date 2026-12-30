@@ -89,7 +89,7 @@ function NodeReach({ node }: { node: ClusterNode }) {
     <Section
       title={t("nodesPage.reachTitle")}
       actions={
-        <Button size="sm" icon={Globe} onClick={check} disabled={busy}>
+        <Button tip={t("tips.nodeDetailPage.checkReach")} size="sm" icon={Globe} onClick={check} disabled={busy}>
           {busy ? t("nodesPage.reachChecking") : t("nodesPage.reachCheck")}
         </Button>
       }
@@ -429,10 +429,10 @@ export default function NodeDetailPage() {
               title={t("fleet.doctorSection")}
               actions={
                 <>
-                  <Button size="sm" variant="ghost" aria-expanded={historyOpen} onClick={() => setHistoryOpen((v) => !v)}>
+                  <Button tip={t("tips.nodeDetailPage.toggleDoctorHistory")} size="sm" variant="ghost" aria-expanded={historyOpen} onClick={() => setHistoryOpen((v) => !v)}>
                     {historyOpen ? t("doctorHistory.hide") : t("doctorHistory.show")}
                   </Button>
-                  <Button
+                  <Button tip={t("tips.nodeDetailPage.runChecks")}
                     size="sm"
                     icon={checksRun > 0 ? RefreshCw : Stethoscope}
                     onClick={() => setChecksRun((n) => n + 1)}
@@ -460,7 +460,7 @@ export default function NodeDetailPage() {
                 title={t("helper.title")}
                 actions={
                   helper && (
-                    <Button size="sm" icon={Wrench} onClick={() => setInstallingHelper(true)}>
+                    <Button tip={t("tips.nodeDetailPage.installHelper")} size="sm" icon={Wrench} onClick={() => setInstallingHelper(true)}>
                       {t(helperNeedsInstall(helper) ? "helper.install.install" : "helper.install.reinstall")}
                     </Button>
                   )

@@ -157,7 +157,7 @@ export default function GpuClockLimit({
         )}
         {!data.measuring && (
         <div className="flex flex-wrap items-center gap-2">
-          <Button
+          <Button tip={t("tips.gpuClockLimit.applyRecommended")}
             size="sm"
             disabled={busy || limit === data.recommended_mhz}
             onClick={() => void apply(data.recommended_mhz)}
@@ -165,21 +165,21 @@ export default function GpuClockLimit({
             {t("gpuClock.applyRecommended", { mhz: mhz(data.recommended_mhz) })}
           </Button>
           {draft === null && (
-            <Button size="sm" disabled={busy} onClick={() => setDraft(limit > 0 ? String(limit) : "")}>
+            <Button tip={t("tips.gpuClockLimit.otherValue")} size="sm" disabled={busy} onClick={() => setDraft(limit > 0 ? String(limit) : "")}>
               {t("gpuClock.other")}
             </Button>
           )}
           {idle && (
-            <Button size="sm" disabled={busy} onClick={() => void apply(limit)}>
+            <Button tip={t("tips.gpuClockLimit.applyAgain")} size="sm" disabled={busy} onClick={() => void apply(limit)}>
               {t("gpuClock.applyAgain")}
             </Button>
           )}
           {limit > 0 ? (
-            <Button size="sm" disabled={busy} onClick={() => void apply(0)}>
+            <Button tip={t("tips.gpuClockLimit.removeLimit")} size="sm" disabled={busy} onClick={() => void apply(0)}>
               {t("gpuClock.remove")}
             </Button>
           ) : (
-            <Button size="sm" disabled={busy} onClick={() => void apply(0)}>
+            <Button tip={t("tips.gpuClockLimit.resetClocks")} size="sm" disabled={busy} onClick={() => void apply(0)}>
               {t("gpuClock.reset")}
             </Button>
           )}
@@ -205,10 +205,10 @@ export default function GpuClockLimit({
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
             />
-            <Button size="sm" type="submit" disabled={busy || !inRange}>
+            <Button tip={t("tips.gpuClockLimit.applyTyped")} size="sm" type="submit" disabled={busy || !inRange}>
               {t("gpuClock.apply")}
             </Button>
-            <Button size="sm" disabled={busy} onClick={() => { setDraft(null); setError(""); }}>
+            <Button tip={null} size="sm" disabled={busy} onClick={() => { setDraft(null); setError(""); }}>
               {t("common.cancel")}
             </Button>
             <span className="text-[12.5px] text-muted">{t("gpuClock.range", { min: mhz(data.min_mhz), max: mhz(max) })}</span>

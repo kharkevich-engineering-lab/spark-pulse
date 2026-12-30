@@ -197,10 +197,10 @@ export default function NewModModal({
         title={t("newMod.title")}
         actions={
           <>
-            <Button size="sm" onClick={handleCancel}>
+            <Button tip={null} size="sm" onClick={handleCancel}>
               {t("common.cancel")}
             </Button>
-            <Button
+            <Button tip={t("tips.newModModal.createMod")}
               size="sm"
               variant="primary"
               icon={Save}
@@ -214,7 +214,7 @@ export default function NewModModal({
         }
       >
         <div className="space-y-4">
-          <Field label={t("newMod.name")}>
+          <Field tip={t("tips.newModModal.modName")} label={t("newMod.name")}>
             {(control) => (
               <Input
                 {...control}
@@ -251,7 +251,7 @@ export default function NewModModal({
           <div>
             <div className="flex items-center justify-between mb-2">
               <p className="text-[13px] font-medium">{t("newMod.files")}</p>
-              <Button size="sm" onClick={addFile}>
+              <Button tip={t("tips.newModModal.addFile")} size="sm" onClick={addFile}>
                 {t("newMod.addFile")}
               </Button>
             </div>

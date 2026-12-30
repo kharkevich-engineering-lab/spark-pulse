@@ -46,7 +46,7 @@ export default function GpuWiredLimit({
       <div className="flex flex-wrap items-center gap-2">
         {limitMb > 0 ? <span className="font-mono tabular-nums">{formatMb(limitMb)}</span> : t("nodeGpu.wiredLimitDefault")}
         {canSet && draft === null && (
-          <Button size="sm" onClick={() => setDraft(limitMb > 0 ? String(limitMb / 1024) : "")}>
+          <Button tip={t("tips.gpuWiredLimit.change")} size="sm" onClick={() => setDraft(limitMb > 0 ? String(limitMb / 1024) : "")}>
             {t("nodeGpu.wiredLimitChange")}
           </Button>
         )}
@@ -72,15 +72,15 @@ export default function GpuWiredLimit({
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
           />
-          <Button size="sm" type="submit" disabled={busy || !(draftMb > 0)}>
+          <Button tip={t("tips.gpuWiredLimit.apply")} size="sm" type="submit" disabled={busy || !(draftMb > 0)}>
             {t("nodeGpu.wiredLimitApply")}
           </Button>
           {limitMb > 0 && (
-            <Button size="sm" disabled={busy} onClick={() => void apply(0)}>
+            <Button tip={t("tips.gpuWiredLimit.letMacosChoose")} size="sm" disabled={busy} onClick={() => void apply(0)}>
               {t("nodeGpu.wiredLimitReset")}
             </Button>
           )}
-          <Button size="sm" disabled={busy} onClick={() => { setDraft(null); setError(""); }}>
+          <Button tip={null} size="sm" disabled={busy} onClick={() => { setDraft(null); setError(""); }}>
             {t("common.cancel")}
           </Button>
         </form>

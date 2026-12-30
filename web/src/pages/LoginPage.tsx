@@ -34,7 +34,7 @@ export default function LoginPage() {
           />
           <p className="mb-6 text-[15px] text-muted">{t("login.prompt")}</p>
 
-          <Button variant="primary" onClick={login}>
+          <Button tip={t("tips.loginPage.signIn")} variant="primary" onClick={login}>
             {t("login.signIn")}
           </Button>
         </div>

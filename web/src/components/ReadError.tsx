@@ -29,7 +29,7 @@ export default function ReadError({
       {onRetry && (
         <>
           {" "}
-          <Button size="sm" variant="ghost" onClick={() => void onRetry()}>
+          <Button tip={null} size="sm" variant="ghost" onClick={() => void onRetry()}>
             {t("readErrors.retry")}
           </Button>
         </>

@@ -31,10 +31,10 @@ export default function LoraList({ loras, "data-testid": testId }: { loras?: Rec
     >
       <Table>
         <THead>
-          <Th>{t("loras.path")}</Th>
-          <Th>{t("loras.trigger")}</Th>
-          <Th numeric>{t("loras.scale")}</Th>
-          {byEngine && <Th>{t("loras.engines")}</Th>}
+          <Th tip={t("tips.loraList.loraPath")}>{t("loras.path")}</Th>
+          <Th tip={t("tips.loraList.loraTrigger")}>{t("loras.trigger")}</Th>
+          <Th tip={t("tips.loraList.loraScale")} numeric>{t("loras.scale")}</Th>
+          {byEngine && <Th tip={t("tips.loraList.loraEngines")}>{t("loras.engines")}</Th>}
         </THead>
         <tbody>
           {loras.map((lora) => (

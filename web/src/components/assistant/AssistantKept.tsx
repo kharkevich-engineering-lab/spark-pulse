@@ -94,7 +94,7 @@ export default function AssistantKept({ current, onOpen, onGone }: { current: st
             <p className="text-[12px] text-muted">
               {shelf === "conversations" && talks.data ? t("assistant.keptFor", { days: talks.data.days }) : t("assistant.memoryUse")}
             </p>
-            <Button size="sm" className="shrink-0" onClick={() => setClearing(true)}>
+            <Button tip={t("tips.assistantKept.clearShelf")} size="sm" className="shrink-0" onClick={() => setClearing(true)}>
               {t(shelf === "memory" ? "assistant.forgetAll" : "assistant.removeAll")}
             </Button>
           </div>

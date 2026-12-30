@@ -77,22 +77,22 @@ export default function JoinNodeDialog({ onClose }: JoinNodeDialogProps) {
       actions={
         minted ? (
           <>
-            <Button size="sm" icon={copied ? Check : Copy} onClick={() => void command.copy(minted.command)}>
+            <Button tip={t("tips.joinNodeDialog.copyJoinCommand")} size="sm" icon={copied ? Check : Copy} onClick={() => void command.copy(minted.command)}>
               {copied ? t("common.copied") : t("common.copy")}
             </Button>
-            <Button size="sm" onClick={revoke}>
+            <Button tip={t("tips.joinNodeDialog.revokeJoinCommand")} size="sm" onClick={revoke}>
               {t("nodes.join.revoke")}
             </Button>
-            <Button size="sm" variant="primary" onClick={() => onClose(minted)}>
+            <Button tip={t("tips.joinNodeDialog.closeKeepJoinCommand")} size="sm" variant="primary" onClick={() => onClose(minted)}>
               {t("nodes.join.done")}
             </Button>
           </>
         ) : (
           <>
-            <Button size="sm" onClick={() => onClose(null)}>
+            <Button tip={null} size="sm" onClick={() => onClose(null)}>
               {t("common.cancel")}
             </Button>
-            <Button size="sm" variant="primary" loading={minting} disabled={!name.trim()} onClick={create}>
+            <Button tip={t("tips.joinNodeDialog.createJoinCommand")} size="sm" variant="primary" loading={minting} disabled={!name.trim()} onClick={create}>
               {t("nodes.join.create")}
             </Button>
           </>
@@ -123,7 +123,7 @@ export default function JoinNodeDialog({ onClose }: JoinNodeDialogProps) {
               >
                 {minted.token}
               </pre>
-              <Button size="sm" icon={token.state === "copied" ? Check : Copy} onClick={() => void token.copy(minted.token)}>
+              <Button tip={null} size="sm" icon={token.state === "copied" ? Check : Copy} onClick={() => void token.copy(minted.token)}>
                 {token.state === "copied" ? t("common.copied") : t("nodes.join.copyToken")}
               </Button>
             </div>
@@ -139,7 +139,7 @@ export default function JoinNodeDialog({ onClose }: JoinNodeDialogProps) {
       ) : (
         <div className="space-y-4">
           <p className="text-[14px] text-muted">{t("nodes.join.intro")}</p>
-          <Field label={t("nodes.join.name")}>
+          <Field tip={t("tips.joinNodeDialog.joinNodeName")} label={t("nodes.join.name")}>
             {(control) => (
               <Input
                 {...control}
@@ -152,7 +152,7 @@ export default function JoinNodeDialog({ onClose }: JoinNodeDialogProps) {
               />
             )}
           </Field>
-          <Field label={t("nodes.join.expiry")}>
+          <Field tip={t("tips.joinNodeDialog.joinTokenLifetime")} label={t("nodes.join.expiry")}>
             {(control) => (
               <Select {...control} value={String(ttl)} onChange={(e) => setTtl(Number(e.target.value))}>
                 {TTLS.map((o) => (

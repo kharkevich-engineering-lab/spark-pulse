@@ -150,7 +150,7 @@ export function UpdateMark({ update, compact = false }: { update: UpdateStatus |
                         })}
                       </p>
                     )}
-                    <Button variant="primary" icon={ArrowUpCircle} onClick={() => void begin()}>
+                    <Button tip={t("tips.updateMark.startUpgrade")} variant="primary" icon={ArrowUpCircle} onClick={() => void begin()}>
                       {isBusy ? t("update.upgradeAnyway") : t("update.upgrade", { latest })}
                     </Button>
                   </>
@@ -179,7 +179,7 @@ export function UpdateMark({ update, compact = false }: { update: UpdateStatus |
                 )}
                 <div className="flex items-center gap-3">
                   {commandText && (
-                    <Button size="sm" icon={commands.state === "copied" ? Check : Copy} onClick={() => void commands.copy(commandText)}>
+                    <Button tip={null} size="sm" icon={commands.state === "copied" ? Check : Copy} onClick={() => void commands.copy(commandText)}>
                       {commands.state === "copied" ? t("common.copied") : t("common.copy")}
                     </Button>
                   )}

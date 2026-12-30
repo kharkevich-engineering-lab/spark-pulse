@@ -99,7 +99,7 @@ export default function SettingTrial({
           {t("gpuClock.trial.running", { step: Math.min(trial.step + 1, trial.plan.length), total: trial.plan.length, run: trial.recipe_name })}
         </p>
         <p className="text-[12.5px] text-muted">{t("gpuClock.trial.realUsers")}</p>
-        <Button size="sm" disabled={busy} onClick={() => void act(() => cancelSettingTrial(trial.id))}>
+        <Button tip={t("tips.settingTrial.cancelTrial")} size="sm" disabled={busy} onClick={() => void act(() => cancelSettingTrial(trial.id))}>
           {t("gpuClock.trial.cancel")}
         </Button>
         <ErrorLine>{error}</ErrorLine>
@@ -134,7 +134,7 @@ export default function SettingTrial({
               ))}
             </Select>
           )}
-          <Button
+          <Button tip={t("tips.settingTrial.startTrial")}
             size="sm"
             disabled={busy || limit === tryMhz}
             onClick={() =>
@@ -188,7 +188,7 @@ function Owed({ trial, busy, onStop }: { trial: Trial; busy: boolean; onStop: ()
             {t("gpuClock.trial.owedWhy", { node: n.name, why: trial.restore_why?.[n.node_id] ?? "" })}
           </p>
         ))}
-      <Button size="sm" disabled={busy} onClick={onStop}>
+      <Button tip={t("tips.settingTrial.stopTrying")} size="sm" disabled={busy} onClick={onStop}>
         {t("gpuClock.trial.stopTrying")}
       </Button>
     </div>
@@ -259,7 +259,7 @@ function TrialAnswer({
       {inconclusive && !trial.applied_anyway ? (
         <div className="space-y-1">
           <p className="text-[12.5px] text-muted">{t("gpuClock.trial.putBack")}</p>
-          <Button size="sm" disabled={busy} onClick={onApply}>
+          <Button tip={t("tips.settingTrial.applyAnyway")} size="sm" disabled={busy} onClick={onApply}>
             {t("gpuClock.trial.applyAnyway", { mhz })}
           </Button>
         </div>
@@ -267,10 +267,10 @@ function TrialAnswer({
         <p className="text-[12.5px] text-muted">{t("gpuClock.trial.undone", { before })}</p>
       ) : (
         <div className="flex flex-wrap items-center gap-2">
-          <Button size="sm" disabled={busy} onClick={onKeep}>
+          <Button tip={t("tips.settingTrial.keep")} size="sm" disabled={busy} onClick={onKeep}>
             {t("gpuClock.trial.keep", { mhz: number(trial.value) })}
           </Button>
-          <Button size="sm" disabled={busy} onClick={onUndo}>
+          <Button tip={t("tips.settingTrial.undo")} size="sm" disabled={busy} onClick={onUndo}>
             {t("gpuClock.trial.undo")}
           </Button>
           {ids.length > 1 && (

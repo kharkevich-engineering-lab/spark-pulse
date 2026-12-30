@@ -66,17 +66,17 @@ export default function ImagePanel({ run }: { run: PlaygroundRun }) {
   const src = answer?.decodable ? imageDataUrl(answer.mime, answer.image_base64) : null;
   return (
     <div className="space-y-4" data-testid="image-panel">
-      <Field label={t("playground.image.prompt")}>
+      <Field tip={t("tips.imagePanel.imagePrompt")} label={t("playground.image.prompt")}>
         {(p) => <Textarea {...p} rows={3} value={prompt} onChange={(e) => setPrompt(e.target.value)} />}
       </Field>
       <div className="grid gap-3 min-[600px]:grid-cols-3">
         <Field label={t("playground.image.size")} hint={t("playground.image.sizeHint")}>
           {(p) => <Input {...p} value={size} onChange={(e) => setSize(e.target.value)} />}
         </Field>
-        <Field label={t("playground.image.steps")}>
+        <Field tip={t("tips.imagePanel.imageSteps")} label={t("playground.image.steps")}>
           {(p) => <Input {...p} type="number" min={1} max={100} placeholder={t("playground.image.engineDefault")} value={steps} onChange={(e) => setSteps(e.target.value)} />}
         </Field>
-        <Field label={t("playground.image.seed")}>
+        <Field tip={t("tips.imagePanel.imageSeed")} label={t("playground.image.seed")}>
           {(p) => <Input {...p} type="number" min={0} placeholder={t("playground.image.newEachTime")} value={seed} onChange={(e) => setSeed(e.target.value)} />}
         </Field>
       </div>
@@ -84,7 +84,7 @@ export default function ImagePanel({ run }: { run: PlaygroundRun }) {
         // One line, level with the picker: the field carries no hint, or the
         // button would sit level with the hint instead.
         <div className="flex flex-wrap items-end gap-3">
-          <Field label={t("playground.image.lora")}>
+          <Field tip={t("tips.imagePanel.imageLora")} label={t("playground.image.lora")}>
             {(p) => (
               <Select {...p} value={lora} onChange={(e) => setLora(e.target.value)}>
                 <option value="">{t("playground.image.noLora")}</option>
@@ -97,7 +97,7 @@ export default function ImagePanel({ run }: { run: PlaygroundRun }) {
             )}
           </Field>
           {missing && (
-            <Button onClick={() => setPrompt((was) => `${chosen.trigger} ${was}`.trim())}>
+            <Button tip={t("tips.imagePanel.addTrigger")} onClick={() => setPrompt((was) => `${chosen.trigger} ${was}`.trim())}>
               {t("playground.image.addTrigger", { value: chosen.trigger })}
             </Button>
           )}
@@ -105,7 +105,7 @@ export default function ImagePanel({ run }: { run: PlaygroundRun }) {
         </div>
       )}
       <div className="flex flex-wrap items-center gap-2">
-        <Button variant="primary" loading={busy} disabled={!prompt.trim()} onClick={() => void go()}>
+        <Button tip={t("tips.imagePanel.makePicture")} variant="primary" loading={busy} disabled={!prompt.trim()} onClick={() => void go()}>
           {t("playground.image.make")}
         </Button>
         {busy && <Button tip={t("playground.stopTip")} onClick={() => stop()}>{t("playground.stop")}</Button>}
@@ -122,7 +122,7 @@ export default function ImagePanel({ run }: { run: PlaygroundRun }) {
             <span>{t("playground.image.took", { value: duration(answer.seconds), seed: answer.seed ?? "" })}</span>
             {answer.lora && <span>{t("playground.image.withLora", { value: answer.lora })}</span>}
             {src && (
-              <Button size="sm" icon={Download} onClick={() => saveBlob(blobOf(answer.image_base64, answer.mime ?? "image/png"), `playground-${answer.seed}.${(answer.mime ?? "image/png").split("/")[1]}`)}>
+              <Button tip={t("tips.imagePanel.savePicture")} size="sm" icon={Download} onClick={() => saveBlob(blobOf(answer.image_base64, answer.mime ?? "image/png"), `playground-${answer.seed}.${(answer.mime ?? "image/png").split("/")[1]}`)}>
                 {t("playground.save")}
               </Button>
             )}

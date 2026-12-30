@@ -16,8 +16,8 @@ export default function ModSources({ bundled, custom }: ModSourcesProps) {
     <Section flush>
       <Table data-testid="mod-sources-table">
         <THead>
-          <Th>{t("recipeSources.colSource")}</Th>
-          <Th numeric>{t("mods.colMods")}</Th>
+          <Th tip={t("tips.modSources.modSource")}>{t("recipeSources.colSource")}</Th>
+          <Th tip={t("tips.modSources.modCount")} numeric>{t("mods.colMods")}</Th>
         </THead>
         <tbody>
           <Tr data-testid="mod-source-bundled">
