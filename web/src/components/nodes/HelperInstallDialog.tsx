@@ -183,7 +183,7 @@ export default function HelperInstallDialog({ node, helper, onClose, onInstalled
                 <p className="text-[13px] font-medium">{t("helper.install.force")}</p>
                 <p className="text-[13px] text-muted">{t("helper.install.forceHint")}</p>
               </div>
-              <Toggle on={force} onChange={setForce} label={t("helper.install.force")} disabled={installing} />
+              <Toggle tip={t("tips.helperInstallDialog.forceHelper")} on={force} onChange={setForce} label={t("helper.install.force")} disabled={installing} />
             </div>
             <div className="rounded-md border border-line p-3 text-[13px]" data-testid="helper-host-key">
               <p className="font-medium">{t("nodes.install.hostKey")}</p>

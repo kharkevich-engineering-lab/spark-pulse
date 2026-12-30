@@ -23,6 +23,12 @@ export interface TabItem {
   tip?: string | null;
 }
 
+/** The same tabs, each with its tip, by id: for a bar whose tabs are built
+ *  somewhere that does not know what this page's tabs mean. */
+export function tabTips(tabs: readonly TabItem[], tips: Record<string, string | undefined>): TabItem[] {
+  return tabs.map((tab) => ({ ...tab, tip: tips[tab.id] ?? tab.tip }));
+}
+
 export interface TabsProps {
   tabs: readonly TabItem[];
   value: string;

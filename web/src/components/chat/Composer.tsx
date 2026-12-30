@@ -5,7 +5,7 @@ import { forwardRef, useImperativeHandle, useLayoutEffect, useRef } from "react"
 import { ArrowUp, Square } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
-import { IconButton } from "@/ui";
+import { IconButton, Tip } from "@/ui";
 
 export interface ComposerProps {
   value: string;
@@ -45,7 +45,7 @@ export const Composer = forwardRef<HTMLTextAreaElement, ComposerProps>(function 
         className,
       )}
     >
-      <textarea
+      <Tip text={t("tips.composer.messageBox")}><textarea
         ref={box}
         rows={1}
         value={value}
@@ -60,7 +60,7 @@ export const Composer = forwardRef<HTMLTextAreaElement, ComposerProps>(function 
           }
         }}
         className="block max-h-[200px] w-full resize-none bg-transparent px-3 pb-1 pt-2.5 text-[14px] leading-relaxed text-text outline-none placeholder:text-muted disabled:opacity-60"
-      />
+      /></Tip>
       <div className="flex min-h-10 items-center gap-1 px-1.5 pb-1.5">
         {children}
         <span className="ml-auto" />

@@ -33,8 +33,7 @@ import {
   Toolbar,
   SearchInput,
   matchesQuery,
-  Skeleton,
-} from "@/ui";
+  Skeleton, tabTips } from "@/ui";
 import RunRow from "@/components/RunRow";
 import { RunsTable, runPath, teardownKind } from "@/components/RunsTable";
 import { useMediaQuery } from "@/hooks/useMediaQuery";
@@ -202,12 +201,12 @@ export default function RunsPage() {
 
       {/* Search, then the filters — the order every list page uses. */}
       <Toolbar>
-        <SearchInput value={query} onChange={setQuery} label={t("runs.search")} clearLabel={t("common.clear")} />
+        <SearchInput tip={t("tips.runsPage.searchRuns")} value={query} onChange={setQuery} label={t("runs.search")} clearLabel={t("common.clear")} />
         <Tabs
           label={t("runs.heading")}
           value={tab}
           onChange={(id) => setChosenTab(id as RunTab)}
-          tabs={tabs}
+          tabs={tabTips(tabs, { live: t("tips.runsPage.tabLive"), finished: t("tips.runsPage.tabFinished") })}
         />
       </Toolbar>
 

@@ -153,9 +153,9 @@ function UserChip({ className, rail = false }: { className?: string; rail?: bool
         <User size={14} />
         {user?.name || user?.email || "User"}
       </span>
-      <button type="button" onClick={logout} className={ICON_BUTTON} aria-label={t("a11y.logout")} title={t("a11y.logout")}>
+      <Tip text={t("tips.layout.signOut")}><button type="button" onClick={logout} className={ICON_BUTTON} aria-label={t("a11y.logout")} title={t("a11y.logout")}>
         <LogOut size={18} />
-      </button>
+      </button></Tip>
     </div>
   );
 }
@@ -275,7 +275,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
                 return (
                   // What the page is for, not its name again. Folded to icons, the
                   // name is not in sight, so the tip gives it first.
-                  <Tip key={group.href} text={rail ? `${t(group.labelKey)}. ${t(group.tipKey)}` : t(group.tipKey)}>
+                  <Tip key={group.href} side="right" text={rail ? `${t(group.labelKey)}. ${t(group.tipKey)}` : t(group.tipKey)}>
                   <Link
                     to={group.href}
                     aria-current={active ? "page" : undefined}
@@ -325,7 +325,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
   const askButton = useMemo(
     () =>
       assistantOn ? (
-        <button
+        <Tip text={t("tips.layout.toggleAssistant")}><button
           type="button"
           onClick={() => setAsking(!useAssistant.getState().open)}
           aria-expanded={asking}
@@ -339,7 +339,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
           <PulseIcon size={16} className="shrink-0 text-blue2" />
           {t("assistant.ask")}
           {wide && <kbd aria-hidden="true" className="ml-1 hidden rounded border border-line px-1 font-mono text-[10px] min-[1200px]:inline">{paletteShortcut().replace("K", "I")}</kbd>}
-        </button>
+        </button></Tip>
       ) : null,
     [assistantOn, asking, setAsking, t, wide],
   );
@@ -347,7 +347,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
   // The wide search box, for the end of a page's header row or the shell's own bar.
   const searchButton = useMemo(
     () => (
-      <button
+      <Tip text={t("tips.layout.openPalette")}><button
         type="button"
         onClick={openCommandPalette}
         aria-label={t("palette.open")}
@@ -362,7 +362,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
         <Search size={15} aria-hidden="true" className="shrink-0" />
         <span className="hidden truncate min-[1200px]:inline">{t("palette.trigger")}</span>
         <kbd className="ml-auto hidden rounded border border-line px-1 font-mono text-[10px] min-[1200px]:inline">{paletteShortcut()}</kbd>
-      </button>
+      </button></Tip>
     ),
     [t],
   );
@@ -385,7 +385,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
         {renderNav("primary-nav")}
         <div className={cn("mt-auto flex flex-col gap-3", !rail && "px-1")}>
           {roomy && (
-            <button
+            <Tip text={t("tips.layout.foldSidebar")}><button
               type="button"
               onClick={fold}
               aria-expanded={!folded}
@@ -398,7 +398,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
             >
               {folded ? <PanelLeftOpen size={16} aria-hidden="true" /> : <PanelLeftClose size={16} aria-hidden="true" />}
               <span className={cn(rail && "sr-only")}>{t(folded ? "nav.unfold" : "nav.fold")}</span>
-            </button>
+            </button></Tip>
           )}
           <UserChip rail={rail} />
           {!rail && <BrandFooter compact />}
@@ -415,17 +415,17 @@ export default function Layout({ children }: { children: React.ReactNode }) {
           >
             <div className="min-[900px]:hidden">{brand}</div>
             {wide ? <div className="ml-auto flex items-center gap-3">{searchButton}{askButton}</div> : (
-              <button
+              <Tip text={t("tips.layout.openPaletteNarrow")}><button
                 type="button"
                 onClick={openCommandPalette}
                 aria-label={t("palette.open")}
                 className={cn("ml-auto", ICON_BUTTON)}
               >
                 <Search size={18} aria-hidden="true" />
-              </button>
+              </button></Tip>
             )}
             {!wide && askButton}
-            <button
+            <Tip text={t("tips.layout.toggleMobileMenu")}><button
               ref={menuButtonRef}
               type="button"
               className={cn(ICON_BUTTON, "min-[900px]:hidden")}
@@ -435,7 +435,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
               onClick={() => setOpen((o) => !o)}
             >
               {open ? <X size={22} /> : <Menu size={22} />}
-            </button>
+            </button></Tip>
           </header>
         )}
 

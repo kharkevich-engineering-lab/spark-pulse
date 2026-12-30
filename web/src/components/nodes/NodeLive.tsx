@@ -14,7 +14,7 @@ import { translate, useI18n, type Language } from "@/lib/i18n";
 import { killGpuProcess } from "@/lib/api";
 import { cn, formatSize } from "@/lib/utils";
 import { formatMb, type MemoryLayout } from "@/lib/memoryLayout";
-import { AlertModal, ConfirmModal, IconButton, InfoTip, NodeState, READING, Section, Spinner, Stat, StatStrip, Table, Tabs, THead, Th, Tr, Td } from "@/ui";
+import { AlertModal, ConfirmModal, IconButton, InfoTip, NodeState, READING, Section, Spinner, Stat, StatStrip, Table, Tabs, THead, Th, Tr, Td, tabTips } from "@/ui";
 import TidyMemory from "@/components/TidyMemory";
 import { HealthHistoryChart } from "@/components/HealthHistoryChart";
 import { reasonText } from "@/components/nodes/NodePressure";
@@ -139,7 +139,7 @@ export function NodeStatStrip({
 
   return (
     <StatStrip data-testid={`node-strip-${node.id}`}>
-        <Stat label={t("nodesPage.memory")} width="wide">
+        <Stat tip={t("tips.nodeLive.hostMemory")} label={t("nodesPage.memory")} width="wide">
           {!stats ? (
             loading ? <Spinner size="sm" label={t("common.loading")} /> : <p className="text-[13px] text-muted">{t("monitoring.unreachable")}</p>
           ) : !stats.reachable ? (
@@ -175,17 +175,17 @@ export function NodeStatStrip({
         </Stat>
         {gpus.length > 0 && stats && (
           <>
-            <Stat label={t("monitoring.gpuUtilization")} data-testid={`gpu-${stats.id}-${gpus[0].gpu}`}>
+            <Stat tip={t("tips.nodeLive.gpuUtilization")} label={t("monitoring.gpuUtilization")} data-testid={`gpu-${stats.id}-${gpus[0].gpu}`}>
               <p className={READING}>{perGpu(stats, (g) => (g.utilization != null ? `${g.utilization}%` : null))}</p>
               <p className="truncate text-[12px] text-muted">{gpus.map((g) => g.name || g.gpu).join(" · ")}</p>
             </Stat>
             {/* macOS gives a program that is not root a state, not degrees. */}
             {stats.gpu_source === "iokit" ? (
-              <Stat label={t("nodesPage.thermalState")} data-testid={`mac-thermal-${node.id}`}>
+              <Stat tip={t("tips.nodeLive.macThermalState")} label={t("nodesPage.thermalState")} data-testid={`mac-thermal-${node.id}`}>
                 <p className={cn(READING, thermal && THERMAL_TONE[thermal])}>{thermal ? t(THERMAL_LABEL[thermal]) : "—"}</p>
               </Stat>
             ) : (
-              <Stat label={t("monitoring.temperature")}>
+              <Stat tip={t("tips.nodeLive.gpuTemperature")} label={t("monitoring.temperature")}>
                 <p className={cn(READING, tempTone(hottest))}>{perGpu(stats, (g) => (g.temperature != null ? `${g.temperature}°C` : null))}</p>
                 {/* The GPU's own figure can sit well below the hottest zone. */}
                 {stats.hottest_sensor && (
@@ -195,7 +195,7 @@ export function NodeStatStrip({
                 )}
               </Stat>
             )}
-            <Stat label={stats.gpu_source === "iokit" ? t("nodesPage.gpuPower") : t("nodesPage.power")}>
+            <Stat tip={t("tips.nodeLive.gpuPowerDraw")} label={stats.gpu_source === "iokit" ? t("nodesPage.gpuPower") : t("nodesPage.power")}>
               <p className={READING}>
                 {perGpu(stats, (g) =>
                   g.power_draw != null
@@ -205,7 +205,7 @@ export function NodeStatStrip({
               </p>
             </Stat>
             {gpuMemory.length > 0 && (
-              <Stat label={t("monitoring.memory")}>
+              <Stat tip={t("tips.nodeLive.gpuOwnMemory")} label={t("monitoring.memory")}>
                 {gpuMemory.map((g) => (
                   <Labelled
                     key={g.uuid || g.gpu}
@@ -219,7 +219,7 @@ export function NodeStatStrip({
           </>
         )}
         {pressure && (
-          <Stat label={t("nodesPage.memoryPressure")} width="roomy" data-testid={`mac-pressure-${node.id}`}>
+          <Stat tip={t("tips.nodeLive.macMemoryPressure")} label={t("nodesPage.memoryPressure")} width="roomy" data-testid={`mac-pressure-${node.id}`}>
             <p className={cn(READING, PRESSURE_TONE[pressure.level])}>{t(PRESSURE_LABEL[pressure.level])}</p>
             <p className="text-[12px] text-muted">
               {t("nodesPage.memoryPressureDetail", {
@@ -231,7 +231,7 @@ export function NodeStatStrip({
           </Stat>
         )}
         {shape && (
-          <Stat label={t("nodesPage.memoryShape")} width="roomy" data-testid={`memory-shape-${node.id}`}>
+          <Stat tip={t("tips.nodeLive.contiguousFree")} label={t("nodesPage.memoryShape")} width="roomy" data-testid={`memory-shape-${node.id}`}>
             <p className="flex items-center gap-1">
               <span className={cn(READING, shape.fragmented && "text-warn")}>{`${Math.round(shape.contiguous_percent)}%`}</span>
               <InfoTip label={t("nodesPage.memoryShapeAbout")}>
@@ -249,7 +249,7 @@ export function NodeStatStrip({
         {/* After the GPU and memory, which are what a run lives on. Unknown (the
             first reading, an older agent) draws nothing rather than 0. */}
         {stats?.reachable && stats.cpu_percent != null && (
-          <Stat label={t("nodesPage.cpu")} data-testid={`cpu-${node.id}`}>
+          <Stat tip={t("tips.nodeLive.cpuBusy")} label={t("nodesPage.cpu")} data-testid={`cpu-${node.id}`}>
             <p className={READING}>{`${Math.round(stats.cpu_percent)}%`}</p>
             {stats.cpu_busiest_core_percent != null && (
               <p className="text-[12px] text-muted">
@@ -259,7 +259,7 @@ export function NodeStatStrip({
           </Stat>
         )}
         {stats?.reachable && gpus.length === 0 && (
-          <Stat label={t("monitoring.gpuUtilization")}>
+          <Stat tip={t("tips.nodeLive.noGpu")} label={t("monitoring.gpuUtilization")}>
             <p className="text-[13px] text-muted">{t("nodesPage.noGpu")}</p>
           </Stat>
         )}
@@ -325,7 +325,7 @@ export function NodeHistory({ stats, usage, now }: { stats?: NodeStats; usage?: 
           <InfoTip label={t("nodesPage.historyAbout")}>{t("nodesPage.historyCaption")}</InfoTip>
           <Tabs
             label={t("nodesPage.historyRange")}
-            tabs={RANGES.map((n) => ({ id: String(n), label: t("nodesPage.minutes", { count: n }) }))}
+            tabs={tabTips(RANGES.map((n) => ({ id: String(n), label: t("nodesPage.minutes", { count: n }) })), { "5": t("tips.nodeLive.range5"), "15": t("tips.nodeLive.range15"), "60": t("tips.nodeLive.range60") })}
             value={String(minutes)}
             onChange={(id) => setMinutes(Number(id))}
           />

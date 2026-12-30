@@ -64,6 +64,9 @@ export function openingTags(text: string, name: string): Tag[] {
       const c = text[i];
       if (quote) {
         if (c === quote) quote = "";
+      } else if (c === "/" && text[i + 1] === "/") {
+        // A line comment among the attributes: its apostrophe opens no string.
+        while (i < text.length && text[i] !== "\n") i++;
       } else if (c === '"' || c === "'" || c === "`") quote = c;
       else if (c === "{") depth++;
       else if (c === "}") depth--;
@@ -109,6 +112,9 @@ describe("the controls of a file", () => {
     expect(openingTags(text, "Field").map((t) => t.text)).toEqual(['<Field label=">" >']);
     // `<THead` is not a `<Th`.
     expect(openingTags("<THead><Th>a</Th>", "Th").map((t) => t.text)).toEqual(["<Th>"]);
+    // A comment among the attributes, apostrophe and all, is not a string.
+    expect(openingTags("<button\n  // it's off\n  disabled\n>a</button><Th>b</Th>", "button")).toHaveLength(1);
+    expect(openingTags("<button\n  // it's off\n  disabled\n>a</button><Th>b</Th>", "Th")).toHaveLength(1);
   });
 
   it("count a kit control without a tip and a hand-written one outside a Tip, and nothing in a comment", () => {

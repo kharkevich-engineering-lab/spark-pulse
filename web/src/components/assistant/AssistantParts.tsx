@@ -5,7 +5,7 @@ import { Link } from "react-router-dom";
 import { Check, ChevronRight, CircleAlert, X } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
-import { Button, Spinner } from "@/ui";
+import { Button, Spinner, Tip } from "@/ui";
 import type { ApprovalPart, StepPart } from "@/lib/assistant";
 
 function pretty(text: string): string {
@@ -31,7 +31,7 @@ export function Step({ part }: { part: StepPart }) {
   const args = Object.entries(part.args);
   return (
     <div className="text-[12.5px] text-muted" data-testid={`assistant-step-${part.tool}`}>
-      <button
+      <Tip text={t("tips.assistantParts.stepDetail")}><button
         type="button"
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
@@ -46,7 +46,7 @@ export function Step({ part }: { part: StepPart }) {
         )}
         <span className="truncate">{title}</span>
         <ChevronRight size={13} aria-hidden="true" className={cn("shrink-0 transition-transform", open && "rotate-90")} />
-      </button>
+      </button></Tip>
       {open && (
         <div className="mt-1.5 space-y-1.5 rounded-md border border-line bg-bg2 p-2.5 font-mono text-[11.5px]">
           <p>
@@ -118,7 +118,7 @@ export function Approval({ part, busy, onDecide }: { part: ApprovalPart; busy: b
       {ownRun && <p className="mt-2 text-[12.5px] text-warn">{t("assistant.ownRun")}</p>}
       {part.allowable && (
         <label htmlFor={box} className="mt-2.5 flex items-center gap-2 text-[12.5px] text-muted">
-          <input id={box} type="checkbox" className="accent-[var(--blue)]" checked={always} onChange={(e) => setAlways(e.target.checked)} />
+          <Tip text={t("tips.assistantParts.allowAlways")}><input id={box} type="checkbox" className="accent-[var(--blue)]" checked={always} onChange={(e) => setAlways(e.target.checked)} /></Tip>
           {t("assistant.always")}
         </label>
       )}

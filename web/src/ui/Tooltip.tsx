@@ -20,7 +20,7 @@ export const TIP_DELAY_MS = 350;
 const WIDTH = 280;
 const GAP = 6;
 
-export interface Tip {
+export interface TipHandle {
   /** Spread on the element the tip explains. */
   props: {
     "aria-describedby"?: string;
@@ -36,7 +36,7 @@ export interface Tip {
 type Handlers = Pick<React.HTMLAttributes<HTMLElement>, "onMouseEnter" | "onMouseLeave" | "onFocus" | "onBlur">;
 
 /** `own` are the element's own handlers, which still run. No text is no tip. */
-export function useTip(text: string | null | undefined, own: Handlers = {}): Tip {
+export function useTip(text: string | null | undefined, own: Handlers = {}, side: "below" | "right" = "below"): TipHandle {
   const id = useId();
   const [at, setAt] = useState<{ left: number; top: number } | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -49,10 +49,15 @@ export function useTip(text: string | null | undefined, own: Handlers = {}): Tip
 
   const show = useCallback((el: HTMLElement) => {
     const rect = el.getBoundingClientRect();
+    if (side === "right") {
+      // Beside it: under an entry of a menu it would cover the entries below.
+      setAt({ left: rect.right + GAP, top: rect.top });
+      return;
+    }
     // Under the element, kept inside the window on the right.
     const left = Math.max(8, Math.min(rect.left, window.innerWidth - WIDTH - 8));
     setAt({ left, top: rect.bottom + GAP });
-  }, []);
+  }, [side]);
 
   useEffect(() => {
     if (!at) return;
@@ -113,9 +118,9 @@ type Tipped = Handlers & { "aria-describedby"?: string };
 /** A tip for an element that is not a kit control: a hand-written button, a
  *  link that acts, an input. It draws nothing of its own around the element,
  *  so the layout is the element's. `text={null}` says its words are all of it. */
-export function Tip({ text, children }: { text: string | null | undefined; children: React.ReactElement<Tipped> }) {
+export function Tip({ text, side, children }: { text: string | null | undefined; side?: "below" | "right"; children: React.ReactElement<Tipped> }) {
   const own = children.props;
-  const tip = useTip(text, own);
+  const tip = useTip(text, own, side);
   const described = [own["aria-describedby"], tip.props["aria-describedby"]].filter(Boolean).join(" ");
   return (
     <>

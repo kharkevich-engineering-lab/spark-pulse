@@ -15,7 +15,7 @@ import { CLEARED } from "@/lib/playgroundStore";
 import { usePlaygroundCalls, wasAborted } from "@/hooks/usePlaygroundCalls";
 import { ImagePlus, Trash2 } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
-import { ErrorLine, Field, IconButton, Input, Select, Spinner } from "@/ui";
+import { ErrorLine, Field, IconButton, Input, Select, Spinner, Tip } from "@/ui";
 import { formatNumber } from "@/lib/benchmarks";
 import {
   answerFigures,
@@ -201,14 +201,14 @@ export default function ChatPanel({ run }: { run: PlaygroundRun }) {
             <IconButton size="sm" icon={ImagePlus} label={t("playground.chat.attach")} className="border-transparent" onClick={() => pictureInput.current?.click()} />
             <IconButton size="sm" icon={Trash2} label={t("playground.chat.clear")} className="border-transparent" onClick={clear} disabled={messages.length === 0 && !busy} />
             {picture && <span className="min-w-0 truncate text-[12.5px] text-muted">{picture.name}</span>}
-            <input
+            <Tip text={null}><input
               ref={pictureInput}
               type="file"
               accept="image/*"
               hidden
               data-testid="chat-picture"
               onChange={(e) => setPicture(e.target.files?.[0] ?? null)}
-            />
+            /></Tip>
           </Composer>
           {pictureError && <ErrorLine>{t("playground.fileUnreadable")}</ErrorLine>}
         </div>

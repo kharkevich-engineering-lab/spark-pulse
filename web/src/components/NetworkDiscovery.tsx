@@ -15,7 +15,7 @@ import { useState } from "react";
 import { AlertCircle, Check, ChevronDown, ChevronRight, Radio, Wifi, WifiOff } from "lucide-react";
 import { runDiscovery, type DiscoveryResult, type ValidationResult } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
-import { Button, Code, ErrorLine } from "@/ui";
+import { Button, Code, ErrorLine, Tip } from "@/ui";
 
 
 export default function NetworkDiscovery() {
@@ -42,7 +42,7 @@ export default function NetworkDiscovery() {
 
   return (
     <section data-testid="network-discovery" className="rounded-md border border-line bg-surface">
-      <button
+      <Tip text={t("tips.networkDiscovery.toggleDiscoverySection")}><button
         type="button"
         onClick={() => setOpen((o) => !o)}
         aria-expanded={open}
@@ -50,7 +50,7 @@ export default function NetworkDiscovery() {
       >
         {open ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
         {t("fleet.discover")}
-      </button>
+      </button></Tip>
 
       {open && (
         <div className="space-y-4 border-t border-line p-4">

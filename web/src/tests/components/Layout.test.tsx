@@ -163,7 +163,7 @@ describe("the sidebar", () => {
     expect(primaryNav().getByText("Nodes")).toHaveClass("sr-only");
     // Folded, the name is out of sight: the tip gives it first, then what the page is for.
     fireEvent.focus(primaryNav().getByRole("link", { name: "Nodes" }));
-    expect(screen.getByRole("tooltip")).toHaveTextContent(/^Nodes\. The machines of the cluster/);
+    expect(screen.getByText(/^Nodes\. The machines of the cluster/)).toHaveAttribute("role", "tooltip");
     unmount();
 
     renderLayout();
@@ -173,7 +173,7 @@ describe("the sidebar", () => {
     expect(primaryNav().getByText("Nodes")).not.toHaveClass("sr-only");
     // Unfolded, the tip does not say the name again: it says what the page is for.
     fireEvent.focus(primaryNav().getByRole("link", { name: "Recipes" }));
-    expect(screen.getByRole("tooltip")).toHaveTextContent(/^How a model is served/);
+    expect(screen.getByText(/^How a model is served/)).toHaveAttribute("role", "tooltip");
   });
 
   it("lists Playground only while the feature is on, and marks it on its own route", () => {

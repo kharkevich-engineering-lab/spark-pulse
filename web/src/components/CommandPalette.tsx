@@ -11,6 +11,7 @@
  * palette is a way in, never a second deploy path to keep in step.
  */
 
+import { Tip } from "@/ui";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { ArrowRight, Box, Rocket, Search, Server, Terminal } from "lucide-react";
@@ -236,7 +237,7 @@ export default function CommandPalette() {
       >
         <div className="flex items-center gap-2 border-b border-line px-3">
           <Search size={16} className="shrink-0 text-muted" aria-hidden="true" />
-          <input
+          <Tip text={t("tips.commandPalette.paletteQuery")}><input
             ref={inputRef}
             id="command-palette-input"
             role="combobox"
@@ -248,7 +249,7 @@ export default function CommandPalette() {
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             className="h-12 w-full bg-transparent text-[15px] text-text outline-none placeholder:text-muted"
-          />
+          /></Tip>
           <kbd className="shrink-0 rounded border border-line px-1.5 font-mono text-[10px] text-muted">{t("palette.esc")}</kbd>
         </div>
         <ul id={listId} role="listbox" className="max-h-[50vh] overflow-y-auto py-1">

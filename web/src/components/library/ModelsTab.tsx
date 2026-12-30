@@ -30,35 +30,7 @@ import { useWideLayout } from "@/hooks/useMediaQuery";
 import { useSSEConnection } from "@/hooks/useSSEConnection";
 import { SSEConnectionState } from "@/lib/operations";
 import { cn, formatSize } from "@/lib/utils";
-import {
-  ACTIVE_STATES,
-  AlertModal,
-  Button,
-  DetailRow,
-  EmptyState,
-  ErrorLine,
-  Field,
-  IconButton,
-  Input,
-  KeyValues,
-  Modal,
-  NodeScopedDialog,
-  NodeState,
-  ProgressRow,
-  SearchInput,
-  Section,
-  Select,
-  Table,
-  Td,
-  Th,
-  THead,
-  Toolbar,
-  Tr,
-  matchesQuery,
-  type NodeCondition,
-  Skeleton,
-  useSort,
-} from "@/ui";
+import { ACTIVE_STATES, AlertModal, Button, DetailRow, EmptyState, ErrorLine, Field, IconButton, Input, KeyValues, Modal, NodeScopedDialog, NodeState, ProgressRow, SearchInput, Section, Select, Table, Td, Th, THead, Toolbar, Tr, matchesQuery, type NodeCondition, Skeleton, useSort, Tip } from "@/ui";
 import ServesChip from "@/components/ServesChip";
 import { countKinds, kindLabel } from "@/lib/serves";
 import type { AlertTone } from "@/ui";
@@ -712,7 +684,7 @@ export default function ModelsTab({
 
       <div>
         <Toolbar>
-          <SearchInput
+          <SearchInput tip={t("tips.modelsTab.filterModels")}
             value={query}
             onChange={setQuery}
             label={t("library.filterModels")}
@@ -811,7 +783,7 @@ export default function ModelsTab({
                     return (
                       <li key={m.id} data-testid={`model-${m.id}`} className="p-3">
                         <div className="flex items-start gap-2">
-                        <button
+                        <Tip text={t("tips.modelsTab.openModel")}><button
                           type="button"
                           aria-expanded={m.id === selected}
                           onClick={() => setSelected(m.id === selected ? null : m.id)}
@@ -825,7 +797,7 @@ export default function ModelsTab({
                             <StandingChip standing={standingFor(m)} />
                             {m.serves && <ServesChip serves={m.serves} />}
                           </span>
-                        </button>
+                        </button></Tip>
                         <div className="flex shrink-0 items-center gap-0.5">{actionsFor(m, where)}</div>
                         </div>
                         {m.id === selected && <div className="mt-3 border-t border-line pt-3">{detailFor(m)}</div>}

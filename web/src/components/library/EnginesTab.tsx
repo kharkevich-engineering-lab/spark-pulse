@@ -37,36 +37,7 @@ import { useSSEConnection } from "@/hooks/useSSEConnection";
 import { SSEConnectionState } from "@/lib/operations";
 import { useI18n, type Translator } from "@/lib/i18n";
 import { cn, formatSize } from "@/lib/utils";
-import {
-  ACTIVE_STATES,
-  AlertModal,
-  Button,
-  DetailRow,
-  EmptyState,
-  ErrorLine,
-  Field,
-  IconButton,
-  Input,
-  KeyValues,
-  Modal,
-  NodeScopedDialog,
-  NodeState,
-  ProgressRow,
-  SearchInput,
-  Section,
-  Spinner,
-  Table,
-  Tabs,
-  Td,
-  Th,
-  THead,
-  Toggle,
-  Toolbar,
-  Tr,
-  matchesQuery,
-  Skeleton,
-  useSort,
-} from "@/ui";
+import { ACTIVE_STATES, AlertModal, Button, DetailRow, EmptyState, ErrorLine, Field, IconButton, Input, KeyValues, Modal, NodeScopedDialog, NodeState, ProgressRow, SearchInput, Section, Spinner, Table, Tabs, Td, Th, THead, Toggle, Toolbar, Tr, matchesQuery, Skeleton, useSort, Tip, tabTips } from "@/ui";
 import type { AlertTone } from "@/ui";
 import type { EngineSummary, ImageEntry, ImagePresence, ImagePullJob } from "@/lib/types";
 import ReadError from "@/components/ReadError";
@@ -524,7 +495,7 @@ export default function EnginesTab({ images: imagesQuery, pullOpen = false, onPu
     const { image, engine } = row;
     const on = engine ? effectiveEnabled(engine.engine) : true;
     return (
-      <button
+      <Tip text={t("tips.enginesTab.openEngine")}><button
         type="button"
         onClick={(e) => {
           e.stopPropagation();
@@ -551,13 +522,13 @@ export default function EnginesTab({ images: imagesQuery, pullOpen = false, onPu
         ) : (
           <span className="font-normal text-muted">{t("engines.unmanaged")}</span>
         )}
-      </button>
+      </button></Tip>
     );
   };
 
   const toggleFor = (row: EngineRow) =>
     row.engine ? (
-      <Toggle
+      <Toggle tip={t("tips.enginesTab.engineSwitch")}
         on={effectiveEnabled(row.engine.engine)}
         disabled={togglingEngine === row.engine.engine}
         onChange={(next) => toggleEngineEnabled(row.engine!.engine, next)}
@@ -630,7 +601,7 @@ export default function EnginesTab({ images: imagesQuery, pullOpen = false, onPu
 
       <div>
         <Toolbar>
-          <SearchInput
+          <SearchInput tip={t("tips.enginesTab.filterEngines")}
             value={query}
             onChange={setQuery}
             label={t("engines.filterEngines")}
@@ -641,7 +612,7 @@ export default function EnginesTab({ images: imagesQuery, pullOpen = false, onPu
             label={t("engines.filterLabel")}
             value={filter}
             onChange={(id) => setFilter(id as LibraryFilter)}
-            tabs={filterTabs}
+            tabs={tabTips(filterTabs, { all: t("tips.enginesTab.enginesAll"), on_nodes: t("tips.enginesTab.enginesOnNodes"), available: t("tips.enginesTab.enginesAvailable"), updates: t("tips.enginesTab.enginesUpdates") })}
           />
         </Toolbar>
 

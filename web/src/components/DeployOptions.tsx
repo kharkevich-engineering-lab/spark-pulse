@@ -26,7 +26,7 @@ import type {
   RecipeDetail,
 } from "@/lib/types";
 import { RefreshCw, Rocket } from "lucide-react";
-import { Button, ErrorLine, Field, Fold, Input, Section, Select } from "@/ui";
+import { Button, ErrorLine, Field, Fold, Input, Section, Select, Tip } from "@/ui";
 import { cn, formatSize } from "@/lib/utils";
 import { isSchedulable } from "@/lib/nodeRole";
 import MemoryBar from "@/components/MemoryBar";
@@ -980,14 +980,14 @@ export default function DeployOptions({
                 data-testid="deploy-nodes"
               >
                 <label className="flex items-start gap-2 text-[14px]" data-testid="deploy-node-auto">
-                  <input
+                  <Tip text={t("tips.deployOptions.nodeAutomatic")}><input
                     type="radio"
                     name="deploy-node"
                     className="shrink-0 mt-1"
                     checked={!manual}
                     onChange={chooseAuto}
                     aria-describedby="deploy-node-auto-line"
-                  />
+                  /></Tip>
                   <span className="flex flex-col min-w-0">
                     <span>{t("deployOptions.nodeAuto")}</span>
                     <span
@@ -1018,13 +1018,13 @@ export default function DeployOptions({
                   const rank = picked.indexOf(node.address);
                   return (
                     <label key={node.id} className="flex items-start gap-2 text-[14px]" data-testid="deploy-node-row">
-                      <input
+                      <Tip text={t("tips.deployOptions.nodeByHand")}><input
                         type={oneNodeRecipe ? "radio" : "checkbox"}
                         name="deploy-node"
                         className="shrink-0 mt-1"
                         checked={manual && rank >= 0}
                         onChange={() => chooseNode(node.address)}
-                      />
+                      /></Tip>
                       <span className="flex flex-col min-w-0">
                         <span className="flex flex-wrap items-baseline gap-x-2 min-w-0">
                           <span className="break-words">{node.name}</span>

@@ -24,7 +24,7 @@ import { useSharedNodeHealth } from "@/hooks/useNodeHealth";
 import { isLiveRun, useDeployments } from "@/hooks/useDeployments";
 import { memoryLayout, runColors } from "@/lib/memoryLayout";
 import type { ClusterNode, FabricResponse, NodeHelper, NodeFinding, NodeOutbound, NodeSignalsWindow, NodeStats } from "@/lib/types";
-import { Button, DetailHeader, EmptyState, ErrorLine, InfoTip, NodeState as NodeStateBadge, Section, Spinner, Skeleton, Tabs, Toggle } from "@/ui";
+import { Button, DetailHeader, EmptyState, ErrorLine, InfoTip, NodeState as NodeStateBadge, Section, Spinner, Skeleton, Tabs, Toggle, tabTips } from "@/ui";
 import { FindingLine, NodeActions, STATE_CONDITION, interfaceSummary, useNodeActions } from "@/components/NodeRegistry";
 import { NodeAgentLine, NodeHistory, NodeProcesses, NodeStatStrip, NodeStorage } from "@/components/nodes/NodeLive";
 import { NodeFabricPorts } from "@/components/FabricCard";
@@ -147,7 +147,7 @@ function NodeScheduling({ node, onChanged }: { node: ClusterNode; onChanged: () 
   return (
     <Section
       title={t("nodesPage.schedulable")}
-      actions={<Toggle on={on} onChange={change} label={t("nodesPage.schedulable")} disabled={busy} />}
+      actions={<Toggle tip={t("tips.nodeDetailPage.schedulableSwitch")} on={on} onChange={change} label={t("nodesPage.schedulable")} disabled={busy} />}
     >
       <div data-testid={`node-scheduling-${node.id}`} className="space-y-1 text-[12.5px]">
         <p className="text-muted">{t("nodesPage.schedulableHelp")}</p>
@@ -397,7 +397,7 @@ export default function NodeDetailPage() {
         <Tabs
           variant="sections"
           label={t("nodesPage.tabs.label")}
-          tabs={tabs}
+          tabs={tabTips(tabs, { overview: t("tips.nodeDetailPage.tabOverview"), health: t("tips.nodeDetailPage.tabHealth"), storage: t("tips.nodeDetailPage.tabStorage"), hardware: t("tips.nodeDetailPage.tabHardware"), events: t("tips.nodeDetailPage.tabEvents") })}
           value={tab}
           onChange={openTab}
           className="!mt-5"

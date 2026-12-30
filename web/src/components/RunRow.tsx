@@ -21,7 +21,7 @@
 
 import { Link, useNavigate } from "react-router-dom";
 import { useT, type Translator } from "@/lib/i18n";
-import { StatusBadge, Button, isSettling } from "@/ui";
+import { StatusBadge, Button, isSettling, Tip } from "@/ui";
 import { formatFigure } from "@/lib/benchmarks";
 import { useConfig } from "@/lib/config";
 import { playable } from "@/lib/playground";
@@ -307,7 +307,7 @@ export function CurlExample({
   if (!kind) return null;
   const [label, title] = CURL_LABELS[kind];
   return (
-    <button
+    <Tip text={t("tips.runRow.copyCurlExample")}><button
       type="button"
       onClick={() => void copy(curlExample(url, model, t, undefined, kind))}
       aria-label={t(label)}
@@ -329,7 +329,7 @@ export function CurlExample({
       <span role="status" aria-live="polite" className="sr-only">
         {state === "copied" ? t("runs.curlCopied") : state === "failed" ? t("runs.endpointCopyFailed") : ""}
       </span>
-    </button>
+    </button></Tip>
   );
 }
 
@@ -344,7 +344,7 @@ export function Endpoint({ url }: { url: string }) {
   const t = useT();
   const { state, copy } = useCopy();
   return (
-    <button
+    <Tip text={t("tips.runRow.copyEndpointUrl")}><button
       type="button"
       onClick={() => void copy(url)}
       aria-label={t("runs.copyEndpoint", { url })}
@@ -365,7 +365,7 @@ export function Endpoint({ url }: { url: string }) {
       <code className="truncate font-mono select-all" data-testid="run-endpoint">
         {state === "copied" ? t("runs.endpointCopied") : state === "failed" ? t("runs.endpointCopyFailed") : url}
       </code>
-    </button>
+    </button></Tip>
   );
 }
 

@@ -20,7 +20,7 @@ import { useConfig } from "@/lib/config";
 import { fetchBenchmarks } from "@/lib/api";
 import { useQuery } from "@/hooks/useQuery";
 import { useDeployments } from "@/hooks/useDeployments";
-import { Button, EmptyState, ErrorLine, PageHeader, SearchInput, Skeleton, Tabs, Toolbar, matchesQuery } from "@/ui";
+import { Button, EmptyState, ErrorLine, PageHeader, SearchInput, Skeleton, Tabs, Toolbar, matchesQuery, Tip, tabTips } from "@/ui";
 import BenchmarkLauncher from "@/components/BenchmarkLauncher";
 import NewBenchmarkDialog from "@/components/NewBenchmarkDialog";
 import {
@@ -77,13 +77,13 @@ function Row({
       className="flex items-stretch border-b border-line last:border-b-0 hover:bg-[color-mix(in_srgb,var(--text)_4%,transparent)]"
     >
       <label className="flex shrink-0 cursor-pointer items-center px-3">
-        <input
+        <Tip text={t("tips.benchmarksPage.pickForCompare")}><input
           type="checkbox"
           className="accent-[var(--blue)]"
           checked={selected}
           onChange={onSelect}
           aria-label={t("benchmarking.selectForCompare", { name })}
-        />
+        /></Tip>
       </label>
       <Link
         to={`/benchmarking/${encodeURIComponent(bench.benchmark_id)}`}
@@ -189,20 +189,20 @@ export default function BenchmarksPage() {
       />
 
       <Toolbar>
-        <SearchInput value={query} onChange={setQuery} label={t("benchmarking.search")} clearLabel={t("common.clear")} />
+        <SearchInput tip={t("tips.benchmarksPage.searchBenchmarks")} value={query} onChange={setQuery} label={t("benchmarking.search")} clearLabel={t("common.clear")} />
         {kinds.length > 1 && (
           <Tabs
             label={t("benchmarking.title")}
             value={kind}
             onChange={setKind}
-            tabs={[
+            tabs={tabTips([
               { id: "all", label: t("benchmarking.allKinds"), count: benchmarks.length },
               ...kinds.map((k) => ({
                 id: k,
                 label: t(`benchmarking.kind.${k}`),
                 count: benchmarks.filter((b) => b.view.kind === k).length,
               })),
-            ]}
+            ], { all: t("tips.benchmarksPage.kindAll"), chat: t("tips.benchmarksPage.kindChat"), image: t("tips.benchmarksPage.kindImage"), video: t("tips.benchmarksPage.kindVideo"), embedding: t("tips.benchmarksPage.kindEmbedding"), speech: t("tips.benchmarksPage.kindSpeech"), transcription: t("tips.benchmarksPage.kindTranscription"), music: t("tips.benchmarksPage.kindMusic"), decision: t("tips.benchmarksPage.kindDecision") })}
           />
         )}
         {hasRepeats && (
@@ -210,10 +210,10 @@ export default function BenchmarksPage() {
             label={t("benchmarking.latestOnly")}
             value={scope}
             onChange={(id) => setScope(id as "all" | "latest")}
-            tabs={[
+            tabs={tabTips([
               { id: "all", label: t("benchmarking.allResults") },
               { id: "latest", label: t("benchmarking.latestOnly") },
-            ]}
+            ], { all: t("tips.benchmarksPage.scopeAll"), latest: t("tips.benchmarksPage.scopeLatest") })}
           />
         )}
       </Toolbar>

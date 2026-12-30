@@ -1,4 +1,4 @@
-import { Select } from "@/ui";
+import { Select, Tip } from "@/ui";
 import { useState, useMemo } from "react";
 import { useI18n } from "@/lib/i18n";
 import {
@@ -181,13 +181,13 @@ export default function EventStreamViewer({
           </span>
         </div>
         {onClear && events.length > 0 && (
-          <button
+          <Tip text={t("tips.eventStreamViewer.clearShownEvents")}><button
             onClick={onClear}
             className="flex items-center gap-1 px-2 py-1 text-sm rounded-md hover:bg-surface-hover transition-colors"
           >
             <Trash2 size={14} />
             {t("common.clear")}
-          </button>
+          </button></Tip>
         )}
       </div>
 

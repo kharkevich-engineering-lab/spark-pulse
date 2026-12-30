@@ -170,7 +170,7 @@ export default function JoinNodeDialog({ onClose }: JoinNodeDialogProps) {
                 {authOn ? t("nodes.join.preapprovedHint") : t("nodes.join.preapprovedNeedsAuth")}
               </p>
             </div>
-            <Toggle
+            <Toggle tip={t("tips.joinNodeDialog.preapproveJoin")}
               on={authOn && preapproved}
               onChange={setPreapproved}
               disabled={!authOn}
@@ -182,21 +182,21 @@ export default function JoinNodeDialog({ onClose }: JoinNodeDialogProps) {
               <p className="text-[13px] font-medium">{t("nodes.join.sudoers")}</p>
               <p className="text-[13px] leading-snug text-muted">{t("nodes.join.sudoersHint")}</p>
             </div>
-            <Toggle on={sudoers} onChange={setSudoers} label={t("nodes.join.sudoers")} />
+            <Toggle tip={t("tips.joinNodeDialog.joinSudoRules")} on={sudoers} onChange={setSudoers} label={t("nodes.join.sudoers")} />
           </div>
           <div className="flex items-start justify-between gap-4">
             <div className="min-w-0">
               <p className="text-[13px] font-medium">{t("nodes.join.helper")}</p>
               <p className="text-[13px] leading-snug text-muted">{t("nodes.join.helperHint")}</p>
             </div>
-            <Toggle on={helper} onChange={setHelper} label={t("nodes.join.helper")} />
+            <Toggle tip={t("tips.joinNodeDialog.joinHelper")} on={helper} onChange={setHelper} label={t("nodes.join.helper")} />
           </div>
           <div className="flex items-start justify-between gap-4">
             <div className="min-w-0">
               <p className="text-[13px] font-medium">{t("nodes.join.boot")}</p>
               <p className="text-[13px] leading-snug text-muted">{t("nodes.join.bootHint")}</p>
             </div>
-            <Toggle on={boot} onChange={setBoot} label={t("nodes.join.boot")} />
+            <Toggle tip={t("tips.joinNodeDialog.joinBootMac")} on={boot} onChange={setBoot} label={t("nodes.join.boot")} />
           </div>
           <ErrorLine>{error}</ErrorLine>
         </div>
