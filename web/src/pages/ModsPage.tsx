@@ -27,7 +27,6 @@ import CustomModDrawer from "@/components/CustomModDrawer";
 import NewModModal from "@/components/NewModModal";
 import LibraryKindPage from "@/components/library/LibraryKindPage";
 import ModSources from "@/components/library/ModSources";
-import { LibraryStateChip } from "@/components/library/LibraryState";
 
 type ModSource = "all" | "bundled" | "custom";
 
@@ -291,12 +290,11 @@ export default function ModsPage() {
               <Th tip={t("tips.modsPage.modDescription")} {...sortable("description")}>{t("mods.colDescription")}</Th>
               <Th tip={t("tips.modsPage.modFiles")}>{t("mods.colFiles")}</Th>
               <Th tip={t("tips.modsPage.modSourceCol")} {...sortable("source")}>{t("mods.colSource")}</Th>
-              <Th tip={t("tips.modsPage.modState")}>{t("mods.colState")}</Th>
               <Th srOnly>{t("runs.actions")}</Th>
             </THead>
             <tbody>
               {visible.length === 0 && (
-                <EmptyRow colSpan={6}>
+                <EmptyRow colSpan={5}>
                   {rows.length === 0 ? (
                     <>
                       <p>{t("recipes.noMods")}</p>
@@ -332,9 +330,6 @@ export default function ModsPage() {
                   <Td>{row.files}</Td>
                   <Td muted className="whitespace-nowrap">
                     {row.source === "bundled" ? t("recipes.sourceBundled") : t("recipes.sourceCustom")}
-                  </Td>
-                  <Td>
-                    <LibraryStateChip state={row.source === "custom" ? "local" : "on_nodes"} heldAs="installed" />
                   </Td>
                   <Td actions>
                     {row.custom && (

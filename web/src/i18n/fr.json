@@ -1980,7 +1980,6 @@
     "colDescription": "Description du mod",
     "colFiles": "Fichiers",
     "colSource": "Origine",
-    "colState": "État",
     "colMods": "Correctifs"
   },
   "nodesPage": {
@@ -3332,7 +3331,6 @@
       "signIn": "Ouvre la page de connexion du fournisseur d'identité configuré pour cette console, puis revient ici."
     },
     "modsPage": {
-      "modState": "Suit l'origine : Installé pour un mod fourni, Local pour un mod écrit ici. N'indique pas si une recette utilise le mod.",
       "modSourceCol": "Les mods fournis viennent avec Spark Pulse et sont en lecture seule. Les mods personnalisés sont les vôtres et peuvent être modifiés ou supprimés.",
       "modFiles": "Fichiers qu'un mod fourni contient en plus de run.sh, avec une marque si certains sont des correctifs. Pour un mod personnalisé, seulement la présence d'un run.sh.",
       "modDescription": "Tirée du commentaire en tête du run.sh du mod. Un tiret quand le script n'en a pas.",
