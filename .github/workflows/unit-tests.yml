@@ -358,7 +358,7 @@ jobs:
           SPARK_PULSE_SIM_ALLOW_DATABASE: ${{ matrix.database_url != '' && '1' || '' }}
         run: |
           SIMULATION_MODE=1 SPARK_PULSE_BENCHMARKING_ENABLED=true SPARK_PULSE_PLAYGROUND_ENABLED=true \
-            uvicorn spark_pulse.app:app --host 0.0.0.0 --port 8100 --workers 1 \
+            uvicorn spark_pulse.app:app --host 0.0.0.0 --port 8100 --workers 1 --timeout-keep-alive 120 \
             > /tmp/backend.log 2>&1 &
           for i in $(seq 1 30); do curl -sf http://localhost:8100/health && break; sleep 1; done || {
             echo "::error::the backend never became healthy on ${{ matrix.backend }}"
@@ -389,7 +389,7 @@ jobs:
           mkdir -p /tmp/control-only-home
           HOME=/tmp/control-only-home SIMULATION_MODE=1 SPARK_PULSE_CONTROL_AGENT=off \
             SPARK_PULSE_DATABASE_URL=sqlite:////tmp/control-only-home/spark-pulse.db \
-            uvicorn spark_pulse.app:app --host 127.0.0.1 --port 8177 --workers 1 \
+            uvicorn spark_pulse.app:app --host 127.0.0.1 --port 8177 --workers 1 --timeout-keep-alive 120 \
             > /tmp/backend-control-only.log 2>&1 &
           # A `for …; done || {}` never fails (the loop's status is its last
           # `sleep`'s), so the outcome is recorded and checked after it.
@@ -422,7 +422,7 @@ jobs:
             (cd .. && HOME=$home SIMULATION_MODE=1 SPARK_PULSE_SIM_PROFILE=$profile \
               SPARK_PULSE_SIM_FLEET=$fleet SPARK_PULSE_SIM_TIME_SCALE=0.05 \
               SPARK_PULSE_DATABASE_URL=sqlite:///$home/spark-pulse.db \
-              uvicorn spark_pulse.app:app --host 127.0.0.1 --port "$port" --workers 1 \
+              uvicorn spark_pulse.app:app --host 127.0.0.1 --port "$port" --workers 1 --timeout-keep-alive 120 \
               > "/tmp/backend-$profile-$port.log" 2>&1 &)
             healthy=no
             for i in $(seq 1 30); do

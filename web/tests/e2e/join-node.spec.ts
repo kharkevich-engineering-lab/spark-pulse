@@ -11,15 +11,10 @@ import { expectNoCrash, gotoPage } from "./helpers";
 
 test.describe.configure({ mode: "serial" });
 
-// A test waits many seconds between its first call and its last purge, and the
-// server closes a connection that idles for 5 s: reusing it is a "socket hang
-// up". These calls ask for a connection of their own.
-const ONCE = { headers: { connection: "close" } };
-
 async function purge(request: APIRequestContext, name: string): Promise<void> {
-  const nodes = (await (await request.get("/api/nodes", ONCE)).json()) as { id: string; name: string; is_control_plane: boolean }[];
+  const nodes = (await (await request.get("/api/nodes")).json()) as { id: string; name: string; is_control_plane: boolean }[];
   for (const node of nodes) {
-    if (node.name === name && !node.is_control_plane) await request.delete(`/api/nodes/${node.id}`, ONCE);
+    if (node.name === name && !node.is_control_plane) await request.delete(`/api/nodes/${node.id}`);
   }
 }
 
