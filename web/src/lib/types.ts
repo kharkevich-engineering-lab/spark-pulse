@@ -245,7 +245,7 @@ export interface Deployment {
 // ── Engine metrics ───────────────────────────────────────────────────────────
 //
 // What the engine's own Prometheus endpoint said, read by the backend into a
-// bounded in-memory window. Every number here was published by the engine or
+// bounded history. Every number here was published by the engine or
 // differenced from two of its counters; nothing is a percentile, because
 // neither engine publishes one, and nothing is interpolated.
 
@@ -268,6 +268,9 @@ export interface EngineMetricSample {
   /** The engine restarted: its counters went backwards, so the rates across
    *  this interval are null rather than negative, and the chart breaks here. */
   counter_reset: boolean;
+  /** On a point that stands for several readings: their low and their peak. */
+  low?: EngineMetricSample;
+  peak?: EngineMetricSample;
 }
 
 export interface EngineMetricsWindow {
@@ -278,9 +281,8 @@ export interface EngineMetricsWindow {
   /** The sentence to show an operator when `available` is false. */
   detail: string | null;
   sample_interval_seconds: number;
-  window_seconds: number;
-  /** Always true: this window is in memory and a restart loses it. */
-  volatile: boolean;
+  /** Seconds one sample covers; null when they are the readings themselves. */
+  step_seconds: number | null;
   samples: EngineMetricSample[];
 }
 
@@ -304,7 +306,10 @@ export interface NodeSignalSample {
   /** A counter went backwards (a reboot): the rates across it are null. */
   counter_reset: boolean;
   /** More than three intervals since the previous reading: no rates across it. */
-  gap: boolean;
+  gap?: boolean;
+  /** On a point that stands for several readings: their low and their peak. */
+  low?: NodeSignalSample;
+  peak?: NodeSignalSample;
 }
 
 /** A node's memory-pressure window, in the engine metrics' triple shape. */
@@ -335,9 +340,8 @@ export interface NodeSignalsWindow {
   reason: string | null;
   detail: string | null;
   sample_interval_seconds: number;
-  window_seconds: number;
-  /** Always true: in memory, emptied by a control plane restart. */
-  volatile: boolean;
+  /** Seconds one sample covers; null when they are the readings themselves. */
+  step_seconds: number | null;
   /** Epoch seconds when this window began; it moves when the control plane restarts. */
   started_at: number;
   /** The helper's stall probe, which has its own availability. */
@@ -387,9 +391,12 @@ export interface UsageReading {
   gpus: GpuUsage[];
   /** Null from an agent that does not read the ports' counters. */
   fabric?: FabricTraffic[] | null;
+  /** On a point that stands for several readings: their low and their peak. */
+  low?: UsageReading;
+  peak?: UsageReading;
 }
 
-/** One node's last hour, and whether it is being read now. */
+/** One node's readings, and whether it is being read now. */
 export interface NodeUsage {
   id: string;
   available: boolean;
@@ -398,12 +405,13 @@ export interface NodeUsage {
   series: UsageReading[];
 }
 
-/** Every node's usage window: in the control plane's memory, an hour at most. */
+/** Every node's usage over the window that was asked for. */
 export interface UsageHistory {
   /** The control plane's clock when it answered, in epoch seconds. */
   now: number;
   sample_interval_seconds: number;
-  window_seconds: number;
+  /** Seconds one reading covers; null when they are the readings themselves. */
+  step_seconds: number | null;
   started_at: number;
   nodes: NodeUsage[];
 }

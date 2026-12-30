@@ -967,6 +967,51 @@
       "constraints": [],
       "indexes": []
     },
+    "metric_points": {
+      "columns": {
+        "data": {
+          "default": null,
+          "nullable": false,
+          "primary_key": false,
+          "type": "JSON"
+        },
+        "kind": {
+          "default": null,
+          "nullable": false,
+          "primary_key": true,
+          "type": "VARCHAR(16)"
+        },
+        "step": {
+          "default": null,
+          "nullable": false,
+          "primary_key": true,
+          "type": "INTEGER"
+        },
+        "subject": {
+          "default": null,
+          "nullable": false,
+          "primary_key": true,
+          "type": "VARCHAR(128)"
+        },
+        "t": {
+          "default": null,
+          "nullable": false,
+          "primary_key": true,
+          "type": "BIGINT"
+        }
+      },
+      "constraints": [],
+      "indexes": [
+        {
+          "columns": [
+            "step",
+            "t"
+          ],
+          "name": "ix_metric_points_step_t",
+          "unique": false
+        }
+      ]
+    },
     "node_event_cursors": {
       "columns": {
         "boot_epoch": {

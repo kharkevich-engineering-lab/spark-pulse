@@ -26,7 +26,8 @@ import os
 # ``footprints``, the peak each run was seen holding, a table and a sampler
 # that reaches every node through the switch, for the same reason;
 # ``host_signals``, the pressure sampler, and ``usage_history``, the GPU and
-# memory one, likewise; ``node_events``, the
+# memory one, likewise; ``metric_history``, the table all three samplers are
+# kept in, likewise; ``node_events``, the
 # durable timeline of what each node's host reported, a table and a poller
 # that reaches every node through the switch, for the same reason;
 # ``node_health``, the doctor's light checks swept over every node and kept in a
@@ -73,6 +74,7 @@ from spark_pulse.tools import labels as labels
 from spark_pulse.tools import node_events as node_events
 from spark_pulse.tools import node_health as node_health
 from spark_pulse.tools import memory_tidy as memory_tidy
+from spark_pulse.tools import metric_history as metric_history
 from spark_pulse.tools import node_stats as node_stats
 from spark_pulse.tools import outbound as outbound
 from spark_pulse.tools import placement as placement

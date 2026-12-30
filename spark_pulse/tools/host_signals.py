@@ -1,4 +1,4 @@
-"""Host pressure signals: PSI and the reclaim counters, as a one hour series.
+"""Host pressure signals: PSI and the reclaim counters, as a series.
 
 Most of what a memory incident needs is a plain ``/proc`` read that needs no
 privilege: ``/proc/pressure/memory`` (PSI) says how much of the time tasks
@@ -8,8 +8,9 @@ were stalled on memory, and a handful of ``/proc/vmstat`` counters
 module samples them from every node, through its agent, every five seconds.
 
 It is the pattern of :mod:`engine_metrics`: a bounded in-memory ring per node
-(``RING_SIZE`` readings, an hour), a sampler started by ``lifespan``, nothing
-persisted, a restart empties the window and the API says so (``started_at``).
+(``RING_SIZE`` readings, an hour) and a sampler started by ``lifespan``. Every
+reading also goes to :mod:`metric_history`, which keeps the days before that hour
+and what a restart takes from the ring.
 
 **The idle cost is one ``/proc`` read per node per tick and no process.** The
 request carries ``include: ["proc_pressure"]`` and the agent then reads two
@@ -46,7 +47,7 @@ from collections import deque
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
-from spark_pulse.tools import leadership
+from spark_pulse.tools import leadership, metric_history
 from spark_pulse.logging_setup import warn_once
 from spark_pulse import tools
 from spark_pulse.config import config
@@ -349,6 +350,8 @@ class SignalSampler:
     """
 
     thread_name = "host-signals"
+    #: What its readings are filed under in :mod:`metric_history`.
+    history_kind = "signals"
 
     def __init__(
         self,
@@ -357,6 +360,7 @@ class SignalSampler:
     ) -> None:
         self._interval = interval
         self._ring_size = ring_size
+        self.history = metric_history.Recorder(self.history_kind)
         self._rings: dict[str, SignalRing] = {}
         self._status: dict[str, tuple[str, str] | None] = {}
         #: Why a node has no stall summaries (``None``: it has them).
@@ -407,6 +411,7 @@ class SignalSampler:
             self._pool_size = 0
         if pool is not None:
             pool.shutdown(wait=False, cancel_futures=True)
+        self.history.flush()
 
     def _loop(self) -> None:
         while not self._stop.is_set():
@@ -550,13 +555,15 @@ class SignalSampler:
             self._set_status(node_id, (REASON_NO_DATA, said))
             return None
         self._set_status(node_id, None if pressure is not None else (REASON_NO_PSI, ""))
-        return self._ring(node_id).append(
+        reading = self._ring(node_id).append(
             issued,
             counters,
             pressure,
             GAP_FACTOR * self._interval,
             stall_rates(stats),
         )
+        self.history.add(node_id, reading.to_dict())
+        return reading
 
     def _ring(self, node_id: str) -> SignalRing:
         with self._lock:
@@ -664,6 +671,14 @@ class SignalSampler:
             notes = dict(self._stall_notes.get(node_id) or {})
             guard = dict(self._guards.get(node_id) or {}) or None
         readings = ring.readings() if ring is not None else []
+        # ``since`` is asked by a page that holds the live readings already.
+        step = (
+            self.history.stored_step(
+                window, [(node_id, readings[0].t if readings else None)]
+            )
+            if window and since is None
+            else None
+        )
         if window is not None and window > 0:
             floor = _now() - window
             readings = [r for r in readings if r.t >= floor]
@@ -684,9 +699,9 @@ class SignalSampler:
             "reason": reason,
             "detail": detail,
             "sample_interval_seconds": self._interval,
-            "window_seconds": self._interval * self._ring_size,
-            # In memory only: said out loud so the page can.
-            "volatile": True,
+            # Seconds one point covers, or null for the readings themselves.
+            "step_seconds": step,
+            "retention_seconds": metric_history.RETENTION_SECONDS,
             "started_at": self.started_at,
             # The helper's reclaim probe, which has its own availability: a node
             # can have pressure and no stall summaries (#256). Never a zero for
@@ -699,7 +714,11 @@ class SignalSampler:
             },
             # The node's memory guard, or None from an agent that has none.
             "memory_guard": _guard_view(guard, status),
-            "series": [r.to_dict() for r in readings],
+            "series": (
+                self.history.series(node_id, window, step)
+                if window and step
+                else [r.to_dict() for r in readings]
+            ),
         }
 
 

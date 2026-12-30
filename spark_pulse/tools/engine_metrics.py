@@ -1,4 +1,4 @@
-"""Read the engine's own Prometheus endpoint into a bounded in-memory ring.
+"""Read the engine's own Prometheus endpoint into a bounded history.
 
 Both bundled engines publish a Prometheus text endpoint and we already know
 where: ``EngineSpec.runtime.metrics`` carries the path, the head rank listens
@@ -8,13 +8,11 @@ and dropped on the floor. This module is the reader.
 
 **What is stored, and for how long.** One :class:`MetricsRing` per running
 deployment, ``RING_SIZE`` readings deep at ``SAMPLE_INTERVAL_SECONDS`` apart —
-an hour, tens of kilobytes. It lives in this process and nowhere else. There is
-no database, no file, no retention policy and no migration: a restart of the
-control plane loses the window, which the UI says out loud rather than
-implying a history that survives. Anyone who wants last Tuesday should point
-Prometheus at the same endpoint; both engines ship a compose file and a
-dashboard for exactly that, and reimplementing it here would be a worse
-Prometheus.
+an hour, tens of kilobytes, in this process. Every reading also goes to
+:mod:`metric_history`, which keeps a point a minute for two days and one every
+fifteen minutes for thirty, and drops them with the run. That is enough to see
+last night. Queries, alerts, percentiles and years are Prometheus's job, at the
+same endpoint.
 
 **What is *not* computed.** Neither engine exposes a pre-computed percentile —
 every latency is a cumulative histogram, and a p95 needs a range query over
@@ -56,7 +54,7 @@ from dataclasses import asdict, dataclass
 from typing import Any, Iterable
 from urllib.parse import urlsplit, urlunsplit
 
-from spark_pulse.tools import leadership
+from spark_pulse.tools import leadership, metric_history
 from spark_pulse.logging_setup import warn_once
 
 logger = logging.getLogger(__name__)
@@ -583,11 +581,7 @@ def with_rates(reading: Reading, previous: Reading | None) -> Reading:
 
 
 class MetricsRing:
-    """A bounded, in-memory window of readings for one deployment.
-
-    Losing this on a restart is the deliberate trade: no file, no schema, no
-    corruption path, no retention policy.
-    """
+    """A bounded, in-memory window of readings for one deployment."""
 
     def __init__(self, size: int = RING_SIZE):
         self._readings: deque[Reading] = deque(maxlen=size)
@@ -723,6 +717,7 @@ class MetricsSampler:
     ):
         self._interval = interval
         self._ring_size = ring_size
+        self.history = metric_history.Recorder("engine")
         self._rings: dict[str, MetricsRing] = {}
         self._status: dict[str, Availability] = {}
         self._lock = threading.Lock()
@@ -753,6 +748,7 @@ class MetricsSampler:
             self._thread = None
         if thread is not None:
             thread.join(timeout=5)
+        self.history.flush()
         logger.info("Engine metrics sampler stopped")
 
     def _loop(self) -> None:
@@ -812,10 +808,16 @@ class MetricsSampler:
         if _is_empty(reading):
             self._set_status(dep_id, Availability(False, REASON_UNRECOGNISED))
             return None
-        self._set_status(dep_id, AVAILABLE)
-        return self._ring(dep_id).append(reading)
+        return self._keep(dep_id, reading)
 
     # -- state ----------------------------------------------------------------
+
+    def _keep(self, deployment_id: str, reading: Reading) -> Reading:
+        """Hold a reading in memory and hand it to the history."""
+        self._set_status(deployment_id, AVAILABLE)
+        kept = self._ring(deployment_id).append(reading)
+        self.history.add(deployment_id, kept.to_dict())
+        return kept
 
     def _ring(self, deployment_id: str) -> MetricsRing:
         with self._lock:
@@ -847,6 +849,7 @@ class MetricsSampler:
         with self._lock:
             self._rings.pop(deployment_id, None)
             self._status.pop(deployment_id, None)
+        self.history.forget(deployment_id)
 
     def availability(self, deployment_id: str) -> Availability:
         with self._lock:
@@ -854,22 +857,36 @@ class MetricsSampler:
                 deployment_id, Availability(False, REASON_UNREACHABLE)
             )
 
-    def snapshot(self, deployment_id: str) -> dict[str, Any]:
-        """Everything the API says about one deployment's metrics window."""
+    def snapshot(
+        self, deployment_id: str, window: float | None = None
+    ) -> dict[str, Any]:
+        """Everything the API says about one deployment's metrics: the last
+        ``window`` seconds, or every reading in memory."""
         with self._lock:
             ring = self._rings.get(deployment_id)
             availability = self._status.get(deployment_id)
         readings = ring.readings() if ring is not None else []
         if availability is None:
             availability = Availability(False, REASON_UNREACHABLE)
+        step = None
+        if window is not None:
+            step = self.history.stored_step(
+                window, [(deployment_id, readings[0].t if readings else None)]
+            )
+            floor = time.time() - window
+            readings = [r for r in readings if r.t >= floor]
         return {
             "deployment_id": deployment_id,
             **availability.to_dict(),
             "sample_interval_seconds": self._interval,
-            "window_seconds": self._interval * self._ring_size,
-            # Said out loud so the UI can: this window is in memory only.
-            "volatile": True,
-            "samples": [r.to_dict() for r in readings],
+            # Seconds one point covers, or null for the readings themselves.
+            "step_seconds": step,
+            "retention_seconds": metric_history.RETENTION_SECONDS,
+            "samples": (
+                self.history.series(deployment_id, window, step)
+                if window is not None and step is not None
+                else [r.to_dict() for r in readings]
+            ),
         }
 
 
@@ -905,9 +922,9 @@ def stop_sampler() -> None:
         sampler.stop()
 
 
-def snapshot(deployment_id: str) -> dict[str, Any]:
+def snapshot(deployment_id: str, window: float | None = None) -> dict[str, Any]:
     """The metrics window for one deployment, as the API returns it."""
-    return get_sampler().snapshot(deployment_id)
+    return get_sampler().snapshot(deployment_id, window)
 
 
 def forget(deployment_id: str) -> None:

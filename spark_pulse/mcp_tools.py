@@ -51,6 +51,17 @@ RECIPE_ID = _s("Recipe id, as list_recipes reports it (e.g. bundled/qwen3.8-27b)
 MODEL_ID = _s("Hugging Face model id, e.g. Qwen/Qwen3-8B")
 IMAGE_REF = _s("Image reference, e.g. ghcr.io/org/vllm:0.1.0")
 NODE_ID = _s("Node id, as list_nodes reports it")
+HISTORY_WINDOW: dict[str, Any] = {
+    "type": "integer",
+    "minimum": 10,
+    "maximum": 30 * 86400,
+    "description": "Seconds of history, up to 30 days (default 3600)",
+}
+#: How the three history tools answer a window longer than the live hour.
+POINTS = (
+    "Up to an hour is the readings themselves. A longer window, up to 30 days, "
+    "is points of `step_seconds`, each a mean with its `low` and `peak`"
+)
 NODE_ADDRESSES = _strings(
     "Node addresses (list_nodes' `address`), head first. Empty lets the "
     "control plane choose: the schedulable node where the run fits, with "
@@ -1023,12 +1034,13 @@ TOOLS: list[Tool] = [
     Tool(
         "get_deployment_metrics",
         "Run engine metrics",
-        "The engine's own metrics for the last hour: token throughput, "
-        "requests, KV cache. `available` false says why there are none",
+        "The engine's own metrics: token throughput, requests, KV cache. "
+        "`available` false says why there are none. " + POINTS,
         "GET",
         "/deployments/{id}/metrics",
-        properties={"id": RUN_ID},
+        properties={"id": RUN_ID, "window": HISTORY_WINDOW},
         required=("id",),
+        query=("window",),
         read_only=True,
     ),
     Tool(
@@ -1651,18 +1663,12 @@ TOOLS: list[Tool] = [
         "get_node_signals",
         "Get a node's memory pressure",
         "Memory pressure (PSI) and reclaim, compaction, OOM and swap rates for "
-        "a node over the last hour, sampled every 5 seconds from its agent. "
-        "Held in memory: empty after a control plane restart",
+        "a node, sampled every 5 seconds from its agent. " + POINTS,
         "GET",
         "/nodes/{node_id}/signals",
         properties={
             "node_id": NODE_ID,
-            "window": {
-                "type": "integer",
-                "minimum": 10,
-                "maximum": 3600,
-                "description": "Seconds of history (10 to 3600)",
-            },
+            "window": HISTORY_WINDOW,
             "since": {
                 "type": "number",
                 "description": "Unix seconds; return only readings newer than this",
@@ -2069,22 +2075,16 @@ TOOLS: list[Tool] = [
     ),
     Tool(
         "get_usage_history",
-        "Get GPU and memory use over the last hour",
+        "Get GPU and memory use over the last hours or days",
         "GPU utilization, temperature, power, memory in use and the traffic of "
         "each RoCE port (Gbit/s, RDMA included) for every node (or one), sampled every 10 seconds from its agent. A figure a device "
         "does not report is null. A node that stopped answering keeps its "
-        "readings and says why. Held in memory: empty after a control plane "
-        "restart",
+        "readings and says why. " + POINTS,
         "GET",
         "/memory/history",
         properties={
             "node_id": _s("Only this node"),
-            "window": {
-                "type": "integer",
-                "minimum": 10,
-                "maximum": 3600,
-                "description": "Seconds of history (10 to 3600)",
-            },
+            "window": HISTORY_WINDOW,
             "since": {
                 "type": "number",
                 "description": "Unix seconds; return only readings newer than this",

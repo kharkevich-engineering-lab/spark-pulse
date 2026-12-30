@@ -60,6 +60,8 @@ import {
 import EventStreamViewer from "@/components/EventStreamViewer";
 import RankList, { hasRanksToShow } from "@/components/RankList";
 import EngineMetricsPanel from "@/components/EngineMetrics";
+import { useMetricWindow } from "@/hooks/useMetricWindow";
+import { LIVE_WINDOW } from "@/lib/metricHistory";
 import ServesChip from "@/components/ServesChip";
 import BenchmarkLauncher from "@/components/BenchmarkLauncher";
 import { CurlExample, Endpoint, endpointUrl, firstWordReading, placement } from "@/components/RunRow";
@@ -207,35 +209,13 @@ export default function RunDetailPage() {
   // ── The engine's metrics window ──────────────────────────────────────────
   // Asked for whatever the state: a stopped run answers "there is no engine
   // to ask", which is worth showing. A missed poll keeps the last window.
-  const [metrics, setMetrics] = useState<EngineMetricsWindow | null>(null);
-  const [metricsLoading, setMetricsLoading] = useState(true);
-  const [metricsError, setMetricsError] = useState<string | null>(null);
-  useEffect(() => {
-    let alive = true;
-    setMetrics(null);
-    setMetricsLoading(true);
-    setMetricsError(null);
-    const load = () =>
-      fetchEngineMetrics(id)
-        .then((w) => {
-          if (!alive) return;
-          // A window is only ever this run's: one for another run is dropped.
-          setMetrics(w && w.deployment_id === id ? w : null);
-          setMetricsLoading(false);
-          setMetricsError(null);
-        })
-        .catch((e: unknown) => {
-          if (!alive) return;
-          setMetricsLoading(false);
-          setMetricsError(e instanceof Error ? e.message : String(e));
-        });
-    void load();
-    const timer = setInterval(load, METRICS_POLL_MS);
-    return () => {
-      alive = false;
-      clearInterval(timer);
-    };
-  }, [id]);
+  const [metricsRange, setMetricsRange] = useState<number>(LIVE_WINDOW);
+  const { data: metrics, loading: metricsLoading, error: metricsError } = useMetricWindow<EngineMetricsWindow>(
+    `${id}|${metricsRange}`,
+    // A window is only ever this run's: one for another run is dropped.
+    () => fetchEngineMetrics(id, metricsRange).then((w) => (w && w.deployment_id === id ? w : null)),
+    METRICS_POLL_MS,
+  );
 
   // ── The stored timeline, read once; live frames land on top of it ────────
   const [history, setHistory] = useState<{ events: DeploymentEvent[]; total: number } | null>(null);
@@ -506,7 +486,7 @@ export default function RunDetailPage() {
           {/* A failed read is not "no metrics yet"; the last window stays. */}
           <ReadError what={t("readErrors.benchmarks")} error={benchmarksError} onRetry={refetchBenchmarks} />
           {live && metricsError && <ErrorLine>{t("readErrors.failed", { what: t("readErrors.metrics"), error: metricsError })}</ErrorLine>}
-          {live && (!metricsError || metrics) && <EngineMetricsPanel window={metrics} loading={metricsLoading} />}
+          {live && (!metricsError || metrics) && <EngineMetricsPanel window={metrics} loading={metricsLoading} range={metricsRange} onRange={setMetricsRange} />}
           <div className="grid grid-cols-1 items-start gap-3 min-[1100px]:grid-cols-2">
             <div className="min-w-0 space-y-3">
           <Section title={t("runs.details")}>

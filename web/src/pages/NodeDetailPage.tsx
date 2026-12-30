@@ -11,26 +11,27 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { Globe, RefreshCw, Server, Stethoscope, Wrench } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
-import { fetchCache, fetchFabric, fetchNodeDiagnostics, fetchNodeHelper, fetchNodeSignals, fetchNodes, probeNodeOutbound, updateNode } from "@/lib/api";
+import { fetchCache, fetchFabric, fetchNodeDiagnostics, fetchNodeHelper, fetchNodes, probeNodeOutbound, updateNode } from "@/lib/api";
 import { isSchedulable } from "@/lib/nodeRole";
 import { useQuery } from "@/hooks/useQuery";
 import { isGb10 } from "@/lib/gpuClock";
 import { useNodeStats } from "@/hooks/useNodeStats";
 import StatsStreamNote from "@/components/StatsStreamNote";
 import { useUsageHistory } from "@/hooks/useUsageHistory";
+import { LIVE_WINDOW } from "@/lib/metricHistory";
 import { fabricSeries } from "@/lib/usageCharts";
 import { HealthHistoryChart } from "@/components/HealthHistoryChart";
 import { useSharedNodeHealth } from "@/hooks/useNodeHealth";
 import { isLiveRun, useDeployments } from "@/hooks/useDeployments";
 import { memoryLayout, runColors } from "@/lib/memoryLayout";
-import type { ClusterNode, FabricResponse, NodeHelper, NodeFinding, NodeOutbound, NodeSignalsWindow, NodeStats } from "@/lib/types";
-import { Button, DetailHeader, EmptyState, ErrorLine, InfoTip, NodeState as NodeStateBadge, Section, Spinner, Skeleton, Tabs, Toggle, tabTips } from "@/ui";
+import type { ClusterNode, FabricResponse, NodeHelper, NodeFinding, NodeOutbound, NodeStats } from "@/lib/types";
+import { Button, DetailHeader, EmptyState, ErrorLine, NodeState as NodeStateBadge, Section, Spinner, Skeleton, Tabs, Toggle, tabTips } from "@/ui";
 import { FindingLine, NodeActions, STATE_CONDITION, interfaceSummary, useNodeActions } from "@/components/NodeRegistry";
 import { NodeAgentLine, NodeHistory, NodeProcesses, NodeStatStrip, NodeStorage } from "@/components/nodes/NodeLive";
 import { NodeFabricPorts } from "@/components/FabricCard";
 import NodeEvents from "@/components/nodes/NodeEvents";
 import NodeDoctorHistory from "@/components/nodes/NodeDoctorHistory";
-import NodePressure, { mergeSignals } from "@/components/nodes/NodePressure";
+import NodePressureSection from "@/components/nodes/NodePressureSection";
 import NodeDoctor from "@/components/NodeDoctor";
 import NodeSweep, { sweepProblems, sweepSpeaks } from "@/components/nodes/NodeSweep";
 import NodeRole from "@/components/nodes/NodeRole";
@@ -181,7 +182,7 @@ export default function NodeDetailPage() {
 
   const { data: nodes, loading, error, refetch } = useQuery<ClusterNode[]>(fetchNodes);
   const stats = useNodeStats();
-  const usage = useUsageHistory(3600, id);
+  const usage = useUsageHistory(LIVE_WINDOW, id);
   const { deployments, nodeHealth } = useDeployments();
   const [findings, setFindings] = useState<NodeFinding[]>([]);
   const [findingsError, setFindingsError] = useState<string | null>(null);
@@ -200,60 +201,6 @@ export default function NodeDetailPage() {
   const [checksRun, setChecksRun] = useState(0);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [installingHelper, setInstallingHelper] = useState(false);
-
-  // The node's memory pressure, polled while the page is open. A missed poll
-  // keeps the last window.
-  const [signals, setSignals] = useState<NodeSignalsWindow | null>(null);
-  const [signalsLoading, setSignalsLoading] = useState(true);
-  const [signalsError, setSignalsError] = useState<string | null>(null);
-  useEffect(() => {
-    let alive = true;
-    let held: NodeSignalsWindow | null = null;
-    setSignals(null);
-    setSignalsLoading(true);
-    setSignalsError(null);
-    // The window once, then only what is newer than the last reading held.
-    const load = (): Promise<void> => {
-      const last = held && held.series.length ? held.series[held.series.length - 1].t : undefined;
-      const incremental = held !== null && last !== undefined;
-      return fetchNodeSignals(id, 3600, incremental ? last : undefined)
-        .then((w) => {
-          if (!alive) return;
-          if (!w || w.node_id !== id) {
-            held = null;
-          } else if (incremental && held) {
-            const merged = mergeSignals(held, w);
-            if (merged === null) {
-              held = null;
-              return load();
-            }
-            held = merged;
-          } else {
-            held = w;
-          }
-          setSignals(held);
-          setSignalsLoading(false);
-          setSignalsError(null);
-        })
-        .catch((e: unknown) => {
-          if (!alive) return;
-          setSignalsLoading(false);
-          setSignalsError(e instanceof Error ? e.message : String(e));
-        });
-    };
-    void load();
-    // A hidden tab asks for nothing; it catches up when it is shown again.
-    const tick = () => {
-      if (!document.hidden) void load();
-    };
-    const timer = setInterval(tick, 10_000);
-    document.addEventListener("visibilitychange", tick);
-    return () => {
-      alive = false;
-      clearInterval(timer);
-      document.removeEventListener("visibilitychange", tick);
-    };
-  }, [id]);
 
   const node = nodes?.find((n) => n.id === id);
   const live: NodeStats | undefined = stats.nodes.find((s) => s.id === id);
@@ -407,7 +354,7 @@ export default function NodeDetailPage() {
           <>
             {/* Something wrong is read first; nothing wrong is a line at the side. */}
             {problems > 0 && findingsSection}
-            <NodeHistory stats={live} usage={nodeUsage} now={usage.now} />
+            <NodeHistory key={id} nodeId={id} stats={live} usage={nodeUsage} now={usage.now} />
             <ErrorLine>{usage.error}</ErrorLine>
             <div className="grid grid-cols-1 items-start gap-3 min-[1100px]:grid-cols-[minmax(0,5fr)_minmax(0,3fr)]">
               <div className="min-w-0 space-y-3">
@@ -471,14 +418,7 @@ export default function NodeDetailPage() {
             </div>
             {/* PSI is Linux's; a Mac's pressure is in the strip above. */}
             {!isMac && (
-              <Section
-                title={t("pressure.heading")}
-                className="overflow-visible"
-                actions={<InfoTip label={t("pressure.about")}>{t("pressure.volatileCaption")}</InfoTip>}
-              >
-                <ErrorLine>{signalsError}</ErrorLine>
-                <NodePressure window={signals} loading={signalsLoading} />
-              </Section>
+              <NodePressureSection key={id} nodeId={id} />
             )}
           </>
         )}

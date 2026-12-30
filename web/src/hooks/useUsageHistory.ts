@@ -1,12 +1,13 @@
 /** What every node's GPU and memory did, kept up to date while the page is open.
  *
- * The control plane keeps the hour; this loads the window once and then asks
- * for the difference. A hidden tab asks for nothing and catches up when it is
+ * Of live readings this loads the window once and then asks for the difference;
+ * a window of stored points is read whole, at the pace its points change. A hidden tab asks for nothing and catches up when it is
  * shown. A missed poll keeps what was there.
  */
 
 import { useEffect, useRef, useState } from "react";
 import { fetchUsageHistory } from "@/lib/api";
+import { pollMs } from "@/lib/metricHistory";
 import { usePageVisible } from "@/hooks/usePageVisible";
 import type { NodeUsage, UsageHistory } from "@/lib/types";
 
@@ -56,15 +57,16 @@ export function useUsageHistory(windowSeconds: number, nodeId?: string): UseUsag
     }
     const load = async (): Promise<void> => {
       const prev = held.current?.history;
-      const since = prev && prev.now - OVERLAP_SECONDS;
+      const live = prev?.step_seconds === null ? prev : undefined;
+      const since = live && live.now - OVERLAP_SECONDS;
       const next = await fetchUsageHistory(windowSeconds, nodeId, since);
       if (!alive) return;
-      if (prev && prev.started_at !== next.started_at) {
+      if (live && live.started_at !== next.started_at) {
         // The control plane restarted: what is held is not this window's.
         held.current = null;
         return load();
       }
-      const history = prev ? mergeUsage(prev, next, windowSeconds) : next;
+      const history = live ? mergeUsage(live, next, windowSeconds) : next;
       held.current = { key, history };
       setResult({ nodes: new Map(history.nodes.map((n) => [n.id, n])), now: history.now, error: null });
     };
@@ -75,7 +77,7 @@ export function useUsageHistory(windowSeconds: number, nodeId?: string): UseUsag
           if (alive) setResult((r) => ({ ...r, error: e instanceof Error ? e.message : String(e) }));
         })
         .finally(() => {
-          if (alive) timer = setTimeout(tick, POLL_MS);
+          if (alive) timer = setTimeout(tick, pollMs(held.current?.history.step_seconds ?? null, POLL_MS));
         });
     void tick();
     return () => {

@@ -143,7 +143,7 @@ const CASES: Case[] = [
   {
     name: "fetchEngineMetrics",
     call: () => api.fetchEngineMetrics("abc123"),
-    path: "/api/deployments/abc123/metrics",
+    path: "/api/deployments/abc123/metrics?window=3600",
     method: "GET",
   },
   {

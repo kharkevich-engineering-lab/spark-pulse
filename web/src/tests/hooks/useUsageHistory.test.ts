@@ -9,7 +9,7 @@ const fetchMock = vi.mocked(fetchUsageHistory);
 
 const reading = (t: number): UsageReading => ({ t, memory_used: 1, memory_total: 2, gpus: [] });
 const answer = (now: number, times: number[], over: Partial<UsageHistory> = {}): UsageHistory => ({
-  now, sample_interval_seconds: 10, window_seconds: 3600, started_at: 1,
+  now, sample_interval_seconds: 10, step_seconds: null, started_at: 1,
   nodes: [{ id: "n", available: true, reason: null, detail: null, series: times.map(reading) }],
   ...over,
 });
@@ -64,6 +64,17 @@ describe("useUsageHistory", () => {
     await poll();
     expect(fetchMock).toHaveBeenLastCalledWith(900, undefined, undefined);
     expect(times(result.current)).toEqual([1005]);
+  });
+
+  it("reads a window of stored points whole, at their pace", async () => {
+    fetchMock.mockResolvedValue(answer(1000, [990], { step_seconds: 300 }));
+    renderHook(() => useUsageHistory(86_400, "n"));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    await poll();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await act(() => vi.advanceTimersByTimeAsync(140_000));
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenLastCalledWith(86_400, "n", undefined);
   });
 
   it("shows nothing of one node under another's name", async () => {

@@ -284,7 +284,9 @@
     "ago": "il y a {span}",
     "nowLabel": "maintenant",
     "lastSpan": "{label}, sur {span}",
-    "peak": "max. {peak}"
+    "peak": "max. {peak}",
+    "days": "{count} j",
+    "average": "moy. {value}"
   },
   "cluster": {
     "heading": "Nœuds"
@@ -442,16 +444,13 @@
       "one": "Les compteurs du moteur ont redémarré {count} fois dans cette fenêtre. Les débits de jetons sur ces intervalles sont inconnus plutôt que nuls : les courbes s'interrompent là.",
       "other": "Les compteurs du moteur ont redémarré {count} fois dans cette fenêtre. Les débits de jetons sur ces intervalles sont inconnus plutôt que nuls : les courbes s'interrompent là."
     },
-    "volatileCaption": "Lu sur le point de terminaison /metrics du moteur et gardé uniquement en mémoire du plan de contrôle. Redémarrer Spark Pulse perd cette fenêtre ; rien ici n'est écrit sur disque.",
     "noPercentiles": "Les centiles de latence ne sont pas affichés : les deux moteurs publient des histogrammes et aucun centile pré-calculé, donc un p95 honnête demande que Prometheus interroge ce même point de terminaison.",
     "promptTotal": "Jetons d'invite",
     "outputTotal": "Jetons produits",
     "sinceStart": "Depuis le démarrage du moteur",
     "about": "À propos de ces chiffres",
-    "idle": {
-      "one": "Au repos : aucune requête depuis une minute.",
-      "other": "Au repos : aucune requête depuis {count} minutes."
-    }
+    "idle": "Au repos : aucune requête depuis {span}.",
+    "caption": "Lu sur le point de terminaison /metrics du moteur toutes les cinq secondes. La dernière heure est complète ; les points plus anciens sont des moyennes avec leur minimum et leur maximum, gardés 30 jours ou jusqu'à la suppression de l'exécution."
   },
   "pressure": {
     "heading": "Pression",
@@ -483,11 +482,11 @@
       "no_data": "Le nœud a répondu sans données de pression."
     },
     "about": "À propos de ces chiffres",
-    "volatileCaption": "Lu dans le /proc du nœud et gardé uniquement en mémoire du plan de contrôle. Redémarrer Spark Pulse perd cette fenêtre.",
     "guardNotRunning": "La garde mémoire ne tourne pas : {reason}",
     "guardMore": "{count} de plus depuis, la dernière à {time}.",
     "guardDropped": "La garde a abandonné {count} enregistrements car son écrivain ne suivait pas.",
-    "guardWatchingStop": "Garde mémoire : surveille ce nœud, et arrêtera un run qui est le sien et la cause claire, pour que le nœud tienne."
+    "guardWatchingStop": "Garde mémoire : surveille ce nœud, et arrêtera un run qui est le sien et la cause claire, pour que le nœud tienne.",
+    "caption": "Lu dans le /proc du nœud toutes les cinq secondes. La dernière heure est complète ; les points plus anciens sont des moyennes avec leur minimum et leur maximum, gardés 30 jours."
   },
   "nodeEvents": {
     "heading": "Événements",
@@ -2056,13 +2055,11 @@
     "schedulableHelp": "Activé, de nouveaux runs peuvent être placés sur ce nœud. Les runs déjà présents ne bougent pas.",
     "schedulableFailed": "Impossible de modifier ce nœud : {error}",
     "history": "Historique",
-    "historyRange": "Période",
-    "minutes": "{count} min",
     "wholeNode": "Nœud entier",
     "historyEmpty": "Rien n'a été lu sur cette période.",
     "gpuMemory": "Mémoire du GPU",
     "historyAbout": "À propos de l'historique",
-    "historyCaption": "Lu sur le nœud toutes les dix secondes et gardé uniquement dans la mémoire du plan de contrôle. Redémarrer Spark Pulse le vide.",
+    "historyCaption": "Lu sur le nœud toutes les dix secondes. La dernière heure est complète ; les points plus anciens sont des moyennes avec leur minimum et leur maximum, gardés 30 jours.",
     "tabs": {
       "label": "Parties de ce nœud",
       "overview": "Aperçu",
@@ -3229,10 +3226,7 @@
       "macMemoryPressure": "Le niveau que macOS indique pour sa mémoire : normal, élevé ou critique, avec ce qui est câblé, compressé et en swap.",
       "contiguousFree": "Part de la mémoire libre du nœud qui se trouve en blocs de 2 Mio ou plus. Une part faible peut empêcher le chargement d'un grand modèle.",
       "cpuBusy": "Charge de l'ensemble des cœurs entre les deux derniers relevés. L'attente du disque ou du réseau ne compte pas.",
-      "noGpu": "Le nœud a répondu mais n'a signalé aucun GPU : il n'y a donc rien à mesurer ici.",
-      "range5": "Les courbes montrent les relevés du nœud sur les 5 dernières minutes.",
-      "range15": "Les courbes montrent les relevés du nœud sur le dernier quart d'heure.",
-      "range60": "Les courbes montrent les relevés du nœud sur la dernière heure."
+      "noGpu": "Le nœud a répondu mais n'a signalé aucun GPU : il n'y a donc rien à mesurer ici."
     },
     "nodeSweep": {
       "openDoctor": "Lance maintenant les contrôles du médecin sur ce nœud et ouvre l'onglet Santé, où une réparation peut être appliquée."
@@ -3536,6 +3530,26 @@
     },
     "form": {
       "resetRow": "Remet la valeur par défaut dans le formulaire seulement. Elle est écrite avec Enregistrer, comme toute autre modification."
+    }
+  },
+  "history": {
+    "range": "Période",
+    "reading": "Lecture de l'historique…",
+    "ranges": {
+      "900": "15 min",
+      "3600": "1 h",
+      "21600": "6 h",
+      "86400": "24 h",
+      "604800": "7 j",
+      "2592000": "30 j"
+    },
+    "tips": {
+      "900": "Le dernier quart d'heure, chaque relevé.",
+      "3600": "La dernière heure, chaque relevé.",
+      "21600": "Les six dernières heures, un point par minute.",
+      "86400": "Le dernier jour, un point toutes les cinq minutes.",
+      "604800": "La dernière semaine, un point par demi-heure.",
+      "2592000": "Les 30 derniers jours, un point toutes les deux heures."
     }
   }
 }

@@ -152,7 +152,7 @@ test("shows a run's stored event timeline on the expanded row", async ({ page, r
  *
  * This is the one place a reader can see that the sampler is actually running:
  * it is started by the app's lifespan, discovers running deployments on its own
- * sweep, and the panel below is fed from the window it keeps in memory. The
+ * sweep, and the panel below is fed from what it keeps. The
  * predecessor of all this — a health monitor — was constructed at startup and
  * never started, so an end-to-end check that a number really arrives is the
  * point of this test rather than a nicety.
@@ -172,12 +172,18 @@ test("shows the engine's own metrics for a running run", async ({ page, request 
   await expect(row.getByText("KV cache used", { exact: true })).toBeVisible();
   await expect(row.getByText("Preemptions", { exact: true })).toBeVisible();
 
-  // The window is memory only, and the page says so rather than implying that
-  // anything here survives a restart of the control plane.
+  // How long it is kept is said where the figures are.
   await row.getByRole("button", { name: "About these figures" }).click();
-  await expect(row.getByText(/Restarting Spark Pulse loses this window/)).toBeVisible();
+  await expect(row.getByText(/kept for 30 days/)).toBeVisible();
   // And it says why it shows no percentile, rather than inventing one from a
   // histogram bucket.
   await expect(row.getByText(/Latency percentiles are not shown/)).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(row.getByText(/kept for 30 days/)).toBeHidden();
+  // A window longer than the run has lived is answered with what there is.
+  const month = page.waitForResponse((r) => r.url().includes(`/deployments/${deployment.id}/metrics?window=2592000`));
+  await row.getByRole("tab", { name: "30 d" }).click();
+  expect(((await (await month).json()) as { step_seconds: number }).step_seconds).toBe(7200);
+  await expect(row.getByText(/samples? so far/)).toBeVisible();
   await expectNoCrash(page);
 });

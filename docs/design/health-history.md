@@ -1,6 +1,6 @@
 # What a health history can honestly be built from
 
-> **Design record, September 2026.** Shipped as the engine-metrics sampler: one hour of `/metrics` readings per run, in memory. The current description is [Engine metrics](../engine-metrics.md) and [Monitoring](../guide/monitoring.md).
+> **Design record, September 2026.** Shipped as the engine-metrics sampler: one hour of `/metrics` readings per run, in memory. Since then the readings are also kept in the database for 30 days. The current description is [Engine metrics](../engine-metrics.md) and [Monitoring](../guide/monitoring.md).
 
 Status: research, 2026-09-04. Basis: the tree at `feat/phase-e-multinode`
 (`e7c5f70`), the vLLM and SGLang metric exporters at their current releases, and

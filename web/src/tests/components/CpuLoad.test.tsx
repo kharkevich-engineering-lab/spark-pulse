@@ -73,19 +73,19 @@ describe("the CPU on the card and in the history", () => {
 
   it("draws the total and the busiest core as lines, and none for a node that never said", () => {
     const series = [0, 10, 20, 30].map((t) => point(t, 99));
-    const { unmount } = render(<NodeHistory usage={usage("n1", series)} now={35} />);
+    const { unmount } = render(<NodeHistory nodeId="n1" usage={usage("n1", series)} now={35} />);
     expect(screen.getByText("CPU use")).toBeInTheDocument();
     expect(screen.getByText("Busiest core")).toBeInTheDocument();
     unmount();
     const silent = series.map((r) => ({ ...r, cpu: undefined, cpu_busiest_core: undefined }));
-    render(<NodeHistory usage={usage("n1", silent)} now={35} />);
+    render(<NodeHistory nodeId="n1" usage={usage("n1", silent)} now={35} />);
     expect(screen.queryByText("CPU use")).toBeNull();
     expect(screen.queryByText("Hottest sensor")).toBeNull();
   });
 
   it("adds one line for the hottest sensor", () => {
     const series = [0, 10, 20, 30].map((t) => ({ ...point(t, 99), hottest_sensor: 70 }));
-    render(<NodeHistory usage={usage("n1", series)} now={35} />);
+    render(<NodeHistory nodeId="n1" usage={usage("n1", series)} now={35} />);
     expect(screen.getByText("Hottest sensor")).toBeInTheDocument();
   });
 });

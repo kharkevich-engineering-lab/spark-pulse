@@ -192,7 +192,7 @@ export async function fetchNodeEvents(
 
 /** The engine's own metrics window for one deployment. Empty with a stated
  *  reason whenever the engine publishes nothing — see `EngineMetricsWindow`. */
-export async function fetchEngineMetrics(id: string): Promise<EngineMetricsWindow> { return json<EngineMetricsWindow>(`/deployments/${seg(id)}/metrics`); }
+export async function fetchEngineMetrics(id: string, window = 3600): Promise<EngineMetricsWindow> { return json<EngineMetricsWindow>(`/deployments/${seg(id)}/metrics?window=${window}`); }
 
 /** One run's stored event timeline, newest first.
  *

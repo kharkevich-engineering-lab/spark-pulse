@@ -126,7 +126,7 @@ Image and video runs have no token metrics. Their page shows requests running, q
 
 ## Reading a run
 
-A run's name opens its page. It has the ranks, the engine's own metrics for the last hour, the log and the event timeline. The header has **Copy the endpoint**, which is the run's OpenAI-compatible address, and a button that copies a ready-made `curl` for the kind the run serves. **Try it** opens the [Playground](playground.md) and **Benchmark** starts a [benchmark](benchmarks.md). [Monitoring](monitoring.md#what-an-engine-is-doing) says what the metrics are.
+A run's name opens its page. It has the ranks, the engine's own metrics over the last 15 minutes to 30 days, the log and the event timeline. The header has **Copy the endpoint**, which is the run's OpenAI-compatible address, and a button that copies a ready-made `curl` for the kind the run serves. **Try it** opens the [Playground](playground.md) and **Benchmark** starts a [benchmark](benchmarks.md). [Monitoring](monitoring.md#what-an-engine-is-doing) says what the metrics are.
 
 ## Stopping and removing
 
