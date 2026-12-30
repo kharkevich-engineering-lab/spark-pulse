@@ -478,3 +478,23 @@ class TestModFiles:
 
         assert custom_files.delete_custom_mod("custom/tree") is True
         assert not (mods_dir / "tree").exists()
+
+
+def test_saving_a_mod_does_not_follow_a_link_out_of_it(tmp_path, monkeypatch):
+    mods = tmp_path / "mods"
+    (mods / "m").mkdir(parents=True)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "kept.txt").write_text("kept")
+    (mods / "m" / "dir").symlink_to(outside)
+    (mods / "m" / "file.txt").symlink_to(outside / "kept.txt")
+    monkeypatch.setattr(custom_files, "_CUSTOM_MODS_DIR", mods)
+
+    for name in ("dir/new.txt", "file.txt"):
+        with pytest.raises(ValueError, match="Invalid mod file path"):
+            custom_files.save_custom_mod("custom/m", {name: "changed"})
+    assert [p.name for p in outside.iterdir()] == ["kept.txt"]
+    assert (outside / "kept.txt").read_text() == "kept"
+
+    custom_files.save_custom_mod("custom/m", {"sub/run.sh": "ok"})
+    assert (mods / "m" / "sub" / "run.sh").read_text() == "ok"

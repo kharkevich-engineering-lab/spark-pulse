@@ -13,6 +13,7 @@ behaviour here — only files under the operator's config directory.
 from __future__ import annotations
 
 import io
+import os
 import re
 import threading
 import shutil
@@ -420,10 +421,14 @@ def _save_mod_files(mod_path: Path, files: dict[str, str], on_existing: str) -> 
     root = staging or mod_path
     try:
         root.mkdir(parents=True, exist_ok=True)
+        # Where a file really lands, links followed: it stays in the mod.
+        inside = os.path.realpath(root) + os.sep
         for filepath, content in files.items():
-            full_path = root / filepath
-            full_path.parent.mkdir(parents=True, exist_ok=True)
-            full_path.write_text(content, encoding="utf-8")
+            target = os.path.realpath(os.path.join(inside, filepath))
+            if not target.startswith(inside):
+                raise ValueError(f"Invalid mod file path: {filepath}")
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            Path(target).write_text(content, encoding="utf-8")
         if staging is not None:
             # mkdtemp makes it private; a mod's folder is not.
             staging.chmod(0o755)
