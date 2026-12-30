@@ -99,7 +99,7 @@ cd web && npx playwright install chromium         # first run only
 - The script builds the UI if it is missing, starts the backend, runs Playwright and stops it. A backend already on the port is reused and left running. `--port` (or `$E2E_PORT`) moves the backend and the base URL together.
 - Two projects run every spec: `chromium` at 1280×900 and `mobile` at 390×844.
 - The backend log goes to `/tmp/spark-pulse-e2e-backend.log`.
-- `npm run test:e2e` in `web/` runs the suite against a backend you already started (`E2E_BASE_URL`, default `http://127.0.0.1:8100`).
+- `npm run test:e2e` in `web/` runs the suite against a backend you already started (`E2E_BASE_URL`, default `http://127.0.0.1:8100`). Start that backend with `--timeout-keep-alive 120`, as the script and CI do: uvicorn closes a connection after five idle seconds, and a test that reuses it then fails with `ECONNRESET` or `socket hang up`.
 - A test is never retried: it passes or fails, and one that fails now and then has a cause. `--repeat N` runs every test N times, and a failed one keeps its trace (`web/test-results/`).
 - Specs run in any order. A spec that changes state cleans up after itself over the REST API.
 
