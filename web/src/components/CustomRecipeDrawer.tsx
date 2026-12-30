@@ -106,11 +106,11 @@ export default function CustomRecipeDrawer({
       }
       actions={
         <>
-          <Button size="sm" variant="danger" icon={Trash2} onClick={() => setShowDelete(true)}>
+          <Button tip={t("tips.customRecipeDrawer.deleteRecipe")} size="sm" variant="danger" icon={Trash2} onClick={() => setShowDelete(true)}>
             {t("common.delete")}
           </Button>
           <input type="file" accept=".yaml,.yml" ref={fileInputRef} onChange={handleFileUpload} className="hidden" />
-          <Button
+          <Button tip={t("tips.customRecipeDrawer.uploadYaml")}
             size="sm"
             icon={Upload}
             loading={uploading}
@@ -118,7 +118,7 @@ export default function CustomRecipeDrawer({
           >
             {t("common.upload")}
           </Button>
-          <Button
+          <Button tip={t("tips.customRecipeDrawer.saveRecipe")}
             size="sm"
             variant="primary"
             icon={Save}

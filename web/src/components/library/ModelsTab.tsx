@@ -755,12 +755,12 @@ export default function ModelsTab({
               <Section flush>
                 <Table data-testid="models-table">
                   <THead>
-                    <Th {...sortable("model")}>{t("models.colModel")}</Th>
-                    <Th {...sortable("serves")}>{t("recipesTable.colServes")}</Th>
-                    <Th numeric {...sortable("size")}>{t("models.colSize")}</Th>
-                    <Th {...sortable("revision")}>{t("models.colRevision")}</Th>
-                    <Th {...sortable("quant")}>{t("library.colQuant")}</Th>
-                    <Th>{t("library.colWhere")}</Th>
+                    <Th tip={t("tips.modelsTab.modelId")} {...sortable("model")}>{t("models.colModel")}</Th>
+                    <Th tip={t("tips.modelsTab.modelServes")} {...sortable("serves")}>{t("recipesTable.colServes")}</Th>
+                    <Th tip={t("tips.modelsTab.modelSize")} numeric {...sortable("size")}>{t("models.colSize")}</Th>
+                    <Th tip={t("tips.modelsTab.modelRevision")} {...sortable("revision")}>{t("models.colRevision")}</Th>
+                    <Th tip={t("tips.modelsTab.modelQuant")} {...sortable("quant")}>{t("library.colQuant")}</Th>
+                    <Th tip={t("tips.modelsTab.modelWhere")}>{t("library.colWhere")}</Th>
                     <Th srOnly>{t("models.colActions")}</Th>
                   </THead>
                   <tbody>
@@ -854,7 +854,7 @@ export default function ModelsTab({
           size="md"
         >
           <form onSubmit={submit} className="space-y-4">
-            <Field label={t("models.modelId")}>
+            <Field tip={t("tips.modelsTab.downloadModelId")} label={t("models.modelId")}>
               {(control) => (
                 <Input
                   {...control}
@@ -886,7 +886,7 @@ export default function ModelsTab({
                   </Select>
                 )}
               </Field>
-              <Field label={t("models.revision")}>
+              <Field tip={t("tips.modelsTab.downloadRevision")} label={t("models.revision")}>
                 {(control) => (
                   <Input
                     {...control}
@@ -899,10 +899,10 @@ export default function ModelsTab({
               </Field>
             </div>
             <div className="flex justify-end gap-2">
-              <Button type="button" onClick={() => onDownloadOpenChange?.(false)}>
+              <Button tip={null} type="button" onClick={() => onDownloadOpenChange?.(false)}>
                 {t("common.cancel")}
               </Button>
-              <Button
+              <Button tip={t("tips.modelsTab.startDownload")}
                 type="submit"
                 variant="primary"
                 icon={Download}

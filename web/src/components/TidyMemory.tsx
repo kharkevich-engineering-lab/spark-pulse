@@ -172,7 +172,7 @@ export default function TidyMemory({
 
   return (
     <div className="space-y-1" data-testid={`tidy-memory-${node.id}`}>
-      <Button
+      <Button tip={t("tips.tidyMemory.tidyMemory")}
         ref={button}
         size="sm"
         variant="ghost"
@@ -193,10 +193,10 @@ export default function TidyMemory({
               : t("tidy.confirmUnknown", { node: node.name })}
           </p>
           <div className="flex gap-2">
-            <Button size="sm" onClick={() => void go()} data-testid="tidy-memory-go">
+            <Button tip={null} size="sm" onClick={() => void go()} data-testid="tidy-memory-go">
               {t("tidy.go")}
             </Button>
-            <Button size="sm" variant="ghost" onClick={cancel}>
+            <Button tip={null} size="sm" variant="ghost" onClick={cancel}>
               {t("tidy.cancel")}
             </Button>
           </div>

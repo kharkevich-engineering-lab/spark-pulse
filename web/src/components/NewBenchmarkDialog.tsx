@@ -38,10 +38,10 @@ export default function NewBenchmarkDialog({ runs, onPick, onClose }: NewBenchma
       icon={<Flame size={20} className="text-blue2" />}
       actions={
         <>
-          <Button size="sm" onClick={onClose}>
+          <Button tip={null} size="sm" onClick={onClose}>
             {t("common.cancel")}
           </Button>
-          <Button size="sm" variant="primary" disabled={!run} onClick={() => run && onPick(run)}>
+          <Button tip={t("tips.newBenchmarkDialog.next")} size="sm" variant="primary" disabled={!run} onClick={() => run && onPick(run)}>
             {t("benchmarking.pickRun.next")}
           </Button>
         </>
@@ -54,7 +54,7 @@ export default function NewBenchmarkDialog({ runs, onPick, onClose }: NewBenchma
       ) : (
         <div className="space-y-3">
           <p className="text-[14px] text-muted">{t("benchmarking.pickRun.body")}</p>
-          <Field label={t("nav.runs")}>
+          <Field tip={t("tips.newBenchmarkDialog.run")} label={t("nav.runs")}>
             {(control) => (
               <Select {...control} value={chosen} onChange={(e) => setChosen(e.target.value)}>
                 {options.map((r) => (

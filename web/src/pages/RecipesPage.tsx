@@ -439,7 +439,7 @@ export default function RecipesPage() {
           </Select>
         )}
         {updatable.length > 0 && (
-          <Button className="ml-auto" icon={RefreshCw} loading={bulk} disabled={bulk} onClick={() => void updateAll()}>
+          <Button tip={t("tips.recipesPage.updateAll")} className="ml-auto" icon={RefreshCw} loading={bulk} disabled={bulk} onClick={() => void updateAll()}>
             {t("collection.updateAll", { count: updatable.length })}
           </Button>
         )}
@@ -578,8 +578,8 @@ export default function RecipesPage() {
               ) : (
                 <Table>
                   <THead>
-                    <Th>{t("recipesTable.colRecipe")}</Th>
-                    <Th>{t("recipesTable.colFile")}</Th>
+                    <Th tip={t("tips.recipesPage.colCustomRecipe")}>{t("recipesTable.colRecipe")}</Th>
+                    <Th tip={t("tips.recipesPage.colCustomFile")}>{t("recipesTable.colFile")}</Th>
                     <Th srOnly>{t("runs.actions")}</Th>
                   </THead>
                   <tbody>
@@ -621,18 +621,17 @@ export default function RecipesPage() {
                             />
                             {deployable && (
                               <>
-                                <Button
+                                <Button tip={t("tips.recipesPage.quickDeploy")}
                                   size="sm"
                                   icon={Zap}
                                   loading={deployingId === deployable.id}
                                   disabled={Boolean(deployingId) || wontRunHere(deployable) || (deployable.cluster_only && !clusterAvailable)}
-                                  title={t("recipesTable.quickDeployHint")}
                                   aria-label={t("recipesTable.quickDeployFor", { name: file.name })}
                                   onClick={() => quickDeploy(deployable)}
                                 >
                                   {t("recipesTable.quickDeploy")}
                                 </Button>
-                                <Button
+                                <Button tip={t("tips.recipesPage.openDeploy")}
                                   size="sm"
                                   icon={Rocket}
                                   aria-label={t("recipesTable.deployFor", { name: file.name })}

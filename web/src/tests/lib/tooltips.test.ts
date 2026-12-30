@@ -62,7 +62,8 @@ export function openingTags(text: string, name: string): string[] {
 export function gaps(): Record<string, number> {
   const found: Record<string, number> = {};
   for (const file of SCANNED.flatMap((dir) => sources(join(SRC, dir)))) {
-    const text = readFileSync(file, "utf8");
+    // A usage example in a comment is not a control.
+    const text = readFileSync(file, "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
     let count = 0;
     for (const [name, explained] of Object.entries(EXPLAINED_BY)) {
       count += openingTags(text, name).filter((tag) => !explained.test(tag)).length;

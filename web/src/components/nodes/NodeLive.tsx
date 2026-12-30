@@ -407,9 +407,9 @@ export function NodeProcesses({ stats, runNames, onChanged }: { stats: NodeStats
       ) : (
         <Table>
           <THead>
-            <Th>{t("nodesPage.colPid")}</Th>
-            <Th>{t("nodesPage.colProcess")}</Th>
-            <Th numeric>{t(timed ? "nodesPage.colGpuTime" : "nodesPage.colMemory")}</Th>
+            <Th tip={t("tips.nodeLive.colPid")}>{t("nodesPage.colPid")}</Th>
+            <Th tip={t("tips.nodeLive.colProcess")}>{t("nodesPage.colProcess")}</Th>
+            <Th tip={t("tips.nodeLive.colMemoryOrGpuTime")} numeric>{t(timed ? "nodesPage.colGpuTime" : "nodesPage.colMemory")}</Th>
             <Th srOnly>{t("runs.actions")}</Th>
           </THead>
           <tbody>

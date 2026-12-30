@@ -155,7 +155,7 @@ export default function EngineSources({ addTick = 0 }: EngineSourcesProps) {
         title={t("engines.indexes")}
         hint={t("engines.indexesHelp")}
         actions={
-          <Button size="sm" icon={RefreshCw} loading={refreshing} onClick={refresh}>
+          <Button tip={t("tips.engineSources.refreshIndexes")} size="sm" icon={RefreshCw} loading={refreshing} onClick={refresh}>
             {t("engines.refreshIndex")}
           </Button>
         }
@@ -207,7 +207,7 @@ export default function EngineSources({ addTick = 0 }: EngineSourcesProps) {
             </p>
           )}
           {!indexesFromEnv && defaultIndexes.length > 0 && !isDefault && (
-            <Button size="sm" variant="ghost" onClick={() => edit({ engine_indexes: [...defaultIndexes] })}>
+            <Button tip={t("tips.engineSources.useDefaultIndexes")} size="sm" variant="ghost" onClick={() => edit({ engine_indexes: [...defaultIndexes] })}>
               {t("settingsPage.useDefaultIndex")}
             </Button>
           )}

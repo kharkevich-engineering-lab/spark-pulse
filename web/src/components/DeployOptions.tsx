@@ -953,7 +953,7 @@ export default function DeployOptions({
           <ErrorLine key={what} data-testid={`deploy-read-error-${what}`}>
             {t("readErrors.failed", { what: t(`readErrors.${what}`), error: readErrors[what] })}
             {what === "nodes" && nodesUnreadable ? ` ${t("readErrors.nodesHeld")}` : ""}{" "}
-            <Button size="sm" variant="ghost" onClick={() => void retryRead[what]()} data-testid={`deploy-read-retry-${what}`}>
+            <Button tip={null} size="sm" variant="ghost" onClick={() => void retryRead[what]()} data-testid={`deploy-read-retry-${what}`}>
               {t("readErrors.retry")}
             </Button>
           </ErrorLine>
@@ -1089,7 +1089,7 @@ export default function DeployOptions({
           )}
 
           <div className="space-y-2">
-            <Field label={t("deployOptions.engine")}>
+            <Field tip={t("tips.deployOptions.engine")} label={t("deployOptions.engine")}>
               {(control) => (
                 <EngineSelect
                   {...control}
@@ -1119,7 +1119,7 @@ export default function DeployOptions({
               single control, so a wide window fits two side by side and a
               390px one fits exactly one. */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <Field label={t("deployOptions.modelOverride")}>
+            <Field tip={t("tips.deployOptions.modelOverride")} label={t("deployOptions.modelOverride")}>
               {(control) => (
                 <>
                   <Input
@@ -1212,7 +1212,7 @@ export default function DeployOptions({
           {llm && <div data-testid="deploy-parallelism" className="space-y-2">
             <span className="block text-[13px] font-medium">{t("deployOptions.parallelism")}</span>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <Field label={t("deployOptions.tensorParallel")}>
+              <Field tip={t("tips.deployOptions.tensorParallel")} label={t("deployOptions.tensorParallel")}>
                 {(control) => (
                   <Input
                     {...control}
@@ -1225,7 +1225,7 @@ export default function DeployOptions({
                   />
                 )}
               </Field>
-              <Field label={t("deployOptions.pipelineParallel")}>
+              <Field tip={t("tips.deployOptions.pipelineParallel")} label={t("deployOptions.pipelineParallel")}>
                 {(control) => (
                   <Input
                     {...control}
@@ -1258,7 +1258,7 @@ export default function DeployOptions({
         data-testid="deploy-preview"
       >
         <div className="space-y-2">
-          <Button
+          <Button tip={t("tips.deployOptions.deployStart")}
             variant="primary"
             icon={Rocket}
             className="w-full"
@@ -1275,7 +1275,7 @@ export default function DeployOptions({
           <h3 className="text-[13px] font-medium">{t("deployOptions.preview")}</h3>
           <span className="flex items-center gap-2 text-[12.5px] text-muted">
             {updating && t("deployOptions.updating")}
-            <Button size="sm" icon={RefreshCw} disabled={updating || nodesUnreadable} onClick={() => void preview()}>
+            <Button tip={t("tips.deployOptions.checkAgain")} size="sm" icon={RefreshCw} disabled={updating || nodesUnreadable} onClick={() => void preview()}>
               {t("deployOptions.checkAgain")}
             </Button>
           </span>
@@ -1323,7 +1323,7 @@ export default function DeployOptions({
                       >
                         <span>{describeBudget(entry, i18n)}</span>
                         {suggest !== null && (
-                          <Button
+                          <Button tip={t("tips.deployOptions.useMaxFraction")}
                             size="sm"
                             variant="ghost"
                             data-testid="deploy-memory-apply"

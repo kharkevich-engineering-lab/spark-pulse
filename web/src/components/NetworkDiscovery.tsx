@@ -54,7 +54,7 @@ export default function NetworkDiscovery() {
 
       {open && (
         <div className="space-y-4 border-t border-line p-4">
-          <Button size="sm" icon={Radio} loading={discoveryLoading} onClick={handleDiscover}>
+          <Button tip={t("tips.networkDiscovery.detectHostNetwork")} size="sm" icon={Radio} loading={discoveryLoading} onClick={handleDiscover}>
             {t("settings.discover")}
           </Button>
 

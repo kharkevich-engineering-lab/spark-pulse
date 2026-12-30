@@ -84,11 +84,11 @@ export default function SpeechPanel({ run }: { run: PlaygroundRun }) {
 
   return (
     <div className="space-y-4" data-testid="speech-panel">
-      <Field label={t("playground.speech.text")}>
+      <Field tip={t("tips.speechPanel.speechText")} label={t("playground.speech.text")}>
         {(p) => <Textarea {...p} rows={3} value={text} onChange={(e) => setText(e.target.value)} />}
       </Field>
       {voices.length > 0 && (
-        <Field label={t("playground.speech.voice")}>
+        <Field tip={t("tips.speechPanel.speechVoice")} label={t("playground.speech.voice")}>
           {(p) => (
             <Select {...p} value={voice} onChange={(e) => setVoice(e.target.value)}>
               <option value="">{t("playground.speech.engineDefault")}</option>
@@ -102,7 +102,7 @@ export default function SpeechPanel({ run }: { run: PlaygroundRun }) {
         </Field>
       )}
       <div className="flex flex-wrap items-center gap-2">
-        <Button variant="primary" loading={busy} disabled={!text.trim()} onClick={() => void go()}>
+        <Button tip={t("tips.speechPanel.speak")} variant="primary" loading={busy} disabled={!text.trim()} onClick={() => void go()}>
           {t("playground.speech.speak")}
         </Button>
         {busy && <Button tip={t("playground.stopTip")} onClick={() => stop()}>{t("playground.stop")}</Button>}
@@ -113,18 +113,18 @@ export default function SpeechPanel({ run }: { run: PlaygroundRun }) {
           <p className="text-[14px] font-semibold">{t("playground.speech.cloneTitle")}</p>
           <p className="text-[13px] text-muted">{t("playground.speech.cloneExplain")}</p>
           <div className="grid gap-3 min-[600px]:grid-cols-2">
-            <Field label={t("playground.speech.cloneFile")}>
+            <Field tip={t("tips.speechPanel.cloneRecording")} label={t("playground.speech.cloneFile")}>
               {(p) => <Input {...p} type="file" accept="audio/*" onChange={(e) => setRecording(e.target.files?.[0] ?? null)} />}
             </Field>
-            <Field label={t("playground.speech.cloneText")}>
+            <Field tip={t("tips.speechPanel.cloneTranscript")} label={t("playground.speech.cloneText")}>
               {(p) => <Input {...p} maxLength={1000} value={said} onChange={(e) => setSaid(e.target.value)} />}
             </Field>
           </div>
           <div className="flex flex-wrap gap-2">
-            <Button variant="primary" disabled={busy || !text.trim() || !recording || !said.trim()} onClick={() => void withRecording()}>
+            <Button tip={t("tips.speechPanel.speakWithRecording")} variant="primary" disabled={busy || !text.trim() || !recording || !said.trim()} onClick={() => void withRecording()}>
               {t("playground.speech.speak")}
             </Button>
-            <Button disabled={busy || !text.trim()} onClick={() => void go({ sample: true })}>
+            <Button tip={t("tips.speechPanel.speakWithSample")} disabled={busy || !text.trim()} onClick={() => void go({ sample: true })}>
               {t("playground.speech.cloneSample")}
             </Button>
           </div>
@@ -142,7 +142,7 @@ export default function SpeechPanel({ run }: { run: PlaygroundRun }) {
               })}
             </span>
             {blob && (
-              <Button size="sm" icon={Download} onClick={() => saveBlob(blob, "playground-speech.wav")}>
+              <Button tip={t("tips.speechPanel.saveSpeech")} size="sm" icon={Download} onClick={() => saveBlob(blob, "playground-speech.wav")}>
                 {t("playground.save")}
               </Button>
             )}

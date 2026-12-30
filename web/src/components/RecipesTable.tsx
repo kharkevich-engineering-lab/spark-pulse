@@ -185,7 +185,7 @@ export default function RecipesTable({ recipes, stateOf, onSelect, onReset, onDe
                   <IconButton size="sm" icon={RotateCcw} label={t("recipeCard.resetToOriginal")} onClick={() => onReset(r)} />
                 )}
                 {library?.action === "install" && (
-                  <Button
+                  <Button tip={t("tips.recipesTable.install")}
                     size="sm"
                     icon={Download}
                     loading={library.busy}
@@ -207,18 +207,17 @@ export default function RecipesTable({ recipes, stateOf, onSelect, onReset, onDe
                 )}
                 {!offered && (
                   <>
-                    <Button
+                    <Button tip={t("tips.recipesTable.quickDeploy")}
                       size="sm"
                       icon={Zap}
                       loading={deployingId === r.id}
                       disabled={blocked || Boolean(state.notHere) || Boolean(deployingId)}
-                      title={t("recipesTable.quickDeployHint")}
                       aria-label={t("recipesTable.quickDeployFor", { name: r.name })}
                       onClick={() => onDeploy(r)}
                     >
                       {t("recipesTable.quickDeploy")}
                     </Button>
-                    <Button
+                    <Button tip={t("tips.recipesTable.openDeploy")}
                       size="sm"
                       icon={Rocket}
                       disabled={blocked}

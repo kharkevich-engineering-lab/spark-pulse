@@ -131,7 +131,7 @@ export default function RecipeCard({ r, isRunning, isQueued, clusterBlocked, not
       footer={
         <div className="flex flex-wrap gap-2">
           {library?.action && (
-          <Button
+          <Button tip={t("tips.recipeCard.installOrUpdate")}
             size="sm"
             icon={library.action === "install" ? Download : RefreshCw}
             loading={library.busy}
@@ -146,18 +146,17 @@ export default function RecipeCard({ r, isRunning, isQueued, clusterBlocked, not
           )}
           {!library?.offered && (
             <>
-              <Button
+              <Button tip={t("tips.recipeCard.quickDeploy")}
                 size="sm"
                 icon={Zap}
                 loading={deployingId === r.id}
                 disabled={clusterBlocked || Boolean(notHere) || Boolean(deployingId)}
-                title={t("recipesTable.quickDeployHint")}
                 aria-label={t("recipesTable.quickDeployFor", { name: r.name })}
                 onClick={onDeploy}
               >
                 {t("recipesTable.quickDeploy")}
               </Button>
-              <Button
+              <Button tip={t("tips.recipeCard.openDeploy")}
                 size="sm"
                 icon={Rocket}
                 disabled={clusterBlocked}

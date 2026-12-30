@@ -104,10 +104,10 @@ export default function CachesSection({ cache, nodeId }: CachesSectionProps) {
         {nodes.length > 0 && (
           <Table data-testid="caches-table">
             <THead>
-              <Th>{t("cache.colCache")}</Th>
-              <Th>{t("cache.colPath")}</Th>
-              <Th numeric>{t("models.colSize")}</Th>
-              <Th numeric>{t("cache.colFiles")}</Th>
+              <Th tip={t("tips.cachesSection.cacheName")}>{t("cache.colCache")}</Th>
+              <Th tip={t("tips.cachesSection.cachePath")}>{t("cache.colPath")}</Th>
+              <Th tip={t("tips.cachesSection.cacheSize")} numeric>{t("models.colSize")}</Th>
+              <Th tip={t("tips.cachesSection.cacheFiles")} numeric>{t("cache.colFiles")}</Th>
               <Th srOnly>{t("models.colActions")}</Th>
             </THead>
             {nodes.map((node) => (
@@ -193,7 +193,7 @@ function NodeCaches({
             {node.reachable && (
               <span className="ml-auto flex items-center gap-2">
                 <span className="font-mono text-[12.5px] tabular-nums">{formatSize(node.total_bytes)}</span>
-                <Button
+                <Button tip={t("tips.cachesSection.cleanNodeCaches")}
                   size="sm"
                   variant="ghost"
                   loading={cleaning === cleanKey(node, null)}

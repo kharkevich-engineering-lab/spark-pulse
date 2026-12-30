@@ -116,10 +116,10 @@ export default function EditRegistryDialog({
       title={t("oci.editRegistry", { name: reg.name })}
       actions={
         <>
-          <Button size="sm" onClick={onClose} disabled={saving}>
+          <Button tip={null} size="sm" onClick={onClose} disabled={saving}>
             {t("common.cancel")}
           </Button>
-          <Button size="sm" variant="primary" loading={saving} onClick={handleSave}>
+          <Button tip={null} size="sm" variant="primary" loading={saving} onClick={handleSave}>
             {saving ? t("common.saving") : t("common.save")}
           </Button>
         </>

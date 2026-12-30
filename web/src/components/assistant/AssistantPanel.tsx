@@ -262,7 +262,7 @@ function Said({ entry, answers, last, busy, onDecide, onResume }: SaidProps) {
       {entry.rounds && <p className="text-[12.5px] text-warn">{t("assistant.rounds")}</p>}
       {entry.error && <ErrorLine>{entry.error}</ErrorLine>}
       {last && !busy && (entry.error || entry.rounds) && (
-        <Button size="sm" onClick={onResume}>{t(entry.error ? "assistant.again" : "assistant.goOn")}</Button>
+        <Button tip={t("tips.assistantPanel.resumeTurn")} size="sm" onClick={onResume}>{t(entry.error ? "assistant.again" : "assistant.goOn")}</Button>
       )}
     </li>
   );
@@ -298,7 +298,7 @@ function NoModel({ able, models, onChoose }: { able: AssistantModel[]; models: A
     <div className="space-y-3">
       <p className="text-[14px]">{t(models.length > 0 ? "assistant.noTools" : "assistant.noModel")}</p>
       {models.length > 0 && <p className="text-[12.5px] text-muted">{t("assistant.noToolsHelp")}</p>}
-      <Button size="sm" variant="primary" onClick={() => navigate("/recipes")}>{t("playground.empty.action")}</Button>
+      <Button tip={t("tips.assistantPanel.openRecipes")} size="sm" variant="primary" onClick={() => navigate("/recipes")}>{t("playground.empty.action")}</Button>
     </div>
   );
 }

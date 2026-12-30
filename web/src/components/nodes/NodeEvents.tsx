@@ -232,10 +232,10 @@ function EventList({ nodeId }: { nodeId: string }) {
       {(events.length > 0 || q) && (
           <Table>
             <THead>
-              <Th>{t("nodeEvents.time")}</Th>
-              <Th>{t("nodeEvents.kind")}</Th>
-              <Th>{t("nodeEvents.where")}</Th>
-              <Th>{t("nodeEvents.detail")}</Th>
+              <Th tip={t("tips.nodeEvents.colTime")}>{t("nodeEvents.time")}</Th>
+              <Th tip={t("tips.nodeEvents.colKind")}>{t("nodeEvents.kind")}</Th>
+              <Th tip={t("tips.nodeEvents.colContainer")}>{t("nodeEvents.where")}</Th>
+              <Th tip={t("tips.nodeEvents.colDetail")}>{t("nodeEvents.detail")}</Th>
             </THead>
             <tbody>
               {events.length === 0 && (

@@ -182,7 +182,7 @@ export default function BenchmarksPage() {
         title={t("benchmarking.title")}
         description={t("benchmarking.count", { count: benchmarks.length })}
         actions={
-          <Button variant="primary" icon={Flame} onClick={() => setPicking(true)}>
+          <Button tip={t("tips.benchmarksPage.newBenchmark")} variant="primary" icon={Flame} onClick={() => setPicking(true)}>
             {t("benchmarking.newBenchmark")}
           </Button>
         }
@@ -221,7 +221,7 @@ export default function BenchmarksPage() {
       {chosen.length > 0 && (
         <div className="flex flex-wrap items-center gap-2" data-testid="compare-bar">
           {sameKind ? (
-            <Button
+            <Button tip={t("tips.benchmarksPage.compareSelected")}
               size="sm"
               variant="primary"
               disabled={chosen.length < 2}
@@ -232,7 +232,7 @@ export default function BenchmarksPage() {
           ) : (
             <ErrorLine>{t("benchmarking.compare.kinds")}</ErrorLine>
           )}
-          <Button size="sm" onClick={() => setSelected([])}>
+          <Button tip={null} size="sm" onClick={() => setSelected([])}>
             {t("benchmarking.clearSelection")}
           </Button>
         </div>

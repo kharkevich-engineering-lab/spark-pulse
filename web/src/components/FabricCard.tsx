@@ -95,15 +95,15 @@ function ApplyDialog({ plan, onClose, onApplied }: ApplyDialogProps) {
       icon={<Cable size={20} className="text-blue2" />}
       actions={
         reports ? (
-          <Button variant="primary" size="sm" onClick={onClose}>
+          <Button tip={null} variant="primary" size="sm" onClick={onClose}>
             {t("fabric.close")}
           </Button>
         ) : (
           <>
-            <Button size="sm" onClick={onClose} disabled={running}>
+            <Button tip={null} size="sm" onClick={onClose} disabled={running}>
               {t("fabric.cancel")}
             </Button>
-            <Button
+            <Button tip={t("tips.fabricCard.applyFabricPlan")}
               size="sm"
               variant="primary"
               icon={Cable}
@@ -364,7 +364,7 @@ export default function FabricCard() {
       actions={
         <>
           <IconButton size="sm" icon={RefreshCw} label={t("fabric.refresh")} loading={loading} onClick={() => void load()} />
-          <Button
+          <Button tip={t("tips.fabricCard.openFabricPlan")}
             size="sm"
             icon={Cable}
             onClick={() => setConfiguring(true)}

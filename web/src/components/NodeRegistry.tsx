@@ -198,10 +198,10 @@ function AddNodeDialog({ onClose, onAdded }: AddNodeDialogProps) {
       icon={<Server size={20} className="text-blue2" />}
       actions={
         <>
-          <Button size="sm" onClick={onClose}>
+          <Button tip={null} size="sm" onClick={onClose}>
             {t("common.cancel")}
           </Button>
-          <Button
+          <Button tip={t("tips.nodeRegistry.registerNode")}
             size="sm"
             variant="primary"
             icon={Plus}
@@ -215,7 +215,7 @@ function AddNodeDialog({ onClose, onAdded }: AddNodeDialogProps) {
       }
     >
       <div className="space-y-4">
-        <Field label={t("nodes.address")}>
+        <Field tip={t("tips.nodeRegistry.addNodeAddress")} label={t("nodes.address")}>
           {(control) => (
             <Input
               {...control}
@@ -229,7 +229,7 @@ function AddNodeDialog({ onClose, onAdded }: AddNodeDialogProps) {
           )}
         </Field>
 
-        <Field label={t("nodes.name")}>
+        <Field tip={null} label={t("nodes.name")}>
           {(control) => (
             <Input
               {...control}
@@ -257,7 +257,7 @@ function AddNodeDialog({ onClose, onAdded }: AddNodeDialogProps) {
         <div className="rounded-md border border-line p-3">
           <div className="flex items-center justify-between gap-3">
             <p className="text-[14px] font-medium">{t("nodes.find")}</p>
-            <Button size="sm" icon={Radar} loading={scanning} onClick={scan}>
+            <Button tip={t("tips.nodeRegistry.scanLan")} size="sm" icon={Radar} loading={scanning} onClick={scan}>
               {t("nodes.scan")}
             </Button>
           </div>
@@ -366,10 +366,10 @@ function EditNodeDialog({ node, onClose, onSaved }: EditNodeDialogProps) {
       icon={<Pencil size={20} className="text-blue2" />}
       actions={
         <>
-          <Button size="sm" onClick={onClose} disabled={submitting}>
+          <Button tip={null} size="sm" onClick={onClose} disabled={submitting}>
             {t("common.cancel")}
           </Button>
-          <Button
+          <Button tip={null}
             size="sm"
             variant="primary"
             loading={submitting}
@@ -382,7 +382,7 @@ function EditNodeDialog({ node, onClose, onSaved }: EditNodeDialogProps) {
       }
     >
       <div className="space-y-4">
-        <Field label={t("nodes.name")}>
+        <Field tip={t("tips.nodeRegistry.editNodeName")} label={t("nodes.name")}>
           {(control) => (
             <Input
               {...control}
@@ -400,7 +400,7 @@ function EditNodeDialog({ node, onClose, onSaved }: EditNodeDialogProps) {
           <p className="text-[13px] text-muted">{t("nodes.edit.controlPlaneNote")}</p>
         ) : (
           <>
-            <Field label={t("nodes.address")}>
+            <Field tip={t("tips.nodeRegistry.editNodeAddress")} label={t("nodes.address")}>
               {(control) => (
                 <Input
                   {...control}
@@ -411,7 +411,7 @@ function EditNodeDialog({ node, onClose, onSaved }: EditNodeDialogProps) {
                 />
               )}
             </Field>
-            <Field label={t("nodes.sshUser")}>
+            <Field tip={t("tips.nodeRegistry.editNodeSshUser")} label={t("nodes.sshUser")}>
               {(control) => (
                 <Input
                   {...control}
@@ -527,15 +527,15 @@ function InstallAgentDialog({ node, onClose, onInstalled }: InstallAgentDialogPr
       icon={<KeyRound size={20} className="text-blue2" />}
       actions={
         report ? (
-          <Button size="sm" variant="primary" onClick={onClose}>
+          <Button tip={null} size="sm" variant="primary" onClick={onClose}>
             {t("nodes.install.close")}
           </Button>
         ) : (
           <>
-            <Button size="sm" onClick={onClose} disabled={installing}>
+            <Button tip={t("tips.nodeRegistry.installLater")} size="sm" onClick={onClose} disabled={installing}>
               {t("nodes.install.later")}
             </Button>
-            <Button
+            <Button tip={t("tips.nodeRegistry.runAgentInstall")}
               size="sm"
               variant="primary"
               icon={Download}
@@ -565,7 +565,7 @@ function InstallAgentDialog({ node, onClose, onInstalled }: InstallAgentDialogPr
             </p>
 
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-[1fr_7rem]">
-              <Field label={t("nodes.install.username")}>
+              <Field tip={t("tips.nodeRegistry.installSshUser")} label={t("nodes.install.username")}>
                 {(control) => (
                   <Input
                     {...control}
@@ -580,7 +580,7 @@ function InstallAgentDialog({ node, onClose, onInstalled }: InstallAgentDialogPr
                   />
                 )}
               </Field>
-              <Field label={t("nodes.install.port")}>
+              <Field tip={t("tips.nodeRegistry.installSshPort")} label={t("nodes.install.port")}>
                 {(control) => (
                   <Input
                     {...control}
@@ -709,7 +709,7 @@ function InstallAgentDialog({ node, onClose, onInstalled }: InstallAgentDialogPr
             <div className="rounded-md border border-line p-3" data-testid="host-key">
               <div className="flex items-center justify-between gap-3">
                 <p className="text-[14px] font-medium">{t("nodes.install.hostKey")}</p>
-                <Button
+                <Button tip={t("tips.nodeRegistry.checkHostKey")}
                   size="sm"
                   icon={KeyRound}
                   loading={checking}
@@ -1143,10 +1143,10 @@ export default function NodeRegistry({
         actions={
           !controlled && (
             <>
-              <Button size="sm" icon={KeyRound} onClick={() => setShowJoin(true)}>
+              <Button tip={t("tips.nodeRegistry.openJoinCommand")} size="sm" icon={KeyRound} onClick={() => setShowJoin(true)}>
                 {t("nodes.join.action")}
               </Button>
-              <Button size="sm" icon={Plus} onClick={() => setShowAdd(true)}>
+              <Button tip={t("tips.nodeRegistry.openAddNode")} size="sm" icon={Plus} onClick={() => setShowAdd(true)}>
                 {t("nodes.addNode")}
               </Button>
             </>
@@ -1160,14 +1160,14 @@ export default function NodeRegistry({
         {nodes && listed.length > 0 && (
           <Table>
             <THead>
-              <Th {...sortable("node")}>{t("nodesPage.colNode")}</Th>
-              <Th {...sortable("role")}>{t("nodesPage.colRole")}</Th>
-              <Th {...sortable("state")}>{t("nodesPage.colState")}</Th>
-              <Th {...sortable("address")}>{t("nodesPage.colAddress")}</Th>
-              <Th>{t("nodesPage.colMemory")}</Th>
-              <Th numeric {...sortable("gpu")}>{t("nodesPage.colGpu")}</Th>
-              <Th numeric {...sortable("temp")}>{t("nodesPage.colTemp")}</Th>
-              <Th>{t("nodesPage.agent")}</Th>
+              <Th tip={t("tips.nodeRegistry.colNode")} {...sortable("node")}>{t("nodesPage.colNode")}</Th>
+              <Th tip={t("tips.nodeRegistry.colRole")} {...sortable("role")}>{t("nodesPage.colRole")}</Th>
+              <Th tip={t("tips.nodeRegistry.colState")} {...sortable("state")}>{t("nodesPage.colState")}</Th>
+              <Th tip={t("tips.nodeRegistry.colAddress")} {...sortable("address")}>{t("nodesPage.colAddress")}</Th>
+              <Th tip={t("tips.nodeRegistry.colMemory")}>{t("nodesPage.colMemory")}</Th>
+              <Th tip={t("tips.nodeRegistry.colGpu")} numeric {...sortable("gpu")}>{t("nodesPage.colGpu")}</Th>
+              <Th tip={t("tips.nodeRegistry.colTemp")} numeric {...sortable("temp")}>{t("nodesPage.colTemp")}</Th>
+              <Th tip={t("tips.nodeRegistry.colAgent")}>{t("nodesPage.agent")}</Th>
               <Th srOnly>{t("runs.actions")}</Th>
             </THead>
             <tbody>

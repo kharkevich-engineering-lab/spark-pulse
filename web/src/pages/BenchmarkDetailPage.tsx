@@ -192,10 +192,10 @@ export default function BenchmarkDetailPage() {
         }
         actions={
           <>
-            <Button variant="danger" icon={Trash2} onClick={() => setConfirm(true)} disabled={measuring}>
+            <Button tip={t("tips.benchmarkDetailPage.delete")} variant="danger" icon={Trash2} onClick={() => setConfirm(true)} disabled={measuring}>
               {t("benchmarking.delete")}
             </Button>
-            <Button variant="primary" icon={Flame} loading={busy} disabled={measuring} onClick={() => void again(bench)}>
+            <Button tip={t("tips.benchmarkDetailPage.runAgain")} variant="primary" icon={Flame} loading={busy} disabled={measuring} onClick={() => void again(bench)}>
               {t("benchmarking.runAgain")}
             </Button>
           </>
@@ -318,13 +318,13 @@ export default function BenchmarkDetailPage() {
         <Section title={t("benchmarking.sectionTests")} flush>
           <Table data-testid="benchmark-tests">
             <THead>
-              <Th numeric className={SNUG}>{t("benchmarking.colUsers")}</Th>
-              <Th numeric className={SNUG}>{t("benchmarking.colPrompt")}</Th>
-              <Th numeric className={SNUG}>{t("benchmarking.colTotal")}</Th>
-              <Th numeric className={SNUG}>{t("benchmarking.colFirst")}</Th>
-              <Th numeric className={WIDE_ONLY}>{t("benchmarking.colReply")}</Th>
-              <Th numeric className={WIDE_ONLY}>{t("benchmarking.colRead")}</Th>
-              <Th numeric className={WIDE_ONLY}>{t("benchmarking.colPeak")}</Th>
+              <Th tip={t("tips.benchmarkDetailPage.testUsers")} numeric className={SNUG}>{t("benchmarking.colUsers")}</Th>
+              <Th tip={t("tips.benchmarkDetailPage.testPrompt")} numeric className={SNUG}>{t("benchmarking.colPrompt")}</Th>
+              <Th tip={t("tips.benchmarkDetailPage.testSpeed")} numeric className={SNUG}>{t("benchmarking.colTotal")}</Th>
+              <Th tip={t("tips.benchmarkDetailPage.testFirstWord")} numeric className={SNUG}>{t("benchmarking.colFirst")}</Th>
+              <Th tip={t("tips.benchmarkDetailPage.testReply")} numeric className={WIDE_ONLY}>{t("benchmarking.colReply")}</Th>
+              <Th tip={t("tips.benchmarkDetailPage.testReading")} numeric className={WIDE_ONLY}>{t("benchmarking.colRead")}</Th>
+              <Th tip={t("tips.benchmarkDetailPage.testPeak")} numeric className={WIDE_ONLY}>{t("benchmarking.colPeak")}</Th>
             </THead>
             <tbody>
               {view.tests.map((row, i) => (

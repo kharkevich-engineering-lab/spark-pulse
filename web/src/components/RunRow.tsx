@@ -552,21 +552,21 @@ export default function RunRow({
           </div>
           <div className={cn("grid gap-2 min-[900px]:flex", ACTION_COLUMNS[actionCount])}>
             {benchmarkable && (
-              <Button size="sm" icon={Flame} onClick={onBenchmark} disabled={run.status !== "running" || measuring} loading={measuring}>
+              <Button tip={t("tips.runRow.benchmark")} size="sm" icon={Flame} onClick={onBenchmark} disabled={run.status !== "running" || measuring} loading={measuring}>
                 {t("runs.benchmark")}
               </Button>
             )}
             {tryable && (
-              <Button size="sm" icon={FlaskConical} onClick={() => navigate(`/playground?run=${encodeURIComponent(run.id)}`)} disabled={run.status !== "running"}>
+              <Button tip={t("tips.runRow.tryIt")} size="sm" icon={FlaskConical} onClick={() => navigate(`/playground?run=${encodeURIComponent(run.id)}`)} disabled={run.status !== "running"}>
                 {t("runs.tryIt")}
               </Button>
             )}
-            <Button
+            <Button tip={t("tips.runRow.teardown")}
+              title={settling ? t("runs.settling") : undefined}
               size="sm"
               variant="danger"
               icon={!live ? Trash2 : run.status === "pending" ? X : Square}
               disabled={settling}
-              title={settling ? t("runs.settling") : teardownLabel}
               onClick={onTeardown}
             >
               {teardownLabel}

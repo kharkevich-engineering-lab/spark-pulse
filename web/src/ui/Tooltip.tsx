@@ -4,8 +4,9 @@
  * draw beside it. The bubble is drawn at the top of the page, not inside the
  * element's box, so a table that scrolls or a card that clips does not cut it,
  * and the element's own layout is untouched. Hover shows it after a moment,
- * focus at once; leaving, Escape and scrolling put it away. The element is
- * described by it for a screen reader whether it is showing or not.
+ * focus at once; leaving, Escape and scrolling put it away. It is in the page
+ * only while it shows, and the element is described by it then: a page of
+ * three hundred hidden sentences would answer every search for a word.
  *
  * Not the browser's `title`: that does not show on a touch screen or on
  * keyboard focus.
@@ -71,7 +72,7 @@ export function useTip(text: string | null | undefined, own: Handlers = {}): Tip
 
   return {
     props: {
-      "aria-describedby": id,
+      "aria-describedby": at ? id : undefined,
       onMouseEnter: (e) => {
         own.onMouseEnter?.(e);
         const el = e.currentTarget;
@@ -91,17 +92,18 @@ export function useTip(text: string | null | undefined, own: Handlers = {}): Tip
         hide();
       },
     },
-    bubble: createPortal(
-      <span
-        id={id}
-        role="tooltip"
-        hidden={!at}
-        style={at ? { left: at.left, top: at.top, maxWidth: WIDTH } : undefined}
-        className="pointer-events-none fixed z-[70] w-max rounded-sm border border-line bg-bg2 px-2.5 py-1.5 text-[12.5px] font-normal normal-case leading-snug tracking-normal text-text shadow-lg"
-      >
-        {text}
-      </span>,
-      document.body,
-    ),
+    bubble: at
+      ? createPortal(
+          <span
+            id={id}
+            role="tooltip"
+            style={{ left: at.left, top: at.top, maxWidth: WIDTH }}
+            className="pointer-events-none fixed z-[70] w-max rounded-sm border border-line bg-bg2 px-2.5 py-1.5 text-[12.5px] font-normal normal-case leading-snug tracking-normal text-text shadow-lg"
+          >
+            {text}
+          </span>,
+          document.body,
+        )
+      : null,
   };
 }

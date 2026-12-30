@@ -123,10 +123,10 @@ export function Approval({ part, busy, onDecide }: { part: ApprovalPart; busy: b
         </label>
       )}
       <div className="mt-3 flex gap-2">
-        <Button size="sm" variant={part.destructive ? "danger" : "primary"} disabled={busy} onClick={() => onDecide(true, always)}>
+        <Button tip={t("tips.assistantParts.approve")} size="sm" variant={part.destructive ? "danger" : "primary"} disabled={busy} onClick={() => onDecide(true, always)}>
           {t("assistant.approve")}
         </Button>
-        <Button size="sm" disabled={busy} onClick={() => onDecide(false, false)}>
+        <Button tip={t("tips.assistantParts.decline")} size="sm" disabled={busy} onClick={() => onDecide(false, false)}>
           {t("assistant.decline")}
         </Button>
       </div>

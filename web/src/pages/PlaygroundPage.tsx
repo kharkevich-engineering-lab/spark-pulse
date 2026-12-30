@@ -104,7 +104,7 @@ export default function PlaygroundPage() {
         title={t("playground.title")}
         description={t("playground.description")}
         actions={
-          <Button icon={FlaskConical} loading={checking} disabled={!Panel} onClick={() => void check()}>
+          <Button tip={t("tips.playgroundPage.checkModel")} icon={FlaskConical} loading={checking} disabled={!Panel} onClick={() => void check()}>
             {t("playground.check.button")}
           </Button>
         }
@@ -116,7 +116,7 @@ export default function PlaygroundPage() {
           icon={FlaskConical}
           action={
             <Link to="/recipes">
-              <Button variant="primary">{t("playground.empty.action")}</Button>
+              <Button tip={t("tips.playgroundPage.openRecipes")} variant="primary">{t("playground.empty.action")}</Button>
             </Link>
           }
         >

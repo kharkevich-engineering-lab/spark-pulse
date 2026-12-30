@@ -119,7 +119,7 @@ export default function BenchmarkComparePage() {
     <div className="space-y-4" data-testid="benchmark-compare">
       {header}
 
-      <Field label={t("benchmarking.compare.base")}>
+      <Field tip={t("tips.benchmarkComparePage.base")} label={t("benchmarking.compare.base")}>
         {(control) => (
           <Select
             {...control}
@@ -165,9 +165,9 @@ export default function BenchmarkComparePage() {
           <Table data-testid="compare-table">
             <thead>
               <tr className="border-b border-line">
-                <Th>{t("benchmarking.compare.figure")}</Th>
+                <Th tip={t("tips.benchmarkComparePage.figure")}>{t("benchmarking.compare.figure")}</Th>
                 {data.run_ids.map((id) => (
-                  <Th key={id} numeric>
+                  <Th tip={t("tips.benchmarkComparePage.benchmark")} key={id} numeric>
                     <Link to={`/benchmarking/${encodeURIComponent(id)}`} className="text-[12.5px] normal-case tracking-normal text-text">
                       {named(id)}
                     </Link>

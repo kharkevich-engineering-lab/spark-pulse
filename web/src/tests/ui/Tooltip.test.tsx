@@ -7,27 +7,28 @@ import { Button, Field, Input, Table, THead, Th, TIP_DELAY_MS } from "@/ui";
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
 
-const tip = () => screen.getByRole("tooltip", { hidden: true });
+const tip = () => screen.queryByRole("tooltip");
 
 describe("a button's tip", () => {
   it("describes the button always, and shows on hover only after a moment", () => {
     render(<Button tip="Starts the run on the node chosen above.">Deploy</Button>);
     const button = screen.getByRole("button", { name: "Deploy" });
-    expect(button).toHaveAccessibleDescription("Starts the run on the node chosen above.");
-    expect(tip()).not.toBeVisible();
+    // Not in the page until it shows, so a search of the page does not find it.
+    expect(tip()).toBeNull();
 
     fireEvent.mouseEnter(button);
     act(() => void vi.advanceTimersByTime(TIP_DELAY_MS - 50));
-    expect(tip()).not.toBeVisible();
+    expect(tip()).toBeNull();
     act(() => void vi.advanceTimersByTime(60));
     expect(tip()).toBeVisible();
+    expect(button).toHaveAccessibleDescription("Starts the run on the node chosen above.");
     fireEvent.mouseLeave(button);
-    expect(tip()).not.toBeVisible();
+    expect(tip()).toBeNull();
     // A pointer that only passes over shows nothing.
     fireEvent.mouseEnter(button);
     fireEvent.mouseLeave(button);
     act(() => void vi.advanceTimersByTime(TIP_DELAY_MS + 10));
-    expect(tip()).not.toBeVisible();
+    expect(tip()).toBeNull();
   });
 
   it("shows at once on focus, and Escape, a scroll and blur put it away", () => {
@@ -38,13 +39,13 @@ describe("a button's tip", () => {
     fireEvent.keyDown(document, { key: "a" });
     expect(tip()).toBeVisible();
     fireEvent.keyDown(document, { key: "Escape" });
-    expect(tip()).not.toBeVisible();
+    expect(tip()).toBeNull();
     fireEvent.focus(button);
     fireEvent.scroll(window);
-    expect(tip()).not.toBeVisible();
+    expect(tip()).toBeNull();
     fireEvent.focus(button);
     fireEvent.blur(button);
-    expect(tip()).not.toBeVisible();
+    expect(tip()).toBeNull();
   });
 
   it("stays inside the window, under the element", () => {
@@ -52,8 +53,8 @@ describe("a button's tip", () => {
     const button = screen.getByRole("button", { name: "Go" });
     button.getBoundingClientRect = () => ({ left: 5000, bottom: 40 }) as DOMRect;
     fireEvent.focus(button);
-    expect(Number.parseFloat(tip().style.left)).toBeLessThan(window.innerWidth);
-    expect(tip().style.top).toBe("46px");
+    expect(Number.parseFloat(tip()!.style.left)).toBeLessThan(window.innerWidth);
+    expect(tip()!.style.top).toBe("46px");
   });
 
   it("keeps the button's own handlers, and none is drawn where the words say it all", () => {
@@ -75,9 +76,9 @@ describe("a button's tip", () => {
         Cancel
       </Button>,
     );
-    expect(screen.queryByRole("tooltip", { hidden: true })).toBeNull();
     fireEvent.focus(screen.getByRole("button", { name: "Cancel" }));
     expect(seen.focus).toHaveBeenCalledTimes(2);
+    expect(tip()).toBeNull();
   });
 });
 
@@ -93,7 +94,8 @@ describe("a column's and a field's tip", () => {
         </THead>
       </Table>,
     );
-    expect(screen.getAllByRole("tooltip", { hidden: true })).toHaveLength(1);
+    fireEvent.focus(screen.getByRole("columnheader", { name: "Actions" }));
+    expect(tip()).toBeNull();
     fireEvent.focus(screen.getByRole("columnheader", { name: "Disk" }));
     expect(tip()).toBeVisible();
     expect(tip()).toHaveTextContent("What the weights take on disk.");
@@ -106,11 +108,11 @@ describe("a column's and a field's tip", () => {
       </Field>,
     );
     const input = screen.getByLabelText("Seed");
-    expect(input).toHaveAccessibleDescription("The same seed draws the same picture.");
     fireEvent.focus(input);
     expect(tip()).toBeVisible();
+    expect(input).toHaveAccessibleDescription("The same seed draws the same picture.");
     fireEvent.blur(input);
-    expect(tip()).not.toBeVisible();
+    expect(tip()).toBeNull();
     fireEvent.mouseEnter(screen.getByText("Seed"));
     act(() => void vi.advanceTimersByTime(TIP_DELAY_MS + 10));
     expect(tip()).toBeVisible();

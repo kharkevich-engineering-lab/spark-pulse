@@ -305,11 +305,11 @@ export default function ModsPage() {
         <Section flush>
           <Table data-testid="mods-table">
             <THead>
-              <Th {...sortable("mod")}>{t("mods.colMod")}</Th>
-              <Th {...sortable("description")}>{t("mods.colDescription")}</Th>
-              <Th>{t("mods.colFiles")}</Th>
-              <Th {...sortable("source")}>{t("mods.colSource")}</Th>
-              <Th>{t("mods.colState")}</Th>
+              <Th tip={t("tips.modsPage.modName")} {...sortable("mod")}>{t("mods.colMod")}</Th>
+              <Th tip={t("tips.modsPage.modDescription")} {...sortable("description")}>{t("mods.colDescription")}</Th>
+              <Th tip={t("tips.modsPage.modFiles")}>{t("mods.colFiles")}</Th>
+              <Th tip={t("tips.modsPage.modSourceCol")} {...sortable("source")}>{t("mods.colSource")}</Th>
+              <Th tip={t("tips.modsPage.modState")}>{t("mods.colState")}</Th>
               <Th srOnly>{t("runs.actions")}</Th>
             </THead>
             <tbody>

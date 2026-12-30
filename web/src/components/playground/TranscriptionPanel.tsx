@@ -78,7 +78,7 @@ export default function TranscriptionPanel({ run }: { run: PlaygroundRun }) {
   return (
     <div className="space-y-4" data-testid="transcription-panel">
       <div className="grid gap-3 min-[600px]:grid-cols-2">
-        <Field label={t("playground.transcription.file")}>
+        <Field tip={t("tips.transcriptionPanel.transcriptionFile")} label={t("playground.transcription.file")}>
           {(p) => <Input {...p} type="file" accept="audio/*,video/*" onChange={(e) => setFile(e.target.files?.[0] ?? null)} />}
         </Field>
         <Field label={t("playground.transcription.language")} hint={t("playground.transcription.languageHint")}>
@@ -86,16 +86,16 @@ export default function TranscriptionPanel({ run }: { run: PlaygroundRun }) {
         </Field>
       </div>
       <div className="flex flex-wrap items-center gap-2">
-        <Button variant="primary" loading={busy} disabled={!file} onClick={() => file && void send(file, file.name)}>
+        <Button tip={t("tips.transcriptionPanel.transcribe")} variant="primary" loading={busy} disabled={!file} onClick={() => file && void send(file, file.name)}>
           {t("playground.transcription.transcribe")}
         </Button>
         {busy && <Button tip={t("playground.stopTip")} onClick={() => stop()}>{t("playground.stop")}</Button>}
         {recording ? (
-          <Button icon={Square} onClick={() => recorder.current?.stop()}>
+          <Button tip={t("tips.transcriptionPanel.stopRecording")} icon={Square} onClick={() => recorder.current?.stop()}>
             {t("playground.transcription.stopRecording")}
           </Button>
         ) : (
-          <Button icon={Mic} disabled={blocker !== null || busy} onClick={() => void record()}>
+          <Button tip={t("tips.transcriptionPanel.record")} icon={Mic} disabled={blocker !== null || busy} onClick={() => void record()}>
             {t("playground.transcription.record")}
           </Button>
         )}
@@ -113,7 +113,7 @@ export default function TranscriptionPanel({ run }: { run: PlaygroundRun }) {
           </p>
           <p className="flex flex-wrap items-center gap-3 text-[12.5px] text-muted">
             <span>{t("playground.transcription.took", { value: duration(answer.seconds) })}</span>
-            <Button
+            <Button tip={null}
               size="sm"
               icon={Copy}
               onClick={() =>

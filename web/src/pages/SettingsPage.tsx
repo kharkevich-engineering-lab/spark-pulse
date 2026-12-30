@@ -309,11 +309,11 @@ export default function SettingsPage() {
                   )}
                 </div>
                 {dirty && (
-                  <Button size="sm" variant="ghost" icon={Undo2} onClick={discard} disabled={saving}>
+                  <Button tip={t("tips.settingsPage.discardChanges")} size="sm" variant="ghost" icon={Undo2} onClick={discard} disabled={saving}>
                     {t("settings.discard")}
                   </Button>
                 )}
-                <Button
+                <Button tip={t("tips.settingsPage.saveSettings")}
                   size="sm"
                   variant="primary"
                   icon={saved && !dirty ? Check : undefined}

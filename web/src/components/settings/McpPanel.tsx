@@ -53,7 +53,7 @@ function CodeBlock({ code, label }: { code: string; label: string }) {
     <div className="overflow-hidden rounded-md border border-line bg-surface">
       <div className="flex items-center justify-between gap-3 border-b border-line bg-bg px-4 py-2">
         <span className="font-mono text-[12.5px] text-muted">{label}</span>
-        <Button size="sm" icon={copied ? Check : Copy} onClick={() => void copy(code)}>
+        <Button tip={null} size="sm" icon={copied ? Check : Copy} onClick={() => void copy(code)}>
           {copied ? t("common.copied") : state === "failed" ? t("common.copyFailed") : t("common.copy")}
         </Button>
       </div>
@@ -111,7 +111,7 @@ function ConnectedClients() {
               })}
             </p>
           </div>
-          <Button
+          <Button tip={t("tips.mcpPanel.disconnectClient")}
             size="sm"
             variant="danger"
             disabled={busy === grant.client_id}
@@ -232,7 +232,7 @@ export default function McpPanel({ enabled, authEnabled = false, port }: McpPane
         </p>
         <div className="mt-2 flex items-center gap-2">
           <Code className="min-w-0 flex-1 truncate">{endpoint}</Code>
-          <Button
+          <Button tip={null}
             size="sm"
             variant="ghost"
             icon={state === "copied" ? Check : Copy}

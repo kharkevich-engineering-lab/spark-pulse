@@ -288,11 +288,11 @@ export default function NewRecipeModal({
         }
         actions={
           <>
-            <Button size="sm" onClick={handleCancel}>
+            <Button tip={t("tips.newRecipeModal.cancelOrBack")} size="sm" onClick={handleCancel}>
               {step === "preview" ? t("common.back") : t("common.cancel")}
             </Button>
             {step === "preview" && !validationErrors.length && (
-              <Button
+              <Button tip={t("tips.newRecipeModal.saveNewRecipe")}
                 size="sm"
                 variant="primary"
                 icon={Save}
@@ -426,7 +426,7 @@ export default function NewRecipeModal({
                             </button>
                           ))}
                         </div>
-                        <Button size="sm" onClick={handleSaveManual} disabled={!content.trim()}>
+                        <Button tip={t("tips.newRecipeModal.validateRecipe")} size="sm" onClick={handleSaveManual} disabled={!content.trim()}>
                           {t("newRecipe.validate")}
                         </Button>
                       </div>
@@ -453,7 +453,7 @@ export default function NewRecipeModal({
             </div>
           ) : (
             <div>
-              <Field label={t("newRecipe.name")} className="mb-3">
+              <Field tip={t("tips.newRecipeModal.recipeFileName")} label={t("newRecipe.name")} className="mb-3">
                 {(control) => (
                   <Input
                     {...control}
@@ -471,7 +471,7 @@ export default function NewRecipeModal({
               <ValidationErrors issues={validationErrors} label={t("newRecipe.validationFailed")} />
 
               {/* YAML Preview */}
-              <Field label={t("newRecipe.yamlContent")}>
+              <Field tip={t("tips.newRecipeModal.yamlPreview")} label={t("newRecipe.yamlContent")}>
                 {(control) => (
                   <Textarea
                     {...control}
