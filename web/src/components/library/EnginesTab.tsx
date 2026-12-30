@@ -678,7 +678,7 @@ export default function EnginesTab({ images: imagesQuery, pullOpen = false, onPu
                 </Table>
               ) : (
                 <ul className="divide-y divide-line">
-                  {shown.map((row) => {
+                  {shownSorted.map((row) => {
                     const { image, engine } = row;
                     return (
                       <li key={row.key} data-testid={`engine-${image.ref}`} className="space-y-1.5 p-3">

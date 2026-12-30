@@ -1979,7 +1979,6 @@
     "colMod": "Mod",
     "colDescription": "Description",
     "colFiles": "Files",
-    "colSource": "Source",
     "colState": "State",
     "colMods": "Mods"
   },
@@ -3332,8 +3331,7 @@
       "signIn": "Goes to the sign-in page of the identity provider this console is set up with, then comes back here."
     },
     "modsPage": {
-      "modState": "Follows the source: Installed for a bundled mod, Local for one written here. It does not say whether a recipe uses the mod.",
-      "modSourceCol": "Bundled mods come with Spark Pulse and are read-only. Custom mods are your own and can be edited or deleted.",
+      "modState": "Installed for a mod that ships with Spark Pulse, Local for one written here. It does not say whether a recipe uses the mod.",
       "modFiles": "Files a bundled mod carries beside run.sh, with a mark when some are patches. For a custom mod, only whether it has a run.sh.",
       "modDescription": "Taken from the comment at the top of the mod's run.sh. A dash when the script has none.",
       "modName": "Name of the mod's folder. Opening a row shows its script: bundled mods to read, custom mods to edit.",

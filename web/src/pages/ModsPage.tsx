@@ -247,7 +247,7 @@ export default function ModsPage() {
   const { sorted: visibleSorted, sortable } = useSort(visible, {
     mod: (r) => r.name,
     description: (r) => r.description || null,
-    source: (r) => r.source,
+    state: (r) => r.source,
   });
 
   const open = (row: Row) => {
@@ -290,13 +290,12 @@ export default function ModsPage() {
               <Th tip={t("tips.modsPage.modName")} {...sortable("mod")}>{t("mods.colMod")}</Th>
               <Th tip={t("tips.modsPage.modDescription")} {...sortable("description")}>{t("mods.colDescription")}</Th>
               <Th tip={t("tips.modsPage.modFiles")}>{t("mods.colFiles")}</Th>
-              <Th tip={t("tips.modsPage.modSourceCol")} {...sortable("source")}>{t("mods.colSource")}</Th>
-              <Th tip={t("tips.modsPage.modState")}>{t("mods.colState")}</Th>
+              <Th tip={t("tips.modsPage.modState")} {...sortable("state")}>{t("mods.colState")}</Th>
               <Th srOnly>{t("runs.actions")}</Th>
             </THead>
             <tbody>
               {visible.length === 0 && (
-                <EmptyRow colSpan={6}>
+                <EmptyRow colSpan={5}>
                   {rows.length === 0 ? (
                     <>
                       <p>{t("recipes.noMods")}</p>
@@ -330,9 +329,6 @@ export default function ModsPage() {
                     {row.description || "—"}
                   </Td>
                   <Td>{row.files}</Td>
-                  <Td muted className="whitespace-nowrap">
-                    {row.source === "bundled" ? t("recipes.sourceBundled") : t("recipes.sourceCustom")}
-                  </Td>
                   <Td>
                     <LibraryStateChip state={row.source === "custom" ? "local" : "on_nodes"} heldAs="installed" />
                   </Td>
